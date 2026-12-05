@@ -1,0 +1,439 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    // Dynamic Firebase-stored admin policy with server-side bootstrap protection.
+    // Once /appController/config is created in Firestore, authorization is resolved from
+    // Firebase-stored adminUid, adminEmail, and allowedAdminEmails (with bootstrap owner fallback).
+    function isMasterAdmin() {
+      return hasVerifiedEmail() && (
+        request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/appController/config) &&
+          (
+            get(/databases/$(database)/documents/appController/config).data.adminUid == request.auth.uid ||
+            (
+              'adminEmail' in get(/databases/$(database)/documents/appController/config).data &&
+              get(/databases/$(database)/documents/appController/config).data.adminEmail is string &&
+              get(/databases/$(database)/documents/appController/config).data.adminEmail.lower() == request.auth.token.email.lower()
+            ) ||
+            (
+              'allowedAdminEmails' in get(/databases/$(database)/documents/appController/config).data &&
+              get(/databases/$(database)/documents/appController/config).data.allowedAdminEmails is list &&
+              request.auth.token.email.lower() in get(/databases/$(database)/documents/appController/config).data.allowedAdminEmails
+            )
+          )
+        )
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidSavedBookmark(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.channel is string && data.channel.size() <= 120 &&
+             data.playlistName is string && data.playlistName.size() >= 1 && data.playlistName.size() <= 80 &&
+             (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 500)) &&
+             (!('durationText' in data) || (data.durationText is string && data.durationText.size() <= 32)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.role is string && (data.role == 'user' || data.role == 'model') &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 16000 &&
+             data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 80 &&
+             (!('groundedSources' in data) || (
+               data.groundedSources is list &&
+               data.groundedSources.size() <= 10 &&
+               (data.groundedSources.size() == 0 || data.groundedSources[0] is string)
+             )) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAiCreation(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.kind is string && (data.kind == 'transcript' || data.kind == 'music' || data.kind == 'voice_note') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 16000 &&
+             data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFeatureFlags(f) {
+      return f is map &&
+             f.keys().hasOnly([
+               'apkDownloadInDrawer', 'search', 'zones', 'mp4Mode', 'mp3Mode',
+               'backgroundAudio', 'downloads', 'aiAssistant', 'autoDub',
+               'sponsorSkip', 'faceBlur', 'playlists', 'queue', 'offlineLibrary', 'updateChecker'
+             ]) &&
+             (!('apkDownloadInDrawer' in f) || f.apkDownloadInDrawer is bool) &&
+             (!('search' in f) || f.search is bool) &&
+             (!('zones' in f) || f.zones is bool) &&
+             (!('mp4Mode' in f) || f.mp4Mode is bool) &&
+             (!('mp3Mode' in f) || f.mp3Mode is bool) &&
+             (!('backgroundAudio' in f) || f.backgroundAudio is bool) &&
+             (!('downloads' in f) || f.downloads is bool) &&
+             (!('aiAssistant' in f) || f.aiAssistant is bool) &&
+             (!('autoDub' in f) || f.autoDub is bool) &&
+             (!('sponsorSkip' in f) || f.sponsorSkip is bool) &&
+             (!('faceBlur' in f) || f.faceBlur is bool) &&
+             (!('playlists' in f) || f.playlists is bool) &&
+             (!('queue' in f) || f.queue is bool) &&
+             (!('offlineLibrary' in f) || f.offlineLibrary is bool) &&
+             (!('updateChecker' in f) || f.updateChecker is bool);
+    }
+
+    function isValidOptionalUrl(val) {
+      return val is string && val.size() <= 512 && (val == '' || val.matches('^https://.*$'));
+    }
+
+    function isValidBackupWorkerUrls(urls) {
+      return urls is list &&
+             urls.size() <= 5 &&
+             (urls.size() < 1 || (urls[0] is string && urls[0].size() <= 512 && urls[0].matches('^https://.*$'))) &&
+             (urls.size() < 2 || (urls[1] is string && urls[1].size() <= 512 && urls[1].matches('^https://.*$'))) &&
+             (urls.size() < 3 || (urls[2] is string && urls[2].size() <= 512 && urls[2].matches('^https://.*$'))) &&
+             (urls.size() < 4 || (urls[3] is string && urls[3].size() <= 512 && urls[3].matches('^https://.*$'))) &&
+             (urls.size() < 5 || (urls[4] is string && urls[4].size() <= 512 && urls[4].matches('^https://.*$')));
+    }
+
+    function isValidPlatformControlEntry(entry) {
+      return entry is map &&
+             entry.keys().hasOnly(['enabled', 'downloadsEnabled', 'mp3Enabled', 'mp4Enabled', 'aiEnabled', 'maintenanceMessage', 'bannerMessage']) &&
+             (!('enabled' in entry) || entry.enabled is bool) &&
+             (!('downloadsEnabled' in entry) || entry.downloadsEnabled is bool) &&
+             (!('mp3Enabled' in entry) || entry.mp3Enabled is bool) &&
+             (!('mp4Enabled' in entry) || entry.mp4Enabled is bool) &&
+             (!('aiEnabled' in entry) || entry.aiEnabled is bool) &&
+             (!('maintenanceMessage' in entry) || (entry.maintenanceMessage is string && entry.maintenanceMessage.size() <= 300)) &&
+             (!('bannerMessage' in entry) || (entry.bannerMessage is string && entry.bannerMessage.size() <= 300));
+    }
+
+    function isValidPlatformControls(pc) {
+      return pc is map &&
+             pc.keys().hasOnly(['web', 'androidApk', 'windowsExe']) &&
+             (!('web' in pc) || isValidPlatformControlEntry(pc.web)) &&
+             (!('androidApk' in pc) || isValidPlatformControlEntry(pc.androidApk)) &&
+             (!('windowsExe' in pc) || isValidPlatformControlEntry(pc.windowsExe));
+    }
+
+    function isValidConfigBackupSnapshot(data) {
+      return data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.platform is string && (data.platform == 'web' || data.platform == 'android' || data.platform == 'windows_exe') &&
+             data.createdByUid is string && data.createdByUid == request.auth.uid &&
+             data.createdByEmail is string && data.createdByEmail.size() <= 160 &&
+             data.configJson is string && data.configJson.size() >= 2 && data.configJson.size() <= 45000 &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAppControllerConfig(data) {
+      return data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             (!('adminEmail' in data) || (data.adminEmail is string && data.adminEmail.size() <= 160)) &&
+             (!('allowedAdminEmails' in data) || (
+               data.allowedAdminEmails is list &&
+               data.allowedAdminEmails.size() <= 10 &&
+               (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
+             )) &&
+             data.logoChangeLocked is bool &&
+             (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64)) &&
+             (!('passwordHash' in data) || (data.passwordHash is string && (data.passwordHash == '' || (data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$'))))) &&
+             data.activeLogoId is string && (
+               data.activeLogoId == 'default' ||
+               data.activeLogoId == 'cyber_cyan' ||
+               data.activeLogoId == 'stealth_gold' ||
+               data.activeLogoId == 'matrix_green'
+             ) &&
+             data.welcomeMessage is string && data.welcomeMessage.size() >= 1 && data.welcomeMessage.size() <= 400 &&
+             data.promoTeamName is string && data.promoTeamName.size() >= 1 && data.promoTeamName.size() <= 80 &&
+             data.maintenanceMode is bool &&
+             data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400 &&
+             data.antiTamperStrict is bool &&
+             (!('appDisplayName' in data) || (data.appDisplayName is string && data.appDisplayName.size() >= 1 && data.appDisplayName.size() <= 60)) &&
+             (!('showWelcomeBanner' in data) || data.showWelcomeBanner is bool) &&
+             (!('apkDownloadUrl' in data) || isValidOptionalUrl(data.apkDownloadUrl)) &&
+             (!('exeDownloadUrl' in data) || isValidOptionalUrl(data.exeDownloadUrl)) &&
+             (!('latestVersionLabel' in data) || (data.latestVersionLabel is string && data.latestVersionLabel.size() <= 32)) &&
+             (!('showCustomAnnouncement' in data) || data.showCustomAnnouncement is bool) &&
+             (!('customAnnouncementTitle' in data) || (data.customAnnouncementTitle is string && data.customAnnouncementTitle.size() <= 120)) &&
+             (!('customAnnouncementBody' in data) || (data.customAnnouncementBody is string && data.customAnnouncementBody.size() <= 500)) &&
+             (!('customAnnouncementUrl' in data) || isValidOptionalUrl(data.customAnnouncementUrl)) &&
+             (!('customLogoUrl' in data) || isValidOptionalUrl(data.customLogoUrl)) &&
+             (!('customLogoDataUrl' in data) || (data.customLogoDataUrl is string && data.customLogoDataUrl.size() <= 262144 && (data.customLogoDataUrl == '' || data.customLogoDataUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,.*$')))) &&
+             (!('cloudflareWorkerUrl' in data) || isValidOptionalUrl(data.cloudflareWorkerUrl)) &&
+             (!('cloudflareEnabled' in data) || data.cloudflareEnabled is bool) &&
+             (!('cloudflareBackupWorkerUrls' in data) || isValidBackupWorkerUrls(data.cloudflareBackupWorkerUrls)) &&
+             (!('accentColorHex' in data) || (data.accentColorHex is string && (data.accentColorHex == '' || data.accentColorHex.matches('^#[0-9A-Fa-f]{6}$')))) &&
+             (!('defaultPlaybackMode' in data) || (data.defaultPlaybackMode is string && (data.defaultPlaybackMode == 'MP4' || data.defaultPlaybackMode == 'MP3'))) &&
+             (!('defaultZoneId' in data) || (data.defaultZoneId is string && data.defaultZoneId.size() <= 40)) &&
+             (!('minSupportedVersion' in data) || (data.minSupportedVersion is string && data.minSupportedVersion.size() <= 24)) &&
+             (!('customAiTrainingNotes' in data) || (data.customAiTrainingNotes is string && data.customAiTrainingNotes.size() <= 3000)) &&
+             (!('features' in data) || isValidFeatureFlags(data.features)) &&
+             (!('platformControls' in data) || isValidPlatformControls(data.platformControls)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminAuthLog(data) {
+      return data.uid is string && data.uid == request.auth.uid &&
+             data.email is string && data.email.lower() == request.auth.token.email.lower() && data.email.size() <= 160 &&
+             data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 64 &&
+             data.ipHash is string && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+             data.deviceFingerprint is string && data.deviceFingerprint.size() >= 1 && data.deviceFingerprint.size() <= 256 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80 &&
+             data.deviceHash is string && data.deviceHash.size() >= 16 && data.deviceHash.size() <= 64 &&
+             data.deviceInfo is string && data.deviceInfo.size() <= 200 &&
+             data.platform is string && (data.platform == 'android' || data.platform == 'web') &&
+             data.status is string && (
+               data.status == 'SUCCESS' ||
+               data.status == 'DENIED_UNAUTHORIZED' ||
+               data.status == 'DENIED_BANNED' ||
+               data.status == 'DENIED_BAD_PASSWORD'
+             ) &&
+             data.reason is string && data.reason.size() <= 240 &&
+             data.attemptedAt is timestamp && data.attemptedAt <= request.time;
+    }
+
+    function isValidLoginAttempt(data) {
+      return data.uid is string && data.uid == request.auth.uid &&
+             data.email is string && data.email.lower() == request.auth.token.email.lower() && data.email.size() <= 160 &&
+             data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 64 &&
+             data.ipHash is string && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80 &&
+             data.deviceHash is string && data.deviceHash.size() >= 16 && data.deviceHash.size() <= 64 &&
+             data.deviceInfo is string && data.deviceInfo.size() <= 200 &&
+             data.platform is string && (data.platform == 'android' || data.platform == 'web') &&
+             data.status is string && (
+               data.status == 'SUCCESS' ||
+               data.status == 'DENIED_UNAUTHORIZED' ||
+               data.status == 'DENIED_BANNED' ||
+               data.status == 'DENIED_BAD_PASSWORD'
+             ) &&
+             data.reason is string && data.reason.size() <= 240 &&
+             data.attemptedAt is timestamp && data.attemptedAt <= request.time;
+    }
+
+    function isValidBanRecord(data) {
+      return data.banType is string && (data.banType == 'IP' || data.banType == 'DEVICE') &&
+             data.targetValue is string && data.targetValue.size() >= 1 && data.targetValue.size() <= 128 &&
+             data.active is bool &&
+             data.reason is string && data.reason.size() <= 240 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 200)) &&
+             data.bannedByUid is string && data.bannedByUid == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /savedBookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         incoming().keys().hasAll(['userId', 'mediaId', 'title', 'channel', 'playlistName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'mediaId', 'title', 'channel', 'thumbnailUrl', 'durationText', 'playlistName', 'createdAt', 'updatedAt']) &&
+                         isValidSavedBookmark(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         isValidSavedBookmark(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnailUrl', 'durationText', 'playlistName', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /chatMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'role', 'text', 'modelUsed', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'role', 'text', 'modelUsed', 'groundedSources', 'createdAt']) &&
+                         isValidChatMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /aiCreations/{creationId} {
+        allow get: if isOwner(userId) && isValidId(creationId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(creationId) &&
+                         incoming().keys().hasAll(['userId', 'kind', 'title', 'content', 'modelUsed', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'kind', 'title', 'content', 'modelUsed', 'createdAt']) &&
+                         isValidAiCreation(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(creationId);
+      }
+    }
+
+    match /appController/{configId} {
+      // Public point-get ONLY for the single 'config' doc (UI branding & feature flags only — zero credentials)
+      allow get: if configId == 'config';
+      allow list: if false;
+      allow create: if isMasterAdmin() &&
+                       configId == 'config' &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'adminUid', 'logoChangeLocked',
+                         'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                         'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict', 'updatedAt'
+                       ]) &&
+                        incoming().keys().hasOnly([
+                          'adminUid', 'adminEmail', 'allowedAdminEmails',
+                          'logoChangeLocked', 'passwordSalt', 'passwordHash',
+                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
+                          'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
+                          'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
+                          'customAnnouncementBody', 'customAnnouncementUrl',
+                          'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
+                          'accentColorHex', 'defaultPlaybackMode',
+                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'features', 'platformControls', 'updatedAt'
+                        ]) &&
+                        isValidAppControllerConfig(incoming());
+      allow update: if isMasterAdmin() &&
+                       configId == 'config' &&
+                       incoming().keys().hasAll([
+                         'adminUid', 'logoChangeLocked',
+                         'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                         'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'adminUid', 'adminEmail', 'allowedAdminEmails',
+                         'logoChangeLocked', 'passwordSalt', 'passwordHash',
+                         'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                         'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
+                         'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
+                         'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
+                         'customAnnouncementBody', 'customAnnouncementUrl',
+                         'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
+                         'accentColorHex', 'defaultPlaybackMode',
+                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'features', 'platformControls', 'updatedAt'
+                       ]) &&
+                       isValidAppControllerConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /adminConfigBackups/{backupId} {
+      // Strictly Master Admin only: versioned sanitized config snapshots for 1-click cloud restore.
+      allow get, list, delete: if isMasterAdmin();
+      allow update: if false;
+      allow create: if isMasterAdmin() &&
+                       isValidId(backupId) &&
+                       incoming().keys().hasAll([
+                         'label', 'platform', 'createdByUid', 'createdByEmail',
+                         'configJson', 'schemaVersion', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'label', 'platform', 'createdByUid', 'createdByEmail',
+                         'configJson', 'schemaVersion', 'createdAt'
+                       ]) &&
+                       isValidConfigBackupSnapshot(incoming());
+    }
+
+    match /AdminAuthLog/{logId} {
+      // Only verified Master Admin can read, list, or clear authentication audit logs.
+      allow get, list, delete: if isMasterAdmin();
+      allow update: if false;
+      // Append-only audit creation bound strictly to the authenticated caller's own uid & email.
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'ipAddress', 'ipHash', 'deviceFingerprint',
+                         'deviceId', 'deviceHash', 'deviceInfo', 'platform',
+                         'status', 'reason', 'attemptedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'ipAddress', 'ipHash', 'deviceFingerprint',
+                         'deviceId', 'deviceHash', 'deviceInfo', 'platform',
+                         'status', 'reason', 'attemptedAt'
+                       ]) &&
+                       isValidAdminAuthLog(incoming());
+    }
+
+    match /adminLoginAttempts/{attemptId} {
+      // Legacy audit log collection compatibility: Master Admin read/list/delete; signed-in self-create.
+      allow get, list, delete: if isMasterAdmin();
+      allow update: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(attemptId) &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'ipAddress', 'ipHash', 'deviceId', 'deviceHash',
+                         'deviceInfo', 'platform', 'status', 'reason', 'attemptedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'ipAddress', 'ipHash', 'deviceId', 'deviceHash',
+                         'deviceInfo', 'platform', 'status', 'reason', 'attemptedAt'
+                       ]) &&
+                       isValidLoginAttempt(incoming());
+    }
+
+    match /banList/{banKey} {
+      // Point-get ONLY by deterministic hash key (ip_<hash> / dev_<hash>) so clients check their own startup ban status.
+      allow get: if isValidId(banKey);
+      // Only verified Master Admin can list, create, update, or lift bans.
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin() &&
+                               isValidId(banKey) &&
+                               incoming().keys().hasAll([
+                                 'banType', 'targetValue', 'active', 'reason', 'bannedByUid', 'createdAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'banType', 'targetValue', 'active', 'reason', 'email', 'deviceInfo', 'bannedByUid', 'createdAt'
+                               ]) &&
+                               isValidBanRecord(incoming());
+      allow delete: if isMasterAdmin() && isValidId(banKey);
+    }
+
+    match /bannedClients/{banKey} {
+      // Legacy ban collection compatibility: point-get by deterministic hash key; admin-only list/write/delete.
+      allow get: if isValidId(banKey);
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin() &&
+                               isValidId(banKey) &&
+                               incoming().keys().hasAll([
+                                 'banType', 'targetValue', 'active', 'reason', 'bannedByUid', 'createdAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'banType', 'targetValue', 'active', 'reason', 'email', 'deviceInfo', 'bannedByUid', 'createdAt'
+                               ]) &&
+                               isValidBanRecord(incoming());
+      allow delete: if isMasterAdmin() && isValidId(banKey);
+    }
+  }
+}

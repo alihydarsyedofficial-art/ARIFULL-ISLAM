@@ -1,0 +1,8909 @@
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  Bot,
+  CheckCircle2,
+  CheckSquare,
+  CloudUpload,
+  Compass,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  FolderOpen,
+  HardDrive,
+  Headphones,
+  ImagePlus,
+  Layers,
+  ListMusic,
+  Megaphone,
+  Menu,
+  Mic,
+  MicOff,
+  Monitor,
+  MoreVertical,
+  Music,
+  Palette,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Shuffle,
+  SkipForward,
+  Sliders,
+  Smartphone,
+  Square,
+  Star,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import { PlayerHost, ensureYouTubeIframeApi, safeDestroyYtPlayer } from './components/PlayerHost';
+import { SlideDrawer } from './components/SlideDrawer';
+import { AdminAccessPanel } from './components/AdminAccessPanel';
+import {
+  AdminBackupsPanel,
+  AdminHealthPanel,
+  AdminPlatformsPanel,
+} from './components/AdminOpsPanel';
+import { AdminAiSupportPanel } from './components/AdminAiSupportPanel';
+import { ToggleSwitch } from './components/ToggleSwitch';
+import { CountryRegionSelector } from './components/CountryRegionSelector';
+import {
+  DEFAULT_MIRROR_PROBE_STATUS,
+  buildStreamProxyUrl,
+  extractMirrorHostFromUrl,
+  loadCloudflareEdgeConfig,
+  resolveEdgeApiBase,
+  saveCloudflareEdgeConfig,
+  webStreamHealthMonitor,
+  type CloudflareEdgeConfig,
+  type MirrorProbeStatus,
+} from './utils/cloudflareEdge';
+import {
+  buildSeededInterestsParam,
+  extractRecentChannelKeys,
+  generateOrganicFeedSeed,
+  isShortFormItem as isShortFormWebItem,
+  loadSessionSeedHistory,
+  loadSessionSeenFeedIds,
+  loadSessionZoneSeenHistory,
+  orderBackfillByLeastRecentlySeen,
+  partitionFeedBySeenHistory,
+  saveSessionSeedHistory,
+  saveSessionSeenFeedIds,
+  saveSessionZoneSeenHistory,
+  shuffleFeedOrganically,
+  touchRollingSeenSet,
+} from './utils/feedRandomizer';
+import { FeedSentinelController } from './utils/feedSentinel';
+import type {
+  AiConfig,
+  AppLanguage,
+  AppUpdateState,
+  AutoDubState,
+  BackgroundPlaybackState,
+  CountryFilter,
+  DubVoiceGender,
+  DubbingLangCode,
+  DurationFilter,
+  FaceBlurMode,
+  MainTab,
+  MediaItem,
+  OfflineMediaRecord,
+  PlaybackMode,
+  PlaylistModel,
+  SafetySettings,
+  SearchSortOption,
+  SponsorSegment,
+  StreamCandidate,
+} from './types';
+import {
+  ACCENT_COLOR_PRESETS,
+  DEFAULT_ADMIN_FEATURES,
+  DEFAULT_FIREBASE_ADMIN_CONFIG,
+  applyAdminBrandingToDocument,
+  checkCurrentWebClientBan,
+  completeGoogleRedirectSignIn,
+  exportAdminConfigJson,
+  fetchAdminLoginAttempts,
+  fetchBannedClients,
+  fetchRemoteFirebaseAdminConfig,
+  importAdminConfigJson,
+  loadLocalAdminConfig,
+  loadStoredMasterAdminSession,
+  normalizePlatformControls,
+  publishAdminConfigToFirebase,
+  resizeLogoFileToDataUrl,
+  resolveActiveLogoSrc,
+  saveLocalAdminConfig,
+  signInMasterAdminWithEmail,
+  signInMasterAdminWithGoogle,
+  signOutMasterAdmin,
+  subscribeAdminAuthState,
+  verifyCurrentSessionWithFirebase,
+  type AdminFeatureFlags,
+  type AdminLoginAttemptRecord,
+  type BannedClientRecord,
+  type FirebaseAdminConfig,
+  type LogoStyleId,
+  type MasterAdminSession,
+  type WebClientBanStatus,
+} from './utils/firebaseAdmin';
+import {
+  DEFAULT_AI_CONFIG,
+  DEFAULT_SAFETY,
+  deleteOfflineMedia,
+  deleteOfflineMediaBatch,
+  exportAllOfflineMediaAsZip,
+  exportOfflineMediaItem,
+  formatBytes,
+  getAllOfflineMedia,
+  getStorageEstimate,
+  loadAiConfig,
+  loadAppLanguage,
+  loadPlaylists,
+  loadSafetySettings,
+  loadTopicLock,
+  saveAiConfig,
+  saveAppLanguage,
+  saveOfflineMedia,
+  savePlaylists,
+  saveSafetySettings,
+  saveTopicLock,
+  type StorageEstimateInfo,
+} from './utils/offlineDb';
+import {
+  buildOfflineMediaRecord,
+  extensionForMime,
+  inferMimeFromStreamUrl,
+  isHlsStream,
+  isMetadataCompatibleWithFormat,
+  parseMp4FtypBrands,
+  reorderAudioCandidatesM4aFirst,
+  resolveFinalDownloadMetadata,
+  selectDownloadCandidates,
+  selectHlsVideoCandidates,
+  sniffContainerFromBuffer,
+} from './utils/downloadFormat';
+import {
+  detectTamperingSignatures,
+  purgeSensitiveAppState,
+  type TamperCheckResult,
+} from './utils/tamperGuard';
+import {
+  CURRENT_APP_VERSION,
+  CURRENT_VERSION_CODE,
+  DEFAULT_APK_DOWNLOAD_URL,
+  DEFAULT_EXE_DOWNLOAD_URL,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_UPDATE_CHECK_INTERVAL_MS,
+  checkAppVersion,
+  checkBuildAvailability,
+  compareSemver,
+  detectPreferredInstallerPlatform,
+  getDismissedUpdateVersion,
+  getLastUpdateCheckTime,
+  inferInstallerPlatform,
+  isHiddenUpstreamHostUrl,
+  probeAndDownloadInstaller,
+  saveDismissedUpdateVersion,
+  startPeriodicVersionCheck,
+  type VersionCheckOutcome,
+} from './utils/versionCheck';
+import {
+  ZONES,
+  annotateWebItemAuthenticity,
+  filterAndRankSearchResults,
+  getCountryTrendingSuggestions,
+  matchesCrossCountryBleed,
+  matchesZoneCategory,
+  resolveZoneById,
+  validateSafetySearchQuery,
+} from './utils/zones';
+import {
+  getFaceBlurLabel,
+  needsAutoFaceDetection,
+} from './utils/faceBlurEngine';
+import {
+  APP_LANGUAGES,
+  isRtlLanguage,
+  t,
+} from './utils/i18n';
+import { detectCueSpeakerGender } from './utils/aiIntent';
+
+const SILENT_UNLOCK_WAV =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+const DEFAULT_DUB: AutoDubState = {
+  lang: 'off',
+  isLoading: false,
+  isSyncedCaptions: false,
+  cues: [],
+  muteOriginal: true,
+  showSubtitles: true,
+  voiceEnabled: true,
+  voiceGender: 'auto',
+  statusText: '',
+  errorText: '',
+};
+
+const DEFAULT_BG_AUDIO: BackgroundPlaybackState = {
+  isActive: false,
+  isPlaying: false,
+  isPreparing: false,
+  playbackEngine: 'direct',
+  title: '',
+  channel: '',
+  error: null,
+  currentTimeSec: 0,
+  durationSec: 0,
+};
+
+const ADMIN_FEATURE_LABELS: Array<{ key: keyof AdminFeatureFlags; label: string }> = [
+  { key: 'apkDownloadInDrawer', label: 'APK Download in Drawer' },
+  { key: 'search', label: 'YouTube Search Bar' },
+  { key: 'zones', label: 'Zone Categories' },
+  { key: 'mp4Mode', label: 'MP4 Video Playback Mode' },
+  { key: 'mp3Mode', label: 'MP3 Audio-Only Mode' },
+  { key: 'backgroundAudio', label: 'Background Audio Playback' },
+  { key: 'downloads', label: 'MP4 / MP3 Downloads' },
+  { key: 'aiAssistant', label: 'AI Assistant' },
+  { key: 'autoDub', label: 'Auto Dub / Bilingual CC' },
+  { key: 'sponsorSkip', label: 'Auto Sponsor Skip' },
+  { key: 'faceBlur', label: 'Privacy Face Blur' },
+  { key: 'playlists', label: 'Playlists' },
+  { key: 'queue', label: 'Up Next Queue Tab' },
+  { key: 'offlineLibrary', label: 'Offline Library Tab' },
+  { key: 'updateChecker', label: 'Auto Update Checker' },
+];
+
+const DURATION_FILTER_OPTIONS: ReadonlyArray<readonly [DurationFilter, string]> = [
+  ['ALL', 'Any'],
+  ['SHORT', 'Short (<5m)'],
+  ['MEDIUM', 'Medium (5-20m)'],
+  ['LONG', 'Long (>20m)'],
+];
+
+const SORT_FILTER_OPTIONS: ReadonlyArray<readonly [SearchSortOption, string]> = [
+  ['MOST_RELEVANT', 'Most Relevant'],
+  ['LATEST_UPLOADS', 'Latest Uploads'],
+  ['MOST_VIEWED', 'Most Viewed'],
+];
+
+interface SearchFilterPanelProps {
+  durationFilter: DurationFilter;
+  searchSort: SearchSortOption;
+  verifiedOnly: boolean;
+  countryFilter: CountryFilter;
+  language: AppLanguage;
+  activeFilterCount: number;
+  onSelectDuration: (val: DurationFilter) => void;
+  onSelectSort: (val: SearchSortOption) => void;
+  onToggleVerifiedOnly: (next: boolean) => void;
+  onSelectCountry: (country: CountryFilter) => void;
+  onSelectLanguage: (lang: AppLanguage) => void;
+  onResetFilters: () => void;
+}
+
+const SearchFilterPanel = React.memo(function SearchFilterPanel({
+  durationFilter,
+  searchSort,
+  verifiedOnly,
+  countryFilter,
+  language,
+  activeFilterCount,
+  onSelectDuration,
+  onSelectSort,
+  onToggleVerifiedOnly,
+  onSelectCountry,
+  onSelectLanguage,
+  onResetFilters,
+}: SearchFilterPanelProps) {
+  return (
+    <div className="filter-panel">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span className="card-meta">{t(language, 'regionLabel')}:</span>
+          <CountryRegionSelector
+            value={countryFilter}
+            language={language}
+            variant="compact"
+            onChange={onSelectCountry}
+          />
+        </div>
+        {activeFilterCount > 0 && (
+          <button type="button" className="mini-btn" onClick={onResetFilters} title="Reset search filters">
+            <RotateCcw size={12} /> Reset ({activeFilterCount})
+          </button>
+        )}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span className="card-meta">{t(language, 'languageLabel')}:</span>
+        {APP_LANGUAGES.map((opt) => (
+          <button
+            key={opt.code}
+            type="button"
+            className={`chip ${language === opt.code ? 'secondary-selected' : ''}`}
+            onClick={() => onSelectLanguage(opt.code)}
+          >
+            {opt.nativeLabel}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span className="card-meta">Duration:</span>
+        {DURATION_FILTER_OPTIONS.map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            className={`chip ${durationFilter === val ? 'selected' : ''}`}
+            onClick={() => onSelectDuration(val)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span className="card-meta">Sort By:</span>
+        {SORT_FILTER_OPTIONS.map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            className={`chip ${searchSort === val ? 'secondary-selected' : ''}`}
+            onClick={() => onSelectSort(val)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div style={{ maxWidth: 420 }}>
+        <ToggleSwitch
+          checked={verifiedOnly}
+          onChange={onToggleVerifiedOnly}
+          label={t(language, 'verifiedOnly')}
+          description={t(language, 'verifiedOnlyHint')}
+          compact
+        />
+      </div>
+    </div>
+  );
+});
+
+interface ZoneChipBarProps {
+  activeZoneId: string;
+  isSearchActive: boolean;
+  onSelectZone: (zoneId: string) => void;
+}
+
+const ZoneChipBar = React.memo(function ZoneChipBar({
+  activeZoneId,
+  isSearchActive,
+  onSelectZone,
+}: ZoneChipBarProps) {
+  return (
+    <div className="chip-row">
+      {ZONES.map((z) => (
+        <button
+          key={z.id}
+          className={`chip ${activeZoneId === z.id && !isSearchActive ? 'selected' : ''}`}
+          onClick={() => onSelectZone(z.id)}
+        >
+          {z.label}
+        </button>
+      ))}
+    </div>
+  );
+});
+
+interface VideoGridFeatureFlags {
+  mp4Mode: boolean;
+  mp3Mode: boolean;
+  downloads: boolean;
+  playlists: boolean;
+  queue: boolean;
+}
+
+const YT_AVATAR_COLORS = [
+  '#E53935',
+  '#1E88E5',
+  '#43A047',
+  '#8E24AA',
+  '#FB8C00',
+  '#00897B',
+  '#D81B60',
+  '#3949AB',
+];
+
+function getChannelAvatarColor(channel: string): string {
+  const s = (channel || 'Y').trim().toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) | 0;
+  }
+  return YT_AVATAR_COLORS[Math.abs(hash) % YT_AVATAR_COLORS.length];
+}
+
+function getChannelInitial(channel: string): string {
+  const match = (channel || '').trim().match(/[a-zA-Z0-9\u0980-\u09FF\u0900-\u097F]/);
+  return match ? match[0].toUpperCase() : 'Y';
+}
+
+interface VideoCardProps {
+  item: MediaItem;
+  isPriority: boolean;
+  isAvailableOffline: boolean;
+  features: VideoGridFeatureFlags;
+  isMenuOpen: boolean;
+  onToggleMenu: (id: string | null) => void;
+  onPlay: (item: MediaItem, preferredMode?: PlaybackMode) => void;
+  onTogglePriority: (channel: string) => void;
+  onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
+  onAddToPlaylist: (item: MediaItem) => void;
+  onAddToQueue: (item: MediaItem) => void;
+}
+
+const VideoActionMenu = React.memo(function VideoActionMenu({
+  item,
+  isPriority,
+  features,
+  onClose,
+  onPlay,
+  onTogglePriority,
+  onDownload,
+  onAddToPlaylist,
+  onAddToQueue,
+}: {
+  item: MediaItem;
+  isPriority: boolean;
+  features: VideoGridFeatureFlags;
+  onClose: () => void;
+  onPlay: (item: MediaItem, preferredMode?: PlaybackMode) => void;
+  onTogglePriority: (channel: string) => void;
+  onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
+  onAddToPlaylist: (item: MediaItem) => void;
+  onAddToQueue: (item: MediaItem) => void;
+}) {
+  return (
+    <div
+      className="yt-card-menu"
+      role="menu"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {features.mp4Mode && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onPlay(item, 'MP4');
+          }}
+        >
+          <Play size={14} /> Play Video (MP4)
+        </button>
+      )}
+      {features.mp3Mode && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onPlay(item, 'MP3');
+          }}
+        >
+          <Music size={14} /> Background Audio (MP3)
+        </button>
+      )}
+      {features.downloads && (
+        <>
+          <button
+            type="button"
+            className="yt-menu-item"
+            onClick={() => {
+              onClose();
+              onDownload(item, 'mp4');
+            }}
+          >
+            <Download size={14} /> Download Video (MP4)
+          </button>
+          <button
+            type="button"
+            className="yt-menu-item"
+            onClick={() => {
+              onClose();
+              onDownload(item, 'mp3');
+            }}
+          >
+            <Download size={14} /> Download Audio (MP3)
+          </button>
+        </>
+      )}
+      {features.queue && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onAddToQueue(item);
+          }}
+        >
+          <ListMusic size={14} /> Add to Up Next Queue
+        </button>
+      )}
+      {features.playlists && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onAddToPlaylist(item);
+          }}
+        >
+          <Plus size={14} /> Save to Playlist
+        </button>
+      )}
+      <button
+        type="button"
+        className="yt-menu-item"
+        onClick={() => {
+          onClose();
+          onTogglePriority(item.channel);
+        }}
+      >
+        <Star size={14} fill={isPriority ? 'currentColor' : 'none'} />
+        {isPriority ? 'Unpin Priority Channel' : 'Pin Priority Channel'}
+      </button>
+    </div>
+  );
+});
+
+const VideoCard = React.memo(function VideoCard({
+  item,
+  isPriority,
+  isAvailableOffline,
+  features,
+  isMenuOpen,
+  onToggleMenu,
+  onPlay,
+  onTogglePriority,
+  onDownload,
+  onAddToPlaylist,
+  onAddToQueue,
+}: VideoCardProps) {
+  return (
+    <article className="video-card yt-clean-card">
+      <div className="thumb-wrap yt-clean-thumb" onClick={() => onPlay(item)}>
+        <img src={item.thumbnailUrl} alt={item.title} loading="lazy" decoding="async" />
+        {isAvailableOffline && (
+          <span className="offline-available-badge" title="Saved to your local Offline Library">
+            <CheckCircle2 size={11} /> Offline
+          </span>
+        )}
+        {item.durationText && <span className="duration-badge">{item.durationText}</span>}
+      </div>
+      <div className="yt-meta-row">
+        <div
+          className="yt-channel-avatar"
+          style={{ backgroundColor: getChannelAvatarColor(item.channel) }}
+          onClick={() => onPlay(item)}
+          aria-hidden="true"
+        >
+          {getChannelInitial(item.channel)}
+        </div>
+        <div className="yt-meta-text" onClick={() => onPlay(item)}>
+          <div className="card-title yt-card-title">{item.title}</div>
+          <div className="card-meta yt-card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+            <span>
+              {isPriority ? '★ ' : ''}
+              {item.channel}
+            </span>
+            {item.isVerifiedChannel && (
+              <span className="verified-badge" title="Verified YouTube Channel">
+                <CheckCircle2 size={10} /> Verified
+              </span>
+            )}
+            {!item.isVerifiedChannel && item.isOfficialChannel && (
+              <span className="official-badge" title="Recognized Official Studio / Label">
+                <ShieldCheck size={10} /> Official
+              </span>
+            )}
+            {item.possibleFakeMismatch && (
+              <span className="caution-fake-badge" title="Possible unofficial / short re-upload mismatch">
+                Caution
+              </span>
+            )}
+            {item.viewsText ? <span>• {item.viewsText}</span> : null}
+          </div>
+        </div>
+        <div className="yt-menu-anchor">
+          <button
+            type="button"
+            className="yt-more-btn"
+            aria-label="More options"
+            aria-expanded={isMenuOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMenu(isMenuOpen ? null : item.id);
+            }}
+          >
+            <MoreVertical size={17} />
+          </button>
+          {isMenuOpen && (
+            <VideoActionMenu
+              item={item}
+              isPriority={isPriority}
+              features={features}
+              onClose={() => onToggleMenu(null)}
+              onPlay={onPlay}
+              onTogglePriority={onTogglePriority}
+              onDownload={onDownload}
+              onAddToPlaylist={onAddToPlaylist}
+              onAddToQueue={onAddToQueue}
+            />
+          )}
+        </div>
+      </div>
+    </article>
+  );
+});
+
+const ShortCard = React.memo(function ShortCard({
+  item,
+  isPriority,
+  isAvailableOffline,
+  features,
+  isMenuOpen,
+  onToggleMenu,
+  onPlay,
+  onTogglePriority,
+  onDownload,
+  onAddToPlaylist,
+  onAddToQueue,
+}: VideoCardProps) {
+  return (
+    <article className="yt-short-card" onClick={() => onPlay(item)}>
+      <div className="yt-short-thumb">
+        <img src={item.thumbnailUrl} alt={item.title} loading="lazy" decoding="async" />
+        <div className="yt-short-scrim" />
+        {isAvailableOffline && (
+          <span className="offline-available-badge" style={{ left: 8, right: 'auto', top: 8 }}>
+            <CheckCircle2 size={11} />
+          </span>
+        )}
+        <div className="yt-short-menu-anchor">
+          <button
+            type="button"
+            className="yt-more-btn yt-short-more-btn"
+            aria-label="Short options"
+            aria-expanded={isMenuOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMenu(isMenuOpen ? null : `short_${item.id}`);
+            }}
+          >
+            <MoreVertical size={16} />
+          </button>
+          {isMenuOpen && (
+            <VideoActionMenu
+              item={item}
+              isPriority={isPriority}
+              features={features}
+              onClose={() => onToggleMenu(null)}
+              onPlay={onPlay}
+              onTogglePriority={onTogglePriority}
+              onDownload={onDownload}
+              onAddToPlaylist={onAddToPlaylist}
+              onAddToQueue={onAddToQueue}
+            />
+          )}
+        </div>
+        <div className="yt-short-overlay-text">
+          <div className="yt-short-title">{item.title}</div>
+          {item.viewsText && <div className="yt-short-views">{item.viewsText}</div>}
+        </div>
+      </div>
+    </article>
+  );
+});
+
+interface VideoGridProps {
+  items: MediaItem[];
+  priorityChannels: string[];
+  offlineMediaIds: Set<string>;
+  features: VideoGridFeatureFlags;
+  isShortsOnlyMode?: boolean;
+  blockShorts?: boolean;
+  onOpenShortsZone?: () => void;
+  onPlay: (item: MediaItem, preferredMode?: PlaybackMode) => void;
+  onTogglePriority: (channel: string) => void;
+  onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
+  onAddToPlaylist: (item: MediaItem) => void;
+  onAddToQueue: (item: MediaItem) => void;
+}
+
+const VideoGrid = React.memo(function VideoGrid({
+  items,
+  priorityChannels,
+  offlineMediaIds,
+  features,
+  isShortsOnlyMode = false,
+  blockShorts = false,
+  onOpenShortsZone,
+  onPlay,
+  onTogglePriority,
+  onDownload,
+  onAddToPlaylist,
+  onAddToQueue,
+}: VideoGridProps) {
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const priorityChannelSet = useMemo(
+    () => new Set(priorityChannels.map((c) => c.toLowerCase())),
+    [priorityChannels],
+  );
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleDocClick = () => setOpenMenuId(null);
+    document.addEventListener('click', handleDocClick);
+    return () => document.removeEventListener('click', handleDocClick);
+  }, [openMenuId]);
+
+  const { shortsList, regularList } = useMemo(() => {
+    if (isShortsOnlyMode) {
+      return { shortsList: items, regularList: [] as MediaItem[] };
+    }
+    if (blockShorts) {
+      return { shortsList: [] as MediaItem[], regularList: items };
+    }
+    const shorts: MediaItem[] = [];
+    const regular: MediaItem[] = [];
+    for (const it of items) {
+      if (isShortFormWebItem(it)) shorts.push(it);
+      else regular.push(it);
+    }
+    return { shortsList: shorts, regularList: regular };
+  }, [items, isShortsOnlyMode, blockShorts]);
+
+  if (isShortsOnlyMode) {
+    return (
+      <div className="yt-shorts-grid">
+        {shortsList.map((item) => (
+          <ShortCard
+            key={item.id}
+            item={item}
+            isPriority={priorityChannelSet.has(item.channel.toLowerCase())}
+            isAvailableOffline={offlineMediaIds.has(item.id)}
+            features={features}
+            isMenuOpen={openMenuId === `short_${item.id}`}
+            onToggleMenu={setOpenMenuId}
+            onPlay={onPlay}
+            onTogglePriority={onTogglePriority}
+            onDownload={onDownload}
+            onAddToPlaylist={onAddToPlaylist}
+            onAddToQueue={onAddToQueue}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const firstBatch = shortsList.length > 0 ? regularList.slice(0, 4) : regularList;
+  const remainingBatch = shortsList.length > 0 ? regularList.slice(4) : [];
+
+  return (
+    <div className="yt-feed-stack">
+      {firstBatch.length > 0 && (
+        <div className="video-grid">
+          {firstBatch.map((item) => (
+            <VideoCard
+              key={item.id}
+              item={item}
+              isPriority={priorityChannelSet.has(item.channel.toLowerCase())}
+              isAvailableOffline={offlineMediaIds.has(item.id)}
+              features={features}
+              isMenuOpen={openMenuId === item.id}
+              onToggleMenu={setOpenMenuId}
+              onPlay={onPlay}
+              onTogglePriority={onTogglePriority}
+              onDownload={onDownload}
+              onAddToPlaylist={onAddToPlaylist}
+              onAddToQueue={onAddToQueue}
+            />
+          ))}
+        </div>
+      )}
+
+      {shortsList.length > 0 && (
+        <section className="yt-shorts-shelf" aria-label="YouTube Shorts">
+          <div className="yt-shorts-header">
+            <div className="yt-shorts-title-group">
+              <span className="yt-shorts-icon-badge" aria-hidden="true">
+                <Zap size={14} fill="currentColor" />
+              </span>
+              <span className="yt-shorts-heading">Shorts</span>
+            </div>
+            {onOpenShortsZone && (
+              <button type="button" className="yt-shorts-viewall-btn" onClick={onOpenShortsZone}>
+                View all
+              </button>
+            )}
+          </div>
+          <div className="yt-shorts-row">
+            {shortsList.slice(0, 12).map((item) => (
+              <ShortCard
+                key={item.id}
+                item={item}
+                isPriority={priorityChannelSet.has(item.channel.toLowerCase())}
+                isAvailableOffline={offlineMediaIds.has(item.id)}
+                features={features}
+                isMenuOpen={openMenuId === `short_${item.id}`}
+                onToggleMenu={setOpenMenuId}
+                onPlay={onPlay}
+                onTogglePriority={onTogglePriority}
+                onDownload={onDownload}
+                onAddToPlaylist={onAddToPlaylist}
+                onAddToQueue={onAddToQueue}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {remainingBatch.length > 0 && (
+        <div className="video-grid">
+          {remainingBatch.map((item) => (
+            <VideoCard
+              key={item.id}
+              item={item}
+              isPriority={priorityChannelSet.has(item.channel.toLowerCase())}
+              isAvailableOffline={offlineMediaIds.has(item.id)}
+              features={features}
+              isMenuOpen={openMenuId === item.id}
+              onToggleMenu={setOpenMenuId}
+              onPlay={onPlay}
+              onTogglePriority={onTogglePriority}
+              onDownload={onDownload}
+              onAddToPlaylist={onAddToPlaylist}
+              onAddToQueue={onAddToQueue}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface OfflineMediaCardProps {
+  rec: OfflineMediaRecord;
+  selectionMode: boolean;
+  isSelected: boolean;
+  onToggleSelect: (id: string) => void;
+  onPlay: (rec: OfflineMediaRecord) => void;
+  onExport: (rec: OfflineMediaRecord) => void;
+  onDelete: (id: string) => void;
+}
+
+const OfflineMediaCard = React.memo(function OfflineMediaCard({
+  rec,
+  selectionMode,
+  isSelected,
+  onToggleSelect,
+  onPlay,
+  onExport,
+  onDelete,
+}: OfflineMediaCardProps) {
+  const isAudio = rec.mimeType.startsWith('audio/');
+  return (
+    <article
+      className={`video-card ${isSelected ? 'selected-card' : ''}`}
+      onClick={selectionMode ? () => onToggleSelect(rec.id) : undefined}
+      style={selectionMode ? { cursor: 'pointer' } : undefined}
+    >
+      <div className="card-body">
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+          {selectionMode && (
+            <button
+              type="button"
+              className={`mini-btn ${isSelected ? 'play' : ''}`}
+              aria-label={isSelected ? `Deselect ${rec.title}` : `Select ${rec.title}`}
+              aria-pressed={isSelected}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(rec.id);
+              }}
+              style={{ flexShrink: 0, padding: '6px 8px' }}
+            >
+              {isSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+            </button>
+          )}
+          {rec.thumbnailUrl ? (
+            <img
+              src={rec.thumbnailUrl}
+              alt={rec.title}
+              loading="lazy"
+              decoding="async"
+              style={{
+                width: 68,
+                height: 42,
+                objectFit: 'cover',
+                borderRadius: 8,
+                flexShrink: 0,
+                background: '#000',
+              }}
+            />
+          ) : null}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="card-title" onClick={selectionMode ? undefined : () => onPlay(rec)}>
+              {rec.title}
+            </div>
+            <div className="card-meta">
+              {isAudio ? 'Offline Audio (MP3/M4A)' : 'Offline Video (MP4)'} •{' '}
+              {formatBytes(rec.sizeBytes)}
+            </div>
+          </div>
+        </div>
+        {!selectionMode && (
+          <div className="card-actions">
+            <button className="mini-btn play" onClick={() => onPlay(rec)}>
+              <Play size={11} /> Play
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() => onExport(rec)}
+              title="Export file to device storage"
+            >
+              <Download size={11} /> Export
+            </button>
+            <button className="mini-btn danger" onClick={() => onDelete(rec.id)}>
+              <Trash2 size={11} /> Delete
+            </button>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
+
+interface OfflineLibraryGridProps {
+  records: OfflineMediaRecord[];
+  selectionMode: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
+  onPlay: (rec: OfflineMediaRecord) => void;
+  onExport: (rec: OfflineMediaRecord) => void;
+  onDelete: (id: string) => void;
+}
+
+const OfflineLibraryGrid = React.memo(function OfflineLibraryGrid({
+  records,
+  selectionMode,
+  selectedIds,
+  onToggleSelect,
+  onPlay,
+  onExport,
+  onDelete,
+}: OfflineLibraryGridProps) {
+  return (
+    <div className="video-grid">
+      {records.map((rec) => (
+        <OfflineMediaCard
+          key={rec.id}
+          rec={rec}
+          selectionMode={selectionMode}
+          isSelected={selectedIds.has(rec.id)}
+          onToggleSelect={onToggleSelect}
+          onPlay={onPlay}
+          onExport={onExport}
+          onDelete={onDelete}
+        />
+      ))}
+    </div>
+  );
+});
+
+export default function App() {
+  const apiBase = window.venomElectron?.apiBaseUrl || '';
+  const [cloudflareConfig, setCloudflareConfig] = useState<CloudflareEdgeConfig>(() =>
+    loadCloudflareEdgeConfig(),
+  );
+  const effectiveApiBase = useMemo(
+    () => resolveEdgeApiBase(apiBase, cloudflareConfig),
+    [apiBase, cloudflareConfig],
+  );
+  const fetchApiWithEdgeFallback = useCallback(
+    async (pathAndQuery: string, init?: RequestInit): Promise<Response> => {
+      const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
+      const healthyWorkers = webStreamHealthMonitor.getHealthyWorkerPool(cloudflareConfig);
+      for (const workerBase of healthyWorkers) {
+        if (!workerBase || workerBase === apiBase) continue;
+        const t0 = Date.now();
+        try {
+          const edgeRes = await fetch(`${workerBase}${normalizedPath}`, init);
+          const ms = Math.max(1, Date.now() - t0);
+          if (edgeRes.ok || (edgeRes.status >= 400 && edgeRes.status < 500 && edgeRes.status !== 429)) {
+            webStreamHealthMonitor.reportWorkerOutcome(workerBase, true, edgeRes.status, ms);
+            return edgeRes;
+          }
+          webStreamHealthMonitor.reportWorkerOutcome(workerBase, false, edgeRes.status, ms);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          webStreamHealthMonitor.reportWorkerOutcome(workerBase, false, 0, Math.max(1, Date.now() - t0));
+          // Rotate automatically to the next backup Cloudflare Worker before falling back to primary origin
+        }
+      }
+      return fetch(`${apiBase}${normalizedPath}`, init);
+    },
+    [apiBase, cloudflareConfig],
+  );
+
+  const [activeTab, setActiveTab] = useState<MainTab>('EXPLORE');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeZoneId, setActiveZoneId] = useState('explore');
+  const [customTopicLock, setCustomTopicLock] = useState<string>(() => loadTopicLock());
+  const [safety, setSafety] = useState<SafetySettings>(() => loadSafetySettings());
+  const [language, setLanguage] = useState<AppLanguage>(() => loadAppLanguage());
+  const [playlists, setPlaylists] = useState<PlaylistModel[]>(() => loadPlaylists());
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+
+  useEffect(() => {
+    saveAppLanguage(language);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language;
+      document.documentElement.dir = isRtlLanguage(language) ? 'rtl' : 'ltr';
+    }
+  }, [language]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState('');
+  const [searchCorrectedQuery, setSearchCorrectedQuery] = useState('');
+  const [searchOriginalQuery, setSearchOriginalQuery] = useState('');
+  const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [liveSuggestions, setLiveSuggestions] = useState<string[]>(() =>
+    getCountryTrendingSuggestions(loadSafetySettings().countryFilter, loadSafetySettings()),
+  );
+  const [searchBoxFocused, setSearchBoxFocused] = useState(false);
+  const searchBoxWrapRef = useRef<HTMLDivElement | null>(null);
+  const liveSuggestAbortRef = useRef<AbortController | null>(null);
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const voiceRecRef = useRef<{ stop?: () => void; abort?: () => void } | null>(null);
+  const relatedAbortRef = useRef<AbortController | null>(null);
+  const activePlayVideoIdRef = useRef<string>('');
+  const [isSearchActive, setIsSearchActive] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [durationFilter, setDurationFilter] = useState<DurationFilter>('ALL');
+  const [searchSort, setSearchSort] = useState<SearchSortOption>('MOST_RELEVANT');
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (durationFilter !== 'ALL') count++;
+    if (searchSort !== 'MOST_RELEVANT') count++;
+    if (safety.verifiedOnly) count++;
+    if ((safety.countryFilter || 'ALL') !== 'ALL') count++;
+    return count;
+  }, [durationFilter, searchSort, safety.verifiedOnly, safety.countryFilter]);
+
+  useEffect(() => {
+    if (!searchBoxFocused) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (searchBoxWrapRef.current && !searchBoxWrapRef.current.contains(ev.target as Node)) {
+        setSearchBoxFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [searchBoxFocused]);
+
+  useEffect(() => {
+    const activeCountry: CountryFilter = safety.countryFilter || 'ALL';
+    const trimmed = searchQuery.trim();
+    const localDefaults = getCountryTrendingSuggestions(activeCountry, safety);
+    if (!trimmed) {
+      setLiveSuggestions(localDefaults);
+    }
+    if (!searchBoxFocused && !trimmed) return;
+
+    const timer = window.setTimeout(async () => {
+      liveSuggestAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      liveSuggestAbortRef.current = ctrl;
+      try {
+        const params = new URLSearchParams({
+          action: 'suggest',
+          q: trimmed,
+          countryFilter: activeCountry,
+          gl: activeCountry === 'ALL' ? 'BD' : activeCountry,
+          hl: language,
+          isIslamic: safety.islamicMode ? '1' : '0',
+          isKidsSafe: safety.kidsZone ? '1' : '0',
+        });
+        const res = await fetchApiWithEdgeFallback(`/api/yt?${params.toString()}`, {
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const json = await res.json().catch(() => ({}));
+        const rawList = Array.isArray(json?.suggestions)
+          ? (json.suggestions as unknown[]).filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0,
+            )
+          : [];
+        const filtered = rawList.filter(
+          (item) => !matchesCrossCountryBleed(item, activeCountry, trimmed),
+        );
+        if (filtered.length > 0) {
+          setLiveSuggestions(filtered.slice(0, 8));
+        } else if (!trimmed) {
+          setLiveSuggestions(localDefaults);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!trimmed) setLiveSuggestions(localDefaults);
+      }
+    }, trimmed ? 160 : 60);
+
+    return () => {
+      window.clearTimeout(timer);
+      liveSuggestAbortRef.current?.abort();
+    };
+  }, [
+    searchQuery,
+    searchBoxFocused,
+    safety.countryFilter,
+    safety.islamicMode,
+    safety.kidsZone,
+    language,
+    fetchApiWithEdgeFallback,
+  ]);
+
+  const [rawFeed, setRawFeed] = useState<MediaItem[]>([]);
+  const rawFeedRef = useRef<MediaItem[]>([]);
+  const [isLoadingFeed, setIsLoadingFeed] = useState(true);
+  const [isLoadingMoreFeed, setIsLoadingMoreFeed] = useState(false);
+  const [feedHasMore, setFeedHasMore] = useState<boolean>(true);
+  const [feedContinuation, setFeedContinuation] = useState<string>('');
+  const [feedSessionId, setFeedSessionId] = useState<number>(0);
+  const feedSentinelControllerRef = useRef<FeedSentinelController | null>(null);
+  const [mirrorProbeStatus, setMirrorProbeStatus] = useState<MirrorProbeStatus>(
+    DEFAULT_MIRROR_PROBE_STATUS,
+  );
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const feedPaginationRef = useRef<{
+    sessionId: number;
+    zoneId: string;
+    topicLock: string;
+    safetySnapshot: SafetySettings;
+    isSearch: boolean;
+    seed: number;
+    lastGlobalSeed: number;
+    page: number;
+    continuation: string;
+    hasMore: boolean;
+    isLoadingInitial: boolean;
+    isLoadingMore: boolean;
+    consecutiveEmptyLoads: number;
+    seenIds: Set<string>;
+    recentRefreshSeenIds: Set<string>;
+    recentGlobalSeenIds: Set<string>;
+    recentZoneSeenIds: Map<string, Set<string>>;
+    recentZoneSeeds: Map<string, number[]>;
+    zoneVisitCounts: Map<string, number>;
+    relatedAnchorCursor: number;
+    baseParams: URLSearchParams | null;
+    initialAbort: AbortController | null;
+    loadMoreAbort: AbortController | null;
+  }>({
+    sessionId: 0,
+    zoneId: 'explore',
+    topicLock: '',
+    safetySnapshot: safety,
+    isSearch: false,
+    seed: 0,
+    lastGlobalSeed: 0,
+    page: 0,
+    continuation: '',
+    hasMore: true,
+    isLoadingInitial: false,
+    isLoadingMore: false,
+    consecutiveEmptyLoads: 0,
+    seenIds: new Set<string>(),
+    recentRefreshSeenIds: new Set<string>(),
+    recentGlobalSeenIds: new Set<string>(),
+    recentZoneSeenIds: new Map<string, Set<string>>(),
+    recentZoneSeeds: new Map<string, number[]>(),
+    zoneVisitCounts: new Map<string, number>(),
+    relatedAnchorCursor: 0,
+    baseParams: null,
+    initialAbort: null,
+    loadMoreAbort: null,
+  });
+  const loadMoreFeedRef = useRef<
+    (options?: { expectedSessionId?: number; expectedPage?: number; manual?: boolean }) => Promise<void>
+  >(async () => {});
+  const getFeedSentinelController = useCallback(() => {
+    if (!feedSentinelControllerRef.current) {
+      feedSentinelControllerRef.current = new FeedSentinelController({
+        onTriggerLoad: ({ expectedSessionId, expectedPage }) =>
+          loadMoreFeedRef.current({ expectedSessionId, expectedPage }),
+        rootMarginPx: 420,
+        debounceMs: 150,
+        postLoadCheckDelayMs: 180,
+        zoneSwitchSettleMs: 280,
+        minAutoTriggerIntervalMs: 300,
+      });
+    }
+    return feedSentinelControllerRef.current;
+  }, []);
+  const setFeedSentinelRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      getFeedSentinelController().attachSentinel(node);
+    },
+    [getFeedSentinelController],
+  );
+
+  const [currentMedia, setCurrentMedia] = useState<MediaItem | null>(null);
+  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('MP4');
+  const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
+  const [isMiniPlayer, setIsMiniPlayer] = useState(false);
+  const [upNextQueue, setUpNextQueue] = useState<MediaItem[]>([]);
+  const [offlineRecords, setOfflineRecords] = useState<OfflineMediaRecord[]>([]);
+  const [offlineFilter, setOfflineFilter] = useState<'ALL' | 'VIDEO' | 'AUDIO'>('ALL');
+  const [offlineSelectionMode, setOfflineSelectionMode] = useState(false);
+  const [selectedOfflineIds, setSelectedOfflineIds] = useState<Set<string>>(() => new Set());
+  const [isDeletingOfflineBatch, setIsDeletingOfflineBatch] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<StorageEstimateInfo | null>(null);
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [shuffleOffline, setShuffleOffline] = useState(false);
+
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<{
+    label: string;
+    percent: number | null;
+    receivedBytes: number;
+    totalBytes: number;
+    chunkIndex: number;
+    totalChunks: number;
+    speedBytesPerSec: number;
+    indeterminate: boolean;
+  } | null>(null);
+  const [lastDownloadedItem, setLastDownloadedItem] = useState<MediaItem | null>(null);
+  const [retryDownloadRequest, setRetryDownloadRequest] = useState<{
+    item: MediaItem;
+    format: 'mp4' | 'mp3';
+  } | null>(null);
+  const [addToPlaylistTarget, setAddToPlaylistTarget] = useState<MediaItem | null>(null);
+  const [autoDub, setAutoDub] = useState<AutoDubState>(DEFAULT_DUB);
+  const [bgPlayback, setBgPlayback] = useState<BackgroundPlaybackState>(DEFAULT_BG_AUDIO);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [welcomeDismissed, setWelcomeDismissed] = useState(
+    () => window.localStorage.getItem('tricka4if_welcome_dismissed') === '1',
+  );
+  const [announcementDismissed, setAnnouncementDismissed] = useState(false);
+  const [adminConfig, setAdminConfig] = useState<FirebaseAdminConfig>(() => loadLocalAdminConfig());
+  useEffect(() => {
+    if (!adminConfig.isSyncedFromFirebase) return;
+    const synced = saveCloudflareEdgeConfig({
+      enabled: Boolean(adminConfig.cloudflareEnabled),
+      workerUrl: adminConfig.cloudflareWorkerUrl || '',
+      backupWorkerUrls: adminConfig.cloudflareBackupWorkerUrls || [],
+    });
+    setCloudflareConfig(synced);
+  }, [
+    adminConfig.isSyncedFromFirebase,
+    adminConfig.cloudflareEnabled,
+    adminConfig.cloudflareWorkerUrl,
+    (adminConfig.cloudflareBackupWorkerUrls || []).join('|'),
+  ]);
+  const [webBanStatus, setWebBanStatus] = useState<WebClientBanStatus | null>(null);
+  const [banCheckVersion, setBanCheckVersion] = useState(0);
+  const [showHiddenController, setShowHiddenController] = useState(false);
+  const [controllerTab, setControllerTab] = useState<
+    'health' | 'ai' | 'platforms' | 'backups' | 'brand' | 'features' | 'push' | 'access' | 'security'
+  >('health');
+  const [adminSidebarOpen, setAdminSidebarOpen] = useState(false);
+  const [adminLoginLogs, setAdminLoginLogs] = useState<AdminLoginAttemptRecord[]>([]);
+  const [adminBanRecords, setAdminBanRecords] = useState<BannedClientRecord[]>([]);
+  const [adminSession, setAdminSession] = useState<MasterAdminSession | null>(() =>
+    loadStoredMasterAdminSession(),
+  );
+  const [isPublishingAdmin, setIsPublishingAdmin] = useState(false);
+  const [controllerUnlocked, setControllerUnlocked] = useState(false);
+  const [controllerStatus, setControllerStatus] = useState('');
+  const [showEmailAdminAuth, setShowEmailAdminAuth] = useState(false);
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [isSyncingAdmin, setIsSyncingAdmin] = useState(false);
+  const [showAdminJsonImport, setShowAdminJsonImport] = useState(false);
+  const [adminJsonDraft, setAdminJsonDraft] = useState('');
+  const [maintTapCount, setMaintTapCount] = useState(0);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateState>(() => ({
+    currentVersion: CURRENT_APP_VERSION,
+    currentVersionCode: CURRENT_VERSION_CODE,
+    isChecking: false,
+    isUpdateAvailable: false,
+    manifest: null,
+    statusMessage: null,
+    errorMessage: null,
+    bannerDismissed: false,
+    lastCheckedAtMs: getLastUpdateCheckTime() || null,
+    checkSource: null,
+  }));
+  const [tamperBreach, setTamperBreach] = useState<TamperCheckResult | null>(null);
+  const preferredPlatform = useMemo(() => detectPreferredInstallerPlatform(), []);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const customLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgAudioEngineRef = useRef<'none' | 'html5' | 'yt_fallback'>('none');
+  const ytBgHostRef = useRef<HTMLDivElement | null>(null);
+  const ytBgPlayerRef = useRef<{
+    getCurrentTime?: () => number;
+    getDuration?: () => number;
+    getPlayerState?: () => number;
+    seekTo?: (sec: number, allowSeekAhead: boolean) => void;
+    setPlaybackRate?: (rate: number) => void;
+    setVolume?: (vol: number) => void;
+    mute?: () => void;
+    unMute?: () => void;
+    playVideo?: () => void;
+    pauseVideo?: () => void;
+    getIframe?: () => HTMLIFrameElement | null;
+    destroy?: () => void;
+  } | null>(null);
+  const bgStreamSessionRef = useRef<number>(0);
+  const bgPrefetchAbortRef = useRef<AbortController | null>(null);
+  const bgPreloadBlobUrlRef = useRef<string | null>(null);
+  const bgKeepPlayerOpenRef = useRef<boolean>(false);
+  const ytBgPollTimerRef = useRef<number | null>(null);
+  const bgCandidateUrlsRef = useRef<string[]>([]);
+  const bgCandidateIdxRef = useRef<number>(0);
+  const bgPendingSeekSecRef = useRef<number>(0);
+  const bgActiveItemRef = useRef<MediaItem | null>(null);
+  const bgUserPausedRef = useRef<boolean>(false);
+  const lastBgAutoResumeMsRef = useRef<number>(0);
+  const bgHiddenAutoResumeCountRef = useRef<number>(0);
+  const lastMediaSessionSyncMsRef = useRef<number>(0);
+  const bgCurrentTimeSecRef = useRef<number>(0);
+  const bgDurationSecRef = useRef<number>(0);
+  const lastBgUiTimeSyncMsRef = useRef<number>(0);
+  const lastBgUiSecRef = useRef<number>(-1);
+  const streamCacheRef = useRef<Map<string, { at: number; data: Record<string, unknown> }>>(new Map());
+  const inflightStreamRef = useRef<Map<string, Promise<Record<string, unknown>>>>(new Map());
+  const playerAnchorRef = useRef<HTMLDivElement | null>(null);
+  const blobUrlsRef = useRef<string[]>([]);
+  const lastBanCheckMsRef = useRef<number>(0);
+  const appliedRemoteDefaultsRef = useRef<boolean>(false);
+  const userSwitchedZoneRef = useRef<boolean>(false);
+  const prevTopicLockRef = useRef<string>(customTopicLock);
+  const safetyLockedCategoryRef = useRef<string>(safety.lockedCategoryId || '');
+  safetyLockedCategoryRef.current = safety.lockedCategoryId || '';
+  const handleNextRef = useRef<() => void>(() => {});
+  const handlePrevBgRef = useRef<() => void>(() => {});
+  const bgEndedHandlerRef = useRef<() => void>(() => {});
+
+  const triggerTamperProtection = useCallback((result: TamperCheckResult) => {
+    purgeSensitiveAppState();
+    setCurrentMedia(null);
+    setRawFeed([]);
+    setUpNextQueue([]);
+    setPlaylists([]);
+    setOfflineRecords([]);
+    setSafety(DEFAULT_SAFETY);
+    setAiConfig(DEFAULT_AI_CONFIG);
+    setTamperBreach(result);
+    window.setTimeout(() => {
+      throw new Error(`SECURITY_TAMPER_DETECTED:${result.signature || 'INTEGRITY_BREACH'}`);
+    }, 0);
+  }, []);
+
+  useEffect(() => {
+    const runIntegrityCheck = () => {
+      const check = detectTamperingSignatures();
+      if (check.tampered) {
+        triggerTamperProtection(check);
+      }
+    };
+    runIntegrityCheck();
+    const intervalId = window.setInterval(runIntegrityCheck, 15000);
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') runIntegrityCheck();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [triggerTamperProtection]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', safety.themeMode);
+    saveSafetySettings(safety);
+  }, [safety]);
+
+  useEffect(() => {
+    savePlaylists(playlists);
+  }, [playlists]);
+
+  useEffect(() => {
+    saveAiConfig(aiConfig);
+  }, [aiConfig]);
+
+  useEffect(() => {
+    saveTopicLock(customTopicLock);
+    if (prevTopicLockRef.current === customTopicLock) return;
+    prevTopicLockRef.current = customTopicLock;
+    const timer = window.setTimeout(() => {
+      const targetZone = safetyLockedCategoryRef.current.trim() || activeZoneId;
+      void loadZoneFeedRef.current(targetZone);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [customTopicLock, activeZoneId]);
+
+  useEffect(() => {
+    applyAdminBrandingToDocument(adminConfig);
+  }, [adminConfig]);
+
+  useEffect(() => {
+    if (activeTab === 'QUEUE' && !adminConfig.features.queue) {
+      setActiveTab('EXPLORE');
+    } else if (activeTab === 'OFFLINE' && !adminConfig.features.offlineLibrary) {
+      setActiveTab('EXPLORE');
+    }
+  }, [activeTab, adminConfig.features.queue, adminConfig.features.offlineLibrary]);
+
+  useEffect(() => {
+    let active = true;
+    const runBanCheck = () => {
+      lastBanCheckMsRef.current = Date.now();
+      checkCurrentWebClientBan(apiBase)
+        .then((st) => {
+          if (active) setWebBanStatus(st);
+        })
+        .catch(() => undefined);
+    };
+    runBanCheck();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - lastBanCheckMsRef.current > 120_000) {
+        runBanCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('focus', onFocusOrVisible);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocusOrVisible);
+    };
+  }, [apiBase, banCheckVersion]);
+
+  useEffect(() => {
+    const keepAwake = Boolean(bgPlayback.isActive && bgPlayback.isPlaying);
+    window.venomElectron?.setAudioKeepAwake?.(keepAwake).catch(() => undefined);
+    return () => {
+      window.venomElectron?.setAudioKeepAwake?.(false).catch(() => undefined);
+    };
+  }, [bgPlayback.isActive, bgPlayback.isPlaying]);
+
+  useEffect(() => {
+    if (!showHiddenController || !controllerUnlocked || !adminSession?.emailVerified) return;
+    let active = true;
+    Promise.all([
+      fetchAdminLoginAttempts(30).catch(() => [] as AdminLoginAttemptRecord[]),
+      fetchBannedClients().catch(() => [] as BannedClientRecord[]),
+    ]).then(([logs, bans]) => {
+      if (!active) return;
+      setAdminLoginLogs(logs);
+      setAdminBanRecords(bans);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showHiddenController, controllerUnlocked, adminSession?.emailVerified, banCheckVersion]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAdminAuthState((session) => {
+      setAdminSession(session);
+      setControllerUnlocked(Boolean(session?.emailVerified));
+    });
+    completeGoogleRedirectSignIn(apiBase)
+      .then((redirectSession) => {
+        if (redirectSession) {
+          setAdminSession(redirectSession);
+          setControllerUnlocked(true);
+          setShowHiddenController(true);
+          setControllerStatus(`Verified Firebase Master Admin Google Sign-In (${redirectSession.email}).`);
+        }
+      })
+      .catch((err) => {
+        setControllerStatus(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      });
+    return () => unsubscribe();
+  }, [apiBase]);
+
+  useEffect(() => {
+    if (!adminSession?.emailVerified) {
+      setControllerUnlocked(false);
+      return;
+    }
+    let active = true;
+    verifyCurrentSessionWithFirebase()
+      .then((ok) => {
+        if (active) setControllerUnlocked(ok);
+      })
+      .catch(() => {
+        if (active) setControllerUnlocked(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminSession]);
+
+  useEffect(() => {
+    let lock: { release: () => Promise<void> } | null = null;
+    if (safety.sleepGuard && 'wakeLock' in navigator) {
+      (
+        navigator as unknown as {
+          wakeLock: { request: (t: string) => Promise<{ release: () => Promise<void> }> };
+        }
+      ).wakeLock
+        .request('screen')
+        .then((l) => {
+          lock = l;
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      lock?.release().catch(() => undefined);
+    };
+  }, [safety.sleepGuard]);
+
+  const refreshOfflineLibrary = async () => {
+    const [items, estimate] = await Promise.all([getAllOfflineMedia(), getStorageEstimate()]);
+    setOfflineRecords(items);
+    setStorageInfo(estimate);
+  };
+
+  const applyVersionCheckOutcome = useCallback((outcome: VersionCheckOutcome, manual: boolean) => {
+    const commitUpdate = () => {
+      const manifest = outcome.manifest;
+      if (!outcome.ok || !manifest) {
+        setAppUpdate((prev) => ({
+          ...prev,
+          isChecking: false,
+          errorMessage: manual
+            ? outcome.error || 'Could not reach official update server right now.'
+            : prev.errorMessage,
+        }));
+        return;
+      }
+      const dismissedVer = getDismissedUpdateVersion();
+      const shouldHideBanner = !manual && !manifest.mandatory && dismissedVer === manifest.version;
+      setAppUpdate((prev) => ({
+        ...prev,
+        isChecking: false,
+        isUpdateAvailable: outcome.isUpdateAvailable,
+        manifest,
+        errorMessage: null,
+        bannerDismissed: manual ? false : shouldHideBanner,
+        lastCheckedAtMs: outcome.checkedAtMs,
+        checkSource: outcome.trigger,
+        statusMessage: outcome.isUpdateAvailable
+          ? `Update v${manifest.version} is available!`
+          : `Up to date (v${CURRENT_APP_VERSION}).`,
+      }));
+      if (manual) {
+        saveDismissedUpdateVersion(null);
+        setStatusBanner(
+          outcome.isUpdateAvailable
+            ? `New version v${manifest.version} available — download APK or EXE now.`
+            : `You are running the latest version (v${CURRENT_APP_VERSION}).`,
+        );
+      }
+    };
+
+    if (manual) {
+      commitUpdate();
+    } else {
+      startTransition(commitUpdate);
+    }
+  }, []);
+
+  const checkForUpdates = async (manual = false) => {
+    setAppUpdate((prev) => ({
+      ...prev,
+      isChecking: true,
+      errorMessage: null,
+      bannerDismissed: manual ? false : prev.bannerDismissed,
+    }));
+    const outcome = await checkAppVersion(apiBase, {
+      trigger: manual ? 'manual' : 'periodic',
+    });
+    applyVersionCheckOutcome(outcome, manual);
+  };
+
+  const handleDownloadInstallerUrl = async (url: string) => {
+    const clean = (url || '').trim();
+    const isAdminCustomExternal =
+      clean.startsWith('https://') &&
+      !isHiddenUpstreamHostUrl(clean) &&
+      (clean === adminConfig.apkDownloadUrl || clean === adminConfig.exeDownloadUrl);
+    if (isAdminCustomExternal) {
+      window.open(clean, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const platform = inferInstallerPlatform(clean);
+    const platformLabel =
+      platform === 'apk'
+        ? 'Android APK'
+        : platform === 'exe-portable'
+          ? 'Windows Portable EXE'
+          : 'Windows EXE';
+
+    setLastDownloadedItem(null);
+    setRetryDownloadRequest(null);
+    setDownloadProgress({
+      label: `${platformLabel} • Checking build server`,
+      percent: null,
+      receivedBytes: 0,
+      totalBytes: 0,
+      chunkIndex: 0,
+      totalChunks: 0,
+      speedBytesPerSec: 0,
+      indeterminate: true,
+    });
+    setStatusBanner(`Checking ${platformLabel} build availability…`);
+
+    // 1) Pre-flight build availability check (HEAD against build storage bucket via server)
+    const availability = await checkBuildAvailability(apiBase, platform);
+    if (!availability.available) {
+      setDownloadProgress(null);
+      if (availability.busy || availability.status === 'busy') {
+        const msg =
+          availability.error && /^service busy/i.test(availability.error)
+            ? availability.error
+            : `Service Busy — ${platformLabel} build server is temporarily overloaded. Please try again in a moment.`;
+        setStatusBanner(msg);
+      } else {
+        const msg =
+          availability.error && /^build unavailable/i.test(availability.error)
+            ? availability.error
+            : `Build Unavailable — ${platformLabel} installer is still being built or not yet published. Please try again shortly.`;
+        setStatusBanner(msg);
+      }
+      return;
+    }
+
+    // 2) Download strictly through signed server-side `/api/download/proxy?url=...` endpoint
+    const outcome = await probeAndDownloadInstaller(apiBase, clean, {
+      preverifiedAvailability: availability,
+      onProgress: (p) => {
+        if (p.stage === 'verifying') {
+          setDownloadProgress({
+            label: `${platformLabel} • Verifying build`,
+            percent: null,
+            receivedBytes: 0,
+            totalBytes: 0,
+            chunkIndex: 0,
+            totalChunks: 0,
+            speedBytesPerSec: 0,
+            indeterminate: true,
+          });
+          setStatusBanner(`Verifying ${platformLabel} build availability…`);
+          return;
+        }
+        const pctLabel = p.percent !== null ? `${p.percent}%` : formatBytes(p.receivedBytes);
+        const totalSuffix = p.totalBytes > 0 ? ` / ${formatBytes(p.totalBytes)}` : '';
+        const speedSuffix = p.speedBytesPerSec > 0 ? ` • ${formatBytes(p.speedBytesPerSec)}/s` : '';
+        setDownloadProgress({
+          label: `${platformLabel} • ${p.filename}`,
+          percent: p.percent,
+          receivedBytes: p.receivedBytes,
+          totalBytes: p.totalBytes,
+          chunkIndex: p.chunkIndex,
+          totalChunks: p.totalChunks,
+          speedBytesPerSec: p.speedBytesPerSec,
+          indeterminate: p.percent === null,
+        });
+        setStatusBanner(
+          p.stage === 'saving'
+            ? `Saving ${p.filename} (${formatBytes(p.receivedBytes || p.totalBytes)})…`
+            : `Downloading ${platformLabel} ${pctLabel} • ${formatBytes(p.receivedBytes)}${totalSuffix}${speedSuffix}`,
+        );
+      },
+    });
+
+    setDownloadProgress(null);
+    if (outcome.ok) {
+      const sizeText =
+        outcome.sizeBytes && outcome.sizeBytes > 0 ? ` (${formatBytes(outcome.sizeBytes)})` : '';
+      setStatusBanner(
+        `Downloaded ${outcome.filename || platformLabel}${sizeText} — check your downloads folder.`,
+      );
+    } else if (outcome.status === 'busy') {
+      setStatusBanner(
+        outcome.error ||
+          `Service Busy — ${platformLabel} build server is temporarily overloaded. Please try again in a moment.`,
+      );
+    } else {
+      setStatusBanner(
+        outcome.error ||
+          `Build Unavailable — ${platformLabel} installer is temporarily unavailable. Please try again shortly.`,
+      );
+    }
+  };
+
+  const handleExportSingleOffline = async (rec: OfflineMediaRecord) => {
+    setStatusBanner(`Exporting "${rec.title.slice(0, 36)}" to device storage…`);
+    const result = await exportOfflineMediaItem(rec);
+    if (result.ok) {
+      setStatusBanner(
+        result.method === 'electron'
+          ? `Saved "${result.filename}" to your desktop offline folder.`
+          : `Exported "${result.filename}" to device storage.`,
+      );
+    } else if (result.error) {
+      setStatusBanner(result.error);
+    }
+  };
+
+  const handleExportLibraryBackup = async () => {
+    if (!offlineRecords.length || isExportingBackup) return;
+    setIsExportingBackup(true);
+    setStatusBanner(`Streaming ${offlineRecords.length} offline file(s) into compressed ZIP backup…`);
+    try {
+      const result = await exportAllOfflineMediaAsZip((done, total, title) => {
+        if (done < total) {
+          setStatusBanner(`Compressing (${done + 1}/${total}): ${title.slice(0, 34)}…`);
+        }
+      });
+      if (result.ok) {
+        const sizeLabel =
+          result.compressedBytes && result.compressedBytes > 0
+            ? `${formatBytes(result.compressedBytes)} ZIP`
+            : formatBytes(result.totalBytes);
+        setStatusBanner(
+          result.filename
+            ? `Backed up ${result.exportedCount} file(s) (${sizeLabel}) to ${result.filename}.`
+            : `Backed up ${result.exportedCount} file(s) (${sizeLabel}) to device storage!`,
+        );
+      } else if (result.error) {
+        setStatusBanner(result.error);
+      }
+    } finally {
+      setIsExportingBackup(false);
+    }
+  };
+
+  const updateAdminConfig = useCallback(
+    (updater: (prev: FirebaseAdminConfig) => FirebaseAdminConfig) => {
+      setAdminConfig((prev) => {
+        const next = updater(prev);
+        saveLocalAdminConfig(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const syncAdminFromFirebase = useCallback(async (showFeedback = false) => {
+    setIsSyncingAdmin(true);
+    try {
+      const remote = await fetchRemoteFirebaseAdminConfig();
+      if (remote) {
+        setAdminConfig(remote);
+        if (!appliedRemoteDefaultsRef.current && remote.isSyncedFromFirebase) {
+          appliedRemoteDefaultsRef.current = true;
+          if (remote.defaultPlaybackMode === 'MP3' && remote.features.mp3Mode) {
+            setPlaybackMode('MP3');
+          }
+          const defaultZone = remote.defaultZoneId?.trim();
+          if (
+            defaultZone &&
+            defaultZone !== 'explore' &&
+            !safetyLockedCategoryRef.current.trim() &&
+            !userSwitchedZoneRef.current
+          ) {
+            void loadZoneFeedRef.current(defaultZone);
+          }
+        }
+        if (showFeedback) {
+          setControllerStatus('Synced live configuration from Firebase.');
+        }
+      } else if (showFeedback) {
+        setControllerStatus('No remote Firebase config published yet — using local config.');
+      }
+    } finally {
+      setIsSyncingAdmin(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const persistedSeen = loadSessionSeenFeedIds();
+    if (persistedSeen.size > 0 && feedPaginationRef.current.recentGlobalSeenIds.size === 0) {
+      feedPaginationRef.current.recentGlobalSeenIds = persistedSeen;
+    }
+    const persistedZoneSeen = loadSessionZoneSeenHistory();
+    if (persistedZoneSeen.size > 0 && feedPaginationRef.current.recentZoneSeenIds.size === 0) {
+      feedPaginationRef.current.recentZoneSeenIds = persistedZoneSeen;
+    }
+    const persistedSeeds = loadSessionSeedHistory();
+    if (persistedSeeds.recentZoneSeeds.size > 0 && feedPaginationRef.current.recentZoneSeeds.size === 0) {
+      feedPaginationRef.current.recentZoneSeeds = persistedSeeds.recentZoneSeeds;
+    }
+    if (persistedSeeds.lastGlobalSeed > 0 && feedPaginationRef.current.lastGlobalSeed === 0) {
+      feedPaginationRef.current.lastGlobalSeed = persistedSeeds.lastGlobalSeed;
+    }
+    refreshOfflineLibrary();
+    loadZoneFeed(safety.lockedCategoryId?.trim() || 'explore');
+    syncAdminFromFirebase(false);
+    const stopPeriodicCheck = startPeriodicVersionCheck({
+      apiBase,
+      intervalMs: DEFAULT_UPDATE_CHECK_INTERVAL_MS,
+      timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+      checkOnColdStart: true,
+      useWorker: true,
+      onResult: (outcome) => applyVersionCheckOutcome(outcome, false),
+    });
+    return () => {
+      stopPeriodicCheck();
+      feedSentinelControllerRef.current?.dispose();
+      feedSentinelControllerRef.current = null;
+      feedPaginationRef.current.initialAbort?.abort();
+      feedPaginationRef.current.loadMoreAbort?.abort();
+      feedPaginationRef.current.initialAbort = null;
+      feedPaginationRef.current.loadMoreAbort = null;
+      bgPrefetchAbortRef.current?.abort();
+      bgPrefetchAbortRef.current = null;
+      if (bgPreloadBlobUrlRef.current) {
+        URL.revokeObjectURL(bgPreloadBlobUrlRef.current);
+        bgPreloadBlobUrlRef.current = null;
+      }
+      blobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [apiBase, applyVersionCheckOutcome, syncAdminFromFirebase]);
+
+  const loadZoneFeed = async (
+    zoneId: string,
+    safetyOverride?: SafetySettings,
+    options?: { forceFresh?: boolean },
+  ) => {
+    const effectiveSafety = safetyOverride ?? safety;
+    const lockedId = effectiveSafety.lockedCategoryId?.trim() || '';
+    const requestedZone = resolveZoneById(zoneId);
+
+    if (lockedId && requestedZone.id !== resolveZoneById(lockedId).id) {
+      const lockedZone = resolveZoneById(lockedId);
+      setStatusBanner(`Category Locked to "${lockedZone.label}". Unlock in Zones tab to switch.`);
+      setActiveZoneId(lockedZone.id);
+      if (!options?.forceFresh && !isSearchActiveRef.current && activeZoneId === lockedZone.id && rawFeed.length > 0) return;
+    }
+
+    if (effectiveSafety.islamicMode && requestedZone.id !== 'explore' && !requestedZone.isIslamic) {
+      setStatusBanner('Islamic Mode is ON — only Islamic, Waz & Dua Mahfil categories are allowed.');
+      return;
+    }
+
+    if (effectiveSafety.kidsZone && requestedZone.id !== 'explore' && !requestedZone.isKidsSafe) {
+      setStatusBanner('Kids Mode is ON — only Kids-safe categories are allowed.');
+      return;
+    }
+
+    let effectiveZone = lockedId ? resolveZoneById(lockedId) : requestedZone;
+    if (effectiveZone.id === 'explore') {
+      if (effectiveSafety.islamicMode) {
+        effectiveZone = resolveZoneById('islamic_zone');
+      } else if (effectiveSafety.kidsZone) {
+        effectiveZone = resolveZoneById('cartoon_zone');
+      }
+    }
+
+    const isIslamicFlag = Boolean(effectiveSafety.islamicMode || effectiveZone.isIslamic);
+    const isKidsSafeFlag = Boolean(effectiveSafety.kidsZone || effectiveZone.isKidsSafe);
+    const isSafe18PlusFlag = Boolean(effectiveSafety.safe18Plus);
+    const trimmedTopicLock = customTopicLock.trim();
+    const effectiveFilterSafety: SafetySettings = {
+      ...effectiveSafety,
+      islamicMode: isIslamicFlag,
+      kidsZone: isKidsSafeFlag,
+    };
+
+    const tracker = feedPaginationRef.current;
+    tracker.initialAbort?.abort();
+    tracker.loadMoreAbort?.abort();
+    const controller = new AbortController();
+    const sessionId = ++tracker.sessionId;
+    getFeedSentinelController().beginTransition(sessionId, 280);
+
+    // Record outgoing feed IDs into BOTH the rolling cross-zone LRU exposure set AND the outgoing
+    // zone's history so switching zones or returning to a zone never repeats recent videos.
+    const outgoingZoneId = tracker.zoneId || activeZoneId;
+    if (rawFeedRef.current.length > 0) {
+      const outgoingIds = rawFeedRef.current.map((it) => it?.id).filter((id): id is string => Boolean(id));
+      let outgoingZoneHistory = tracker.recentZoneSeenIds.get(outgoingZoneId);
+      if (!outgoingZoneHistory) {
+        outgoingZoneHistory = new Set<string>();
+        tracker.recentZoneSeenIds.set(outgoingZoneId, outgoingZoneHistory);
+      }
+      tracker.recentGlobalSeenIds = touchRollingSeenSet(
+        tracker.recentGlobalSeenIds,
+        outgoingIds,
+        320,
+        240,
+      );
+      tracker.recentZoneSeenIds.set(
+        outgoingZoneId,
+        touchRollingSeenSet(outgoingZoneHistory, outgoingIds, 180, 130),
+      );
+      if (options?.forceFresh) {
+        tracker.recentRefreshSeenIds = touchRollingSeenSet(
+          tracker.recentRefreshSeenIds,
+          outgoingIds,
+          160,
+          120,
+        );
+      }
+      saveSessionSeenFeedIds(tracker.recentGlobalSeenIds);
+      saveSessionZoneSeenHistory(tracker.recentZoneSeenIds);
+    }
+    if (!options?.forceFresh) {
+      tracker.recentRefreshSeenIds.clear();
+    }
+
+    const visitCount = (tracker.zoneVisitCounts.get(effectiveZone.id) ?? 0) + 1;
+    tracker.zoneVisitCounts.set(effectiveZone.id, visitCount);
+    const organicSeed = generateOrganicFeedSeed(
+      effectiveZone.id,
+      tracker.recentZoneSeeds,
+      tracker.lastGlobalSeed,
+    );
+    tracker.lastGlobalSeed = organicSeed;
+    saveSessionSeedHistory(tracker.recentZoneSeeds, tracker.lastGlobalSeed);
+    tracker.seed = organicSeed;
+    tracker.isSearch = false;
+    tracker.zoneId = effectiveZone.id;
+    tracker.topicLock = trimmedTopicLock;
+    tracker.safetySnapshot = effectiveFilterSafety;
+    tracker.initialAbort = controller;
+    tracker.loadMoreAbort = null;
+    tracker.page = 0;
+    tracker.continuation = '';
+    tracker.hasMore = true;
+    tracker.isLoadingInitial = true;
+    tracker.isLoadingMore = false;
+    tracker.consecutiveEmptyLoads = 0;
+    tracker.seenIds = new Set<string>();
+    tracker.relatedAnchorCursor = 0;
+    tracker.baseParams = null;
+
+    if (sessionId > 1 && typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    setFeedSessionId(sessionId);
+    setActiveZoneId(effectiveZone.id);
+    setIsSearchActive(false);
+    setSubmittedSearchQuery('');
+    setSearchCorrectedQuery('');
+    setSearchOriginalQuery('');
+    setSearchSuggestions([]);
+    setRawFeed([]);
+    rawFeedRef.current = [];
+    setFeedContinuation('');
+    setFeedHasMore(true);
+    setIsLoadingMoreFeed(false);
+    setIsLoadingFeed(true);
+    setFeedError(null);
+    try {
+      const params = new URLSearchParams();
+      const effectiveCountry: CountryFilter = effectiveSafety.countryFilter || 'ALL';
+      const effectiveGl = effectiveCountry === 'IN' ? 'IN' : 'BD';
+      params.set('zoneId', effectiveZone.id);
+      params.set('isIslamic', String(isIslamicFlag));
+      params.set('isKidsSafe', String(isKidsSafeFlag));
+      params.set('safe18Plus', String(isSafe18PlusFlag));
+      params.set('countryFilter', effectiveCountry);
+      params.set('gl', effectiveGl);
+      params.set('hl', language);
+      params.set('verifiedOnly', effectiveSafety.verifiedOnly ? '1' : '0');
+      params.set('strictCategory', 'true');
+      params.set('page', '0');
+      params.set('seed', String(organicSeed));
+      if (options?.forceFresh || visitCount > 1 || tracker.recentGlobalSeenIds.size > 0) {
+        params.set('refresh', '1');
+      }
+      if (trimmedTopicLock) {
+        params.set('topicLock', trimmedTopicLock);
+      }
+      if (effectiveZone.id === 'explore' && !trimmedTopicLock && !isIslamicFlag && !isKidsSafeFlag) {
+        params.set('action', 'trending');
+        // Keep BD/IN locked explore feeds pure by skipping cross-region channel interest seeds
+        if (effectiveCountry === 'ALL') {
+          const seededInterests = buildSeededInterestsParam(
+            [...effectiveSafety.priorityChannels, currentMedia?.channel],
+            organicSeed,
+            2,
+          );
+          if (seededInterests) {
+            params.set('interests', seededInterests);
+          }
+        }
+      } else {
+        params.set('action', 'search');
+        const scopedTopicQuery =
+          effectiveZone.id === 'explore' && trimmedTopicLock
+            ? [
+                trimmedTopicLock,
+                isIslamicFlag ? 'islamic waz dua' : '',
+                isKidsSafeFlag ? 'kids cartoon' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : trimmedTopicLock
+              ? `${effectiveZone.query} ${trimmedTopicLock}`
+              : effectiveZone.query;
+        params.set('q', scopedTopicQuery);
+      }
+      tracker.baseParams = new URLSearchParams(params.toString());
+      const res = await fetchApiWithEdgeFallback(`/api/yt?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (sessionId !== feedPaginationRef.current.sessionId) return;
+      const incoming = Array.isArray(data.items)
+        ? (data.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it))
+        : [];
+      const seen = new Set<string>();
+      const strictlyScoped = incoming.filter((it) => {
+        if (!it?.id || seen.has(it.id)) return false;
+        if (!matchesZoneCategory(it, effectiveZone.id, trimmedTopicLock, effectiveFilterSafety)) {
+          return false;
+        }
+        seen.add(it.id);
+        return true;
+      });
+
+      // Partition candidates into strictly unseen, cross-zone overlaps, and same-zone repeats so
+      // switching zones or refreshing strongly favors genuinely unseen videos.
+      const zoneHistory = tracker.recentZoneSeenIds.get(effectiveZone.id);
+      const initialPartition = partitionFeedBySeenHistory(strictlyScoped, {
+        globalSeen: tracker.recentGlobalSeenIds,
+        zoneSeen: zoneHistory,
+        refreshSeen: tracker.recentRefreshSeenIds,
+      });
+
+      let initialPageIndex = 0;
+      let nextCont = typeof data.continuation === 'string' ? data.continuation.trim() : '';
+      let nextHasMore = Boolean(data.hasMore ?? true);
+
+      let unseenFresh = [...initialPartition.strictlyUnseen];
+      const crossZoneSeen = [...initialPartition.crossZoneOverlap];
+      const sameZoneSeen = [...initialPartition.sameZoneRepeat];
+
+      // If switching zones or refreshing overlapped heavily with recently exposed videos,
+      // run one fast organic backfill request with a fresh non-colliding randomized seed so the
+      // user lands on genuinely fresh content instead of repeats from another zone.
+      if (unseenFresh.length < 8 && strictlyScoped.length > 0) {
+        try {
+          const backfillSeed = generateOrganicFeedSeed(
+            `${effectiveZone.id}:backfill`,
+            tracker.recentZoneSeeds,
+            tracker.lastGlobalSeed,
+          );
+          tracker.lastGlobalSeed = backfillSeed;
+          saveSessionSeedHistory(tracker.recentZoneSeeds, tracker.lastGlobalSeed);
+          const backfillParams = new URLSearchParams(params.toString());
+          backfillParams.set('page', '1');
+          backfillParams.set('seed', String(backfillSeed));
+          backfillParams.set('refresh', '1');
+          backfillParams.delete('continuation');
+          const backfillRes = await fetchApiWithEdgeFallback(`/api/yt?${backfillParams.toString()}`, {
+            signal: controller.signal,
+          });
+          if (backfillRes.ok) {
+            const backfillData = await backfillRes.json();
+            if (sessionId !== feedPaginationRef.current.sessionId) return;
+            const backfillItems = Array.isArray(backfillData.items)
+              ? (backfillData.items as MediaItem[])
+              : [];
+            const scopedBackfill = backfillItems.filter((it) => {
+              if (!it?.id || seen.has(it.id)) return false;
+              if (!matchesZoneCategory(it, effectiveZone.id, trimmedTopicLock, effectiveFilterSafety)) {
+                return false;
+              }
+              seen.add(it.id);
+              return true;
+            });
+            const backfillPartition = partitionFeedBySeenHistory(scopedBackfill, {
+              globalSeen: tracker.recentGlobalSeenIds,
+              zoneSeen: zoneHistory,
+              refreshSeen: tracker.recentRefreshSeenIds,
+            });
+            if (backfillPartition.strictlyUnseen.length > 0) {
+              unseenFresh = [...unseenFresh, ...backfillPartition.strictlyUnseen];
+              initialPageIndex = 1;
+              const backfillCont =
+                typeof backfillData.continuation === 'string'
+                  ? backfillData.continuation.trim()
+                  : '';
+              if (backfillCont) {
+                nextCont = backfillCont;
+              }
+              if (typeof backfillData.hasMore === 'boolean') {
+                nextHasMore = nextHasMore || backfillData.hasMore;
+              }
+            }
+            if (backfillPartition.crossZoneOverlap.length > 0) {
+              crossZoneSeen.push(...backfillPartition.crossZoneOverlap);
+            }
+            if (backfillPartition.sameZoneRepeat.length > 0) {
+              sameZoneSeen.push(...backfillPartition.sameZoneRepeat);
+            }
+          }
+        } catch (backfillErr: unknown) {
+          if (backfillErr instanceof DOMException && backfillErr.name === 'AbortError') throw backfillErr;
+          // keep primary page results if backfill fails
+        }
+      }
+
+      if (sessionId !== feedPaginationRef.current.sessionId) return;
+
+      const isShortsOnlyZone = effectiveZone.id === 'shorts';
+      let finalInitialFeed: MediaItem[] = strictlyScoped;
+      if (unseenFresh.length > 0 || strictlyScoped.length > 0) {
+        const shuffledUnseen = shuffleFeedOrganically(unseenFresh, organicSeed, {
+          isShortsOnly: isShortsOnlyZone,
+          prioritizeFresh: true,
+        });
+        if (shuffledUnseen.length >= 6) {
+          finalInitialFeed = shuffledUnseen;
+        } else if (shuffledUnseen.length > 0) {
+          const seamChannels = extractRecentChannelKeys(shuffledUnseen, 3);
+          const orderedCrossZone = orderBackfillByLeastRecentlySeen(
+            crossZoneSeen,
+            tracker.recentGlobalSeenIds,
+            organicSeed + 4999,
+            {
+              recentChannels: seamChannels,
+              isShortsOnly: isShortsOnlyZone,
+            },
+          );
+          const combinedWithCross = [...shuffledUnseen, ...orderedCrossZone];
+          if (combinedWithCross.length >= 6 || sameZoneSeen.length === 0) {
+            finalInitialFeed = combinedWithCross;
+          } else {
+            const nextSeamChannels = extractRecentChannelKeys(combinedWithCross, 3);
+            const orderedSameZone = orderBackfillByLeastRecentlySeen(
+              sameZoneSeen,
+              tracker.recentGlobalSeenIds,
+              organicSeed + 7919,
+              {
+                recentChannels: nextSeamChannels,
+                isShortsOnly: isShortsOnlyZone,
+              },
+            );
+            finalInitialFeed = [...combinedWithCross, ...orderedSameZone];
+          }
+        } else {
+          // Zone pool cycled completely — reset only this zone's history and serve least-recently-seen first
+          zoneHistory?.clear();
+          tracker.recentRefreshSeenIds.clear();
+          const preferredFallback = crossZoneSeen.length >= 6 ? crossZoneSeen : strictlyScoped;
+          finalInitialFeed = orderBackfillByLeastRecentlySeen(
+            preferredFallback,
+            tracker.recentGlobalSeenIds,
+            organicSeed + 104729,
+            {
+              isShortsOnly: isShortsOnlyZone,
+            },
+          );
+        }
+      }
+
+      const committedIds = finalInitialFeed
+        .map((it) => it?.id)
+        .filter((id): id is string => Boolean(id));
+      const committedSeen = new Set<string>(committedIds);
+      let targetZoneHistory = tracker.recentZoneSeenIds.get(effectiveZone.id);
+      if (!targetZoneHistory) {
+        targetZoneHistory = new Set<string>();
+        tracker.recentZoneSeenIds.set(effectiveZone.id, targetZoneHistory);
+      }
+      tracker.recentGlobalSeenIds = touchRollingSeenSet(
+        tracker.recentGlobalSeenIds,
+        committedIds,
+        320,
+        240,
+      );
+      tracker.recentZoneSeenIds.set(
+        effectiveZone.id,
+        touchRollingSeenSet(targetZoneHistory, committedIds, 180, 130),
+      );
+      saveSessionSeenFeedIds(tracker.recentGlobalSeenIds);
+      saveSessionZoneSeenHistory(tracker.recentZoneSeenIds);
+
+      tracker.seenIds = committedSeen;
+      tracker.continuation = nextCont;
+      tracker.page = initialPageIndex;
+      tracker.hasMore = nextHasMore;
+      tracker.consecutiveEmptyLoads = 0;
+      rawFeedRef.current = finalInitialFeed;
+      setRawFeed(finalInitialFeed);
+      setFeedContinuation(nextCont);
+      setFeedHasMore(nextHasMore);
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (sessionId !== feedPaginationRef.current.sessionId) return;
+      tracker.hasMore = false;
+      setFeedHasMore(false);
+      setFeedError('Could not load videos right now. Tap Reload.');
+    } finally {
+      if (sessionId === feedPaginationRef.current.sessionId) {
+        feedPaginationRef.current.isLoadingInitial = false;
+        if (feedPaginationRef.current.initialAbort === controller) {
+          feedPaginationRef.current.initialAbort = null;
+        }
+        setIsLoadingFeed(false);
+      }
+    }
+  };
+
+  const loadMoreFeed = useCallback(
+    async (options?: { expectedSessionId?: number; expectedPage?: number; manual?: boolean }) => {
+      const tracker = feedPaginationRef.current;
+      if (
+        options?.expectedSessionId !== undefined &&
+        options.expectedSessionId !== tracker.sessionId
+      ) {
+        return;
+      }
+      if (
+        options?.expectedPage !== undefined &&
+        options.expectedPage !== tracker.page
+      ) {
+        return;
+      }
+      if (tracker.isLoadingInitial || tracker.isLoadingMore || !tracker.hasMore) return;
+      if (options?.manual) {
+        feedSentinelControllerRef.current?.markManualTrigger();
+        tracker.consecutiveEmptyLoads = 0;
+      } else if (tracker.consecutiveEmptyLoads >= 3) {
+        return;
+      }
+      const baseParams = tracker.baseParams;
+      if (!baseParams) return;
+      if (tracker.page >= 40) {
+        tracker.hasMore = false;
+        setFeedHasMore(false);
+        return;
+      }
+
+      const sessionId = tracker.sessionId;
+      const sessionZone = resolveZoneById(tracker.zoneId);
+      const sessionSafety = tracker.safetySnapshot;
+      const sessionTopicLock = tracker.topicLock;
+      const sessionIsSearch = tracker.isSearch;
+
+      tracker.isLoadingMore = true;
+      tracker.loadMoreAbort?.abort();
+      const controller = new AbortController();
+      tracker.loadMoreAbort = controller;
+      setIsLoadingMoreFeed(true);
+
+      let effectivePage = tracker.page + 1;
+      const activeContinuationToken = tracker.continuation.trim();
+      let nextContinuation = activeContinuationToken;
+      let continuationChainBroken = !activeContinuationToken;
+      const pageSeed = generateOrganicFeedSeed(
+        `${sessionZone.id}:page`,
+        tracker.recentZoneSeeds,
+        tracker.lastGlobalSeed,
+      );
+      tracker.lastGlobalSeed = pageSeed;
+      saveSessionSeedHistory(tracker.recentZoneSeeds, tracker.lastGlobalSeed);
+
+      try {
+        const seen = new Set<string>(tracker.seenIds);
+        rawFeedRef.current.forEach((x) => {
+          if (x?.id) seen.add(x.id);
+        });
+        const collected: MediaItem[] = [];
+        const crossZoneOverlap: MediaItem[] = [];
+        const sameZoneRepeat: MediaItem[] = [];
+        const overlapSeen = new Set<string>();
+        const sameZoneSeenBuf = new Set<string>();
+        const activeZoneHistory = tracker.recentZoneSeenIds.get(sessionZone.id);
+
+        const ingestCandidates = (candidates: MediaItem[]) => {
+          if (sessionIsSearch) {
+            let freshAdded = 0;
+            for (const x of candidates) {
+              if (!x?.id || seen.has(x.id)) continue;
+              seen.add(x.id);
+              collected.push(x);
+              freshAdded += 1;
+            }
+            return freshAdded;
+          }
+          const part = partitionFeedBySeenHistory(candidates, {
+            currentSessionSeen: seen,
+            globalSeen: tracker.recentGlobalSeenIds,
+            zoneSeen: activeZoneHistory,
+            refreshSeen: tracker.recentRefreshSeenIds,
+          });
+          for (const x of part.strictlyUnseen) {
+            seen.add(x.id);
+            collected.push(x);
+          }
+          for (const x of part.crossZoneOverlap) {
+            if (!overlapSeen.has(x.id)) {
+              overlapSeen.add(x.id);
+              crossZoneOverlap.push(x);
+            }
+          }
+          for (const x of part.sameZoneRepeat) {
+            if (!sameZoneSeenBuf.has(x.id)) {
+              sameZoneSeenBuf.add(x.id);
+              sameZoneRepeat.push(x);
+            }
+          }
+          return part.strictlyUnseen.length;
+        };
+
+        const fetchOnePage = async (
+          pageNum: number,
+          contToken: string,
+          requestSeed: number,
+          forceRotatedRefresh = false,
+        ) => {
+          const nextParams = new URLSearchParams(baseParams.toString());
+          nextParams.set('page', String(pageNum));
+          nextParams.set('seed', String(requestSeed));
+          if (forceRotatedRefresh && !contToken) {
+            nextParams.set('refresh', '1');
+          } else {
+            nextParams.delete('refresh');
+          }
+          if (contToken) {
+            nextParams.set('continuation', contToken);
+          } else {
+            nextParams.delete('continuation');
+          }
+          try {
+            const res = await fetchApiWithEdgeFallback(`/api/yt?${nextParams.toString()}`, {
+              signal: controller.signal,
+            });
+            if (!res.ok) {
+              return { continuation: '', hasMore: false, stale: false, failed: true, addedCount: 0 };
+            }
+            const data = await res.json();
+            if (sessionId !== feedPaginationRef.current.sessionId) {
+              return { continuation: '', hasMore: false, stale: true, failed: false, addedCount: 0 };
+            }
+            const incoming = Array.isArray(data.items) ? (data.items as MediaItem[]) : [];
+            const scoped = incoming.filter((it) =>
+              matchesZoneCategory(it, sessionZone.id, sessionTopicLock, sessionSafety),
+            );
+            const addedCount = ingestCandidates(scoped);
+            const returnedCont =
+              typeof data.continuation === 'string' ? data.continuation.trim() : '';
+            return {
+              continuation: returnedCont,
+              hasMore: Boolean(data.hasMore ?? true),
+              stale: false,
+              failed: false,
+              addedCount,
+            };
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            return { continuation: '', hasMore: false, stale: false, failed: true, addedCount: 0 };
+          }
+        };
+
+        // Always send feedContinuation when advancing beyond initial results, paired with a fresh
+        // organic pageSeed so discovery buckets rotate cleanly across pages.
+        const first = await fetchOnePage(
+          effectivePage,
+          activeContinuationToken,
+          pageSeed,
+          !activeContinuationToken,
+        );
+        if (first.stale || sessionId !== feedPaginationRef.current.sessionId) return;
+        nextContinuation = first.continuation;
+        if (
+          first.failed ||
+          !nextContinuation ||
+          (activeContinuationToken && nextContinuation === activeContinuationToken) ||
+          first.addedCount === 0
+        ) {
+          continuationChainBroken = true;
+        }
+
+        // If continuation yielded < 4 globally unseen items, try a rotated discovery page with a
+        // fresh randomized seed and refresh=1 so backend query modifiers & sorts rotate organically.
+        if (collected.length < 4 && effectivePage < 39) {
+          effectivePage += 1;
+          const rotatedSeed = generateOrganicFeedSeed(
+            `${sessionZone.id}:rot`,
+            tracker.recentZoneSeeds,
+            tracker.lastGlobalSeed,
+          );
+          tracker.lastGlobalSeed = rotatedSeed;
+          saveSessionSeedHistory(tracker.recentZoneSeeds, tracker.lastGlobalSeed);
+          const rotated = await fetchOnePage(effectivePage, '', rotatedSeed, true);
+          if (rotated.stale || sessionId !== feedPaginationRef.current.sessionId) return;
+          if (rotated.continuation) {
+            nextContinuation = rotated.continuation;
+          }
+          if (rotated.failed || rotated.addedCount === 0) {
+            continuationChainBroken = true;
+          }
+        }
+
+        // Zero-stall broken-chain recovery: whenever the YouTube continuation token chain breaks
+        // or yields < 4 unseen videos, automatically fetch Related Videos across up to 3 distinct
+        // anchor IDs selected with a seeded stride across the loaded feed.
+        if ((continuationChainBroken || collected.length < 4) && rawFeedRef.current.length > 0) {
+          const validAnchors = rawFeedRef.current
+            .map((item) => item?.id)
+            .filter((id): id is string => Boolean(id && /^[A-Za-z0-9_-]{11}$/.test(id)));
+
+          if (validAnchors.length > 0) {
+            const maxAnchorAttempts = Math.min(3, validAnchors.length);
+            const triedAnchors = new Set<string>();
+            const anchorStride = validAnchors.length > 3 ? 3 : 1;
+            const anchorOffset = pageSeed % validAnchors.length;
+            for (let attempt = 0; attempt < maxAnchorAttempts && collected.length < 6; attempt++) {
+              const idx =
+                (validAnchors.length -
+                  1 -
+                  ((tracker.relatedAnchorCursor + anchorOffset + attempt * anchorStride) %
+                    validAnchors.length) +
+                  validAnchors.length) %
+                validAnchors.length;
+              const anchorId = validAnchors[idx];
+              if (!anchorId || triedAnchors.has(anchorId)) continue;
+              triedAnchors.add(anchorId);
+              try {
+                const relParams = new URLSearchParams({
+                  action: 'related',
+                  v: anchorId,
+                  zoneId: sessionZone.id,
+                  seed: String(pageSeed + attempt * 37),
+                  isIslamic: String(sessionSafety.islamicMode),
+                  isKidsSafe: String(sessionSafety.kidsZone),
+                  safe18Plus: String(Boolean(sessionSafety.safe18Plus)),
+                });
+                if (sessionTopicLock) relParams.set('topicLock', sessionTopicLock);
+                const relRes = await fetchApiWithEdgeFallback(`/api/yt?${relParams.toString()}`, {
+                  signal: controller.signal,
+                });
+                if (!relRes.ok) continue;
+                const relData = await relRes.json();
+                if (sessionId !== feedPaginationRef.current.sessionId) return;
+                const relItems = Array.isArray(relData.items) ? (relData.items as MediaItem[]) : [];
+                const compliantRel = relItems.filter((it) =>
+                  matchesZoneCategory(it, sessionZone.id, sessionTopicLock, sessionSafety),
+                );
+                ingestCandidates(compliantRel);
+                if (
+                  !nextContinuation &&
+                  typeof relData.continuation === 'string' &&
+                  relData.continuation.trim()
+                ) {
+                  nextContinuation = relData.continuation.trim();
+                }
+              } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') throw err;
+                // continue to next anchor ID
+              }
+            }
+            tracker.relatedAnchorCursor =
+              (tracker.relatedAnchorCursor + maxAnchorAttempts * anchorStride) % validAnchors.length;
+          }
+        }
+
+        if (sessionId !== feedPaginationRef.current.sessionId) return;
+
+        // Only fall back to cross-zone overlap (and last-resort same-zone repeats) when strictly
+        // unseen discovery yielded < 4 items, preserving a continuous feed while minimizing repeats.
+        const overlapFallback: MediaItem[] = [];
+        if (collected.length < 4) {
+          for (const x of crossZoneOverlap) {
+            if (x.id && !seen.has(x.id)) {
+              seen.add(x.id);
+              overlapFallback.push(x);
+            }
+          }
+          if (collected.length + overlapFallback.length < 4) {
+            for (const x of sameZoneRepeat) {
+              if (x.id && !seen.has(x.id)) {
+                seen.add(x.id);
+                overlapFallback.push(x);
+              }
+            }
+          }
+        }
+
+        const totalNewItems = collected.length + overlapFallback.length;
+        if (totalNewItems > 0) {
+          tracker.consecutiveEmptyLoads = 0;
+          const seamRecentChannels = extractRecentChannelKeys(rawFeedRef.current, 3);
+          const isShortsOnlyZone = !sessionIsSearch && sessionZone.id === 'shorts';
+          let batchToAppend: MediaItem[] = [...collected, ...overlapFallback];
+          if (!sessionIsSearch) {
+            const shuffledFresh = shuffleFeedOrganically(collected, pageSeed, {
+              recentChannels: seamRecentChannels,
+              isShortsOnly: isShortsOnlyZone,
+              prioritizeFresh: true,
+            });
+            const channelsAfterFresh =
+              shuffledFresh.length > 0
+                ? extractRecentChannelKeys([...rawFeedRef.current.slice(-3), ...shuffledFresh], 3)
+                : seamRecentChannels;
+            const shuffledOverlap = orderBackfillByLeastRecentlySeen(
+              overlapFallback,
+              tracker.recentGlobalSeenIds,
+              pageSeed + 3571,
+              {
+                recentChannels: channelsAfterFresh,
+                isShortsOnly: isShortsOnlyZone,
+              },
+            );
+            batchToAppend = [...shuffledFresh, ...shuffledOverlap];
+          }
+
+          const appendedIds = batchToAppend
+            .map((x) => x?.id)
+            .filter((id): id is string => Boolean(id));
+          let zoneHistory = tracker.recentZoneSeenIds.get(sessionZone.id);
+          if (!zoneHistory) {
+            zoneHistory = new Set<string>();
+            tracker.recentZoneSeenIds.set(sessionZone.id, zoneHistory);
+          }
+          tracker.recentGlobalSeenIds = touchRollingSeenSet(
+            tracker.recentGlobalSeenIds,
+            appendedIds,
+            320,
+            240,
+          );
+          tracker.recentZoneSeenIds.set(
+            sessionZone.id,
+            touchRollingSeenSet(zoneHistory, appendedIds, 180, 130),
+          );
+          saveSessionSeenFeedIds(tracker.recentGlobalSeenIds);
+          saveSessionZoneSeenHistory(tracker.recentZoneSeenIds);
+
+          const merged = [...rawFeedRef.current, ...batchToAppend];
+          rawFeedRef.current = merged;
+          setRawFeed(merged);
+        } else {
+          tracker.consecutiveEmptyLoads += 1;
+        }
+        const nextHasMore =
+          effectivePage < 40 &&
+          (totalNewItems > 0 ||
+            (Boolean(nextContinuation) && tracker.consecutiveEmptyLoads < 3) ||
+            (effectivePage < 30 && tracker.consecutiveEmptyLoads < 3));
+        tracker.seenIds = seen;
+        tracker.continuation = nextContinuation;
+        tracker.page = effectivePage;
+        tracker.hasMore = nextHasMore;
+        setFeedContinuation(nextContinuation);
+        setFeedHasMore(nextHasMore);
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // keep existing feed intact on transient pagination error
+        if (sessionId === feedPaginationRef.current.sessionId) {
+          tracker.consecutiveEmptyLoads += 1;
+        }
+      } finally {
+        if (sessionId === feedPaginationRef.current.sessionId) {
+          feedPaginationRef.current.isLoadingMore = false;
+          if (feedPaginationRef.current.loadMoreAbort === controller) {
+            feedPaginationRef.current.loadMoreAbort = null;
+          }
+          setIsLoadingMoreFeed(false);
+        }
+      }
+    },
+    [fetchApiWithEdgeFallback],
+  );
+
+  loadMoreFeedRef.current = loadMoreFeed;
+
+  // Keep the Ref-based FeedSentinelController synchronized with live feed state without
+  // recreating the IntersectionObserver across page appends or rapid zone switches.
+  useEffect(() => {
+    const tracker = feedPaginationRef.current;
+    getFeedSentinelController().syncState({
+      enabled: activeTab === 'EXPLORE',
+      sessionId: feedSessionId,
+      page: tracker.page,
+      isLoadingInitial: isLoadingFeed,
+      isLoadingMore: isLoadingMoreFeed,
+      hasMore: feedHasMore,
+      consecutiveEmptyLoads: tracker.consecutiveEmptyLoads,
+    });
+  }, [
+    activeTab,
+    feedHasMore,
+    isLoadingFeed,
+    isLoadingMoreFeed,
+    feedSessionId,
+    rawFeed.length,
+    getFeedSentinelController,
+  ]);
+
+  const handleUpdateSafety = (updater: (prev: SafetySettings) => SafetySettings) => {
+    const prev = safety;
+    const next = updater(prev);
+    setSafety(next);
+
+    const prevLock = prev.lockedCategoryId || '';
+    const nextLock = next.lockedCategoryId || '';
+    if (nextLock !== prevLock) {
+      if (nextLock) {
+        const z = resolveZoneById(nextLock);
+        setStatusBanner(`Category Locked: Only "${z.label}" content will appear.`);
+        void loadZoneFeed(z.id, next);
+      } else {
+        setStatusBanner('Category Lock removed.');
+        void loadZoneFeed(activeZoneId, next);
+      }
+      return;
+    }
+
+    if (next.islamicMode && !prev.islamicMode) {
+      const target =
+        activeZoneId === 'waz_mahfil' ||
+        activeZoneId === 'dua_mahfil' ||
+        activeZoneId === 'islamic_zone' ||
+        activeZoneId === 'zakir_naik'
+          ? activeZoneId
+          : 'islamic_zone';
+      setStatusBanner('Islamic Mode ON: Loading verified Waz, Dua Mahfil & Tafsir.');
+      void loadZoneFeed(target, next);
+      return;
+    }
+
+    if (next.kidsZone && !prev.kidsZone) {
+      const target = resolveZoneById(activeZoneId).isKidsSafe ? activeZoneId : 'cartoon_zone';
+      setStatusBanner('Kids Mode ON: Loading Cartoon & Kids safe zone.');
+      void loadZoneFeed(target, next);
+      return;
+    }
+
+    if (
+      next.countryFilter !== prev.countryFilter ||
+      next.verifiedOnly !== prev.verifiedOnly ||
+      next.safe18Plus !== prev.safe18Plus
+    ) {
+      if (isSearchActive && submittedSearchQuery.trim()) {
+        void runSearch(submittedSearchQuery, searchSort);
+      } else {
+        void loadZoneFeed(activeZoneId, next, { forceFresh: true });
+      }
+    }
+  };
+
+  const runSearch = async (
+    queryOverride?: string,
+    sortOverride?: SearchSortOption,
+    searchOptions?: { voice?: boolean; alternatives?: string[]; exact?: boolean },
+  ) => {
+    const q = (queryOverride ?? searchQuery).trim();
+    if (!q) {
+      loadZoneFeed(safety.lockedCategoryId || activeZoneId);
+      return;
+    }
+
+    const effectiveZoneId = safety.lockedCategoryId?.trim() || activeZoneId;
+    const lockedZone = effectiveZoneId !== 'explore' ? resolveZoneById(effectiveZoneId) : null;
+    const isDirectYtLookup =
+      /^[A-Za-z0-9_-]{11}$/.test(q) ||
+      /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/))[A-Za-z0-9_-]{11}/i.test(q);
+    if (!isDirectYtLookup) {
+      const querySafetyCheck = validateSafetySearchQuery(q, safety, effectiveZoneId);
+      if (!querySafetyCheck.allowed) {
+        const tracker = feedPaginationRef.current;
+        tracker.initialAbort?.abort();
+        tracker.loadMoreAbort?.abort();
+        const blockedSessionId = ++tracker.sessionId;
+        getFeedSentinelController().beginTransition(blockedSessionId, 280);
+        tracker.isSearch = true;
+        tracker.initialAbort = null;
+        tracker.loadMoreAbort = null;
+        tracker.page = 0;
+        tracker.continuation = '';
+        tracker.hasMore = false;
+        tracker.isLoadingInitial = false;
+        tracker.isLoadingMore = false;
+        tracker.consecutiveEmptyLoads = 0;
+        tracker.seenIds = new Set<string>();
+        tracker.baseParams = null;
+        setFeedSessionId(blockedSessionId);
+        setSubmittedSearchQuery(q);
+        setSearchCorrectedQuery('');
+        setSearchOriginalQuery('');
+        setSearchSuggestions([]);
+        setIsSearchActive(true);
+        setShowFilters(true);
+        rawFeedRef.current = [];
+        setRawFeed([]);
+        setFeedContinuation('');
+        setFeedHasMore(false);
+        setIsLoadingMoreFeed(false);
+        setIsLoadingFeed(false);
+        const reason =
+          querySafetyCheck.reason ||
+          'Blocked by active safety filter: Non-compliant content cannot be searched.';
+        setFeedError(reason);
+        setStatusBanner(reason);
+        return;
+      }
+    }
+
+    const isIslamicFlag = Boolean(safety.islamicMode || lockedZone?.isIslamic);
+    const isKidsSafeFlag = Boolean(safety.kidsZone || lockedZone?.isKidsSafe);
+    const trimmedTopicLock = customTopicLock.trim();
+    const effectiveSearchSafety: SafetySettings = {
+      ...safety,
+      islamicMode: isIslamicFlag,
+      kidsZone: isKidsSafeFlag,
+    };
+
+    const tracker = feedPaginationRef.current;
+    tracker.initialAbort?.abort();
+    tracker.loadMoreAbort?.abort();
+    const controller = new AbortController();
+    const sessionId = ++tracker.sessionId;
+    getFeedSentinelController().beginTransition(sessionId, 280);
+    const searchSeed = generateOrganicFeedSeed(
+      `search:${effectiveZoneId}`,
+      tracker.recentZoneSeeds,
+      tracker.lastGlobalSeed,
+    );
+    tracker.lastGlobalSeed = searchSeed;
+    saveSessionSeedHistory(tracker.recentZoneSeeds, tracker.lastGlobalSeed);
+    tracker.seed = searchSeed;
+    tracker.isSearch = true;
+    tracker.zoneId = effectiveZoneId;
+    tracker.topicLock = trimmedTopicLock;
+    tracker.safetySnapshot = effectiveSearchSafety;
+    tracker.initialAbort = controller;
+    tracker.loadMoreAbort = null;
+    tracker.page = 0;
+    tracker.continuation = '';
+    tracker.hasMore = true;
+    tracker.isLoadingInitial = true;
+    tracker.isLoadingMore = false;
+    tracker.consecutiveEmptyLoads = 0;
+    tracker.seenIds = new Set<string>();
+    tracker.relatedAnchorCursor = 0;
+    tracker.baseParams = null;
+
+    if (typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    setFeedSessionId(sessionId);
+    setSubmittedSearchQuery(q);
+    setSearchCorrectedQuery('');
+    setSearchOriginalQuery(q);
+    setSearchSuggestions([]);
+    setIsSearchActive(true);
+    setShowFilters(true);
+    rawFeedRef.current = [];
+    setRawFeed([]);
+    setFeedContinuation('');
+    setFeedHasMore(true);
+    setIsLoadingMoreFeed(false);
+    setIsLoadingFeed(true);
+    setFeedError(null);
+    const effectiveSort = sortOverride ?? searchSort;
+    const apiSort =
+      effectiveSort === 'LATEST_UPLOADS'
+        ? 'latest'
+        : effectiveSort === 'MOST_VIEWED'
+          ? 'views'
+          : 'relevance';
+    const scopedParts = [q];
+    if (!isDirectYtLookup) {
+      if (trimmedTopicLock && !q.toLowerCase().includes(trimmedTopicLock.toLowerCase())) {
+        scopedParts.push(trimmedTopicLock);
+      }
+      if (lockedZone) {
+        const anchor = lockedZone.keywords[0] || lockedZone.label;
+        if (anchor && !q.toLowerCase().includes(anchor.toLowerCase())) {
+          scopedParts.push(anchor);
+        }
+      }
+      if (safety.kidsZone && !/cartoon|kids|anime|gopal/i.test(q)) {
+        scopedParts.push('kids cartoon');
+      }
+      if (
+        safety.islamicMode &&
+        !/islam|quran|waz|dua|mahfil|tafsir|zakir|azhari|ওয়াজ|ওয়াজ|দোয়া|দোয়া/i.test(q)
+      ) {
+        scopedParts.push('islamic waz dua');
+      }
+    }
+    const scopedQuery = scopedParts.join(' ');
+    try {
+      const effectiveCountry: CountryFilter = safety.countryFilter || 'ALL';
+      const effectiveGl = effectiveCountry === 'IN' ? 'IN' : 'BD';
+      const searchParams = new URLSearchParams({
+        action: 'search',
+        q: scopedQuery,
+        sort: apiSort,
+        zoneId: effectiveZoneId,
+        isIslamic: String(isIslamicFlag),
+        isKidsSafe: String(isKidsSafeFlag),
+        safe18Plus: String(Boolean(safety.safe18Plus)),
+        countryFilter: effectiveCountry,
+        gl: effectiveGl,
+        hl: language,
+        verifiedOnly: safety.verifiedOnly ? '1' : '0',
+        strictCategory: 'true',
+      });
+      if (trimmedTopicLock) {
+        searchParams.set('topicLock', trimmedTopicLock);
+      }
+      if (searchOptions?.voice) {
+        searchParams.set('voice', '1');
+        if (searchOptions.alternatives?.length) {
+          searchParams.set('alts', searchOptions.alternatives.slice(0, 5).join('|'));
+        }
+      }
+      if (searchOptions?.exact) {
+        searchParams.set('exact', '1');
+      }
+      searchParams.set('page', '0');
+      searchParams.set('seed', String(Math.floor(Date.now() / 1000) % 100000));
+      tracker.baseParams = new URLSearchParams(searchParams.toString());
+      const res = await fetchApiWithEdgeFallback(`/api/yt?${searchParams.toString()}`, {
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (sessionId !== feedPaginationRef.current.sessionId) return;
+      if (data.blockedBySafety) {
+        tracker.hasMore = false;
+        tracker.continuation = '';
+        rawFeedRef.current = [];
+        setRawFeed([]);
+        setFeedContinuation('');
+        setFeedHasMore(false);
+        const serverReason =
+          String(data.blockReason || '').trim() ||
+          'Blocked by server safety filter for active Islamic/Kids category.';
+        setFeedError(serverReason);
+        setStatusBanner(serverReason);
+        return;
+      }
+      const corrected = typeof data.correctedQuery === 'string' ? data.correctedQuery.trim() : '';
+      const effectiveSearchQuery = corrected || q;
+      const rawSugg = Array.isArray(data.suggestions)
+        ? data.suggestions.filter(
+            (s: unknown): s is string =>
+              typeof s === 'string' &&
+              s.trim().length > 0 &&
+              !matchesCrossCountryBleed(s, effectiveSearchSafety.countryFilter, effectiveSearchQuery),
+          )
+        : [];
+      setSearchCorrectedQuery(corrected);
+      setSearchOriginalQuery(typeof data.originalQuery === 'string' && data.originalQuery.trim() ? data.originalQuery.trim() : q);
+      setSearchSuggestions(rawSugg.slice(0, 5));
+
+      const incoming = Array.isArray(data.items) ? (data.items as MediaItem[]) : [];
+      const seen = new Set<string>();
+      const strictlyCompliant = incoming.filter((it) => {
+        if (!it?.id || seen.has(it.id)) return false;
+        if (
+          !matchesZoneCategory(
+            it,
+            effectiveZoneId,
+            trimmedTopicLock,
+            effectiveSearchSafety,
+            effectiveSearchQuery,
+          )
+        ) {
+          return false;
+        }
+        seen.add(it.id);
+        return true;
+      });
+      const nextCont = typeof data.continuation === 'string' ? data.continuation.trim() : '';
+      const nextHasMore = Boolean(data.hasMore ?? (strictlyCompliant.length >= 4));
+      tracker.seenIds = seen;
+      tracker.continuation = nextCont;
+      tracker.page = 0;
+      tracker.hasMore = nextHasMore;
+      tracker.consecutiveEmptyLoads = 0;
+      rawFeedRef.current = strictlyCompliant;
+      setRawFeed(strictlyCompliant);
+      setFeedContinuation(nextCont);
+      setFeedHasMore(nextHasMore);
+      if (!strictlyCompliant.length) {
+        setFeedError(
+          'No compliant videos matched that search under the active category/safety filter.',
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (sessionId !== feedPaginationRef.current.sessionId) return;
+      tracker.hasMore = false;
+      setFeedHasMore(false);
+      setFeedError('Search failed. Please retry.');
+    } finally {
+      if (sessionId === feedPaginationRef.current.sessionId) {
+        feedPaginationRef.current.isLoadingInitial = false;
+        if (feedPaginationRef.current.initialAbort === controller) {
+          feedPaginationRef.current.initialAbort = null;
+        }
+        setIsLoadingFeed(false);
+      }
+    }
+  };
+
+  const startVoiceSearch = () => {
+    if (isVoiceListening) {
+      try {
+        voiceRecRef.current?.stop?.();
+      } catch {
+        // ignore
+      }
+      setIsVoiceListening(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+    };
+    const SpeechRecCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRecCtor) {
+      setStatusBanner('Voice search is not supported in this browser — type your query instead.');
+      return;
+    }
+    try {
+      const rec = new SpeechRecCtor();
+      rec.lang = navigator.language || 'bn-BD';
+      rec.continuous = false;
+      rec.interimResults = false;
+      rec.maxAlternatives = 5;
+      voiceRecRef.current = rec;
+      setIsVoiceListening(true);
+      setStatusBanner('Listening… speak the video name (Bangla, Banglish, or English).');
+      rec.onresult = (ev) => {
+        setIsVoiceListening(false);
+        const firstResult = ev.results?.[0];
+        if (!firstResult || !firstResult.length) return;
+        const transcripts: string[] = [];
+        for (let i = 0; i < firstResult.length; i++) {
+          const t = String(firstResult[i]?.transcript || '').trim();
+          if (t && !transcripts.includes(t)) transcripts.push(t);
+        }
+        const primary = transcripts[0] || '';
+        if (!primary) return;
+        setSearchQuery(primary);
+        setStatusBanner(`Voice heard: "${primary}" — finding best YouTube match…`);
+        void runSearch(primary, undefined, {
+          voice: true,
+          alternatives: transcripts.slice(1, 5),
+        });
+      };
+      rec.onerror = (ev) => {
+        setIsVoiceListening(false);
+        if (ev?.error && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+          setStatusBanner(`Voice search error (${ev.error}). Please allow microphone access.`);
+        }
+      };
+      rec.onend = () => {
+        setIsVoiceListening(false);
+      };
+      rec.start();
+    } catch {
+      setIsVoiceListening(false);
+      setStatusBanner('Could not start voice recognition.');
+    }
+  };
+
+  const effectiveFeedZoneId = (safety.lockedCategoryId || '').trim() || activeZoneId;
+
+  const filteredFeed = useMemo(() => {
+    const activeFeedZone = resolveZoneById(effectiveFeedZoneId);
+    const effectiveFeedSafety: SafetySettings = {
+      ...safety,
+      islamicMode: Boolean(safety.islamicMode || activeFeedZone.isIslamic),
+      kidsZone: Boolean(safety.kidsZone || activeFeedZone.isKidsSafe),
+    };
+    const base = isSearchActive
+      ? filterAndRankSearchResults(
+          rawFeed,
+          searchCorrectedQuery || submittedSearchQuery || searchQuery,
+          effectiveFeedSafety,
+          effectiveFeedZoneId,
+          customTopicLock,
+        )
+      : rawFeed.filter((it) =>
+          matchesZoneCategory(it, effectiveFeedZoneId, customTopicLock, effectiveFeedSafety),
+        );
+
+    const withoutShorts =
+      safety.blockShorts && effectiveFeedZoneId !== 'shorts'
+        ? base.filter((it) => {
+            const isShortDur = it.durationSec > 0 && it.durationSec <= 60;
+            const isShortTitle = /#shorts?\b/i.test(it.title);
+            return !(it.isShort || isShortDur || isShortTitle);
+          })
+        : base;
+
+    const byDuration = withoutShorts.filter((it) => {
+      if (durationFilter === 'ALL') return true;
+      if (durationFilter === 'SHORT') return it.durationSec > 0 && it.durationSec < 300;
+      if (durationFilter === 'MEDIUM') return it.durationSec >= 300 && it.durationSec <= 1200;
+      return it.durationSec > 1200;
+    });
+
+    const sorted =
+      searchSort === 'LATEST_UPLOADS'
+        ? [...byDuration].sort((a, b) => b.uploadedTimestamp - a.uploadedTimestamp)
+        : searchSort === 'MOST_VIEWED'
+          ? [...byDuration].sort((a, b) => b.viewsCount - a.viewsCount)
+          : [...byDuration];
+
+    if (safety.priorityChannels.length > 0) {
+      const pSet = new Set(safety.priorityChannels.map((c) => c.toLowerCase()));
+      sorted.sort((a, b) => {
+        const aPin = pSet.has(a.channel.toLowerCase()) ? 0 : 1;
+        const bPin = pSet.has(b.channel.toLowerCase()) ? 0 : 1;
+        return aPin - bPin;
+      });
+    }
+    return sorted;
+  }, [
+    rawFeed,
+    isSearchActive,
+    submittedSearchQuery,
+    searchCorrectedQuery,
+    searchQuery,
+    activeZoneId,
+    customTopicLock,
+    safety,
+    durationFilter,
+    searchSort,
+  ]);
+
+  const togglePriorityChannel = (channel: string) => {
+    const clean = channel.trim();
+    if (!clean) return;
+    const exists = safety.priorityChannels.some((c) => c.toLowerCase() === clean.toLowerCase());
+    setSafety((prev) => {
+      const hasChannel = prev.priorityChannels.some((c) => c.toLowerCase() === clean.toLowerCase());
+      const next = hasChannel
+        ? prev.priorityChannels.filter((c) => c.toLowerCase() !== clean.toLowerCase())
+        : [...prev.priorityChannels, clean];
+      return { ...prev, priorityChannels: next };
+    });
+    setStatusBanner(
+      exists ? `Removed "${clean}" from Priority Feed.` : `Pinned "${clean}" to Priority Feed ★`,
+    );
+  };
+
+  const cycleFaceBlur = () => {
+    const order: FaceBlurMode[] = ['OFF', 'WOMEN_FACES', 'MEN_FACES', 'ALL_FACES', 'FULL_BLUR'];
+    const nextIdx = (order.indexOf(safety.faceBlurMode) + 1) % order.length;
+    const next = order[nextIdx];
+    setSafety((prev) => ({ ...prev, faceBlurMode: next }));
+    setStatusBanner(`Privacy Shield: ${getFaceBlurLabel(next)}`);
+  };
+
+  const toggleWomenFaceBlur = () => {
+    setSafety((prev) => {
+      const nextMode: FaceBlurMode = prev.faceBlurMode === 'WOMEN_FACES' ? 'OFF' : 'WOMEN_FACES';
+      setStatusBanner(`Auto Face Blur: ${getFaceBlurLabel(nextMode)}`);
+      return { ...prev, faceBlurMode: nextMode };
+    });
+  };
+
+  const toggleMenFaceBlur = () => {
+    setSafety((prev) => {
+      const nextMode: FaceBlurMode = prev.faceBlurMode === 'MEN_FACES' ? 'OFF' : 'MEN_FACES';
+      setStatusBanner(`Auto Face Blur: ${getFaceBlurLabel(nextMode)}`);
+      return { ...prev, faceBlurMode: nextMode };
+    });
+  };
+
+  const generateAutoDub = async (media: MediaItem, lang: DubbingLangCode) => {
+    if (lang === 'off') {
+      setAutoDub((prev) => ({
+        ...prev,
+        lang: 'off',
+        isLoading: false,
+        cues: [],
+        muteOriginal: false,
+        statusText: '',
+        errorText: '',
+      }));
+      return;
+    }
+    const preferredGender: DubVoiceGender = safety.dubVoiceGender || 'auto';
+    setAutoDub((prev) => ({
+      ...prev,
+      lang,
+      isLoading: true,
+      cues: [],
+      muteOriginal: true,
+      voiceGender: preferredGender,
+      statusText: 'Fetching captions & translating for Auto Video Dubbing…',
+      errorText: '',
+    }));
+    try {
+      let captions: Array<{ startSec: number; endSec: number; text: string }> = [];
+      if (media.source === 'YOUTUBE') {
+        const capRes = await fetchApiWithEdgeFallback(
+          `/api/yt?action=captions&v=${encodeURIComponent(media.id)}`,
+        );
+        const capData = await capRes.json();
+        captions = Array.isArray(capData.cues) ? capData.cues : [];
+      }
+      const txRes = await fetchApiWithEdgeFallback('/api/yt?action=translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLang: lang, title: media.title, cues: captions }),
+      });
+      const txData = await txRes.json();
+      const rawCues = Array.isArray(txData.cues) ? txData.cues : [];
+      const cues = rawCues.map((c: { startSec: number; endSec: number; originalText?: string; dubbedText?: string }, idx: number) => ({
+        startSec: Number(c.startSec) || 0,
+        endSec: Number(c.endSec) || (Number(c.startSec) || 0) + 3,
+        originalText: String(c.originalText || ''),
+        dubbedText: String(c.dubbedText || ''),
+        speakerGender: detectCueSpeakerGender(
+          String(c.dubbedText || c.originalText || ''),
+          idx,
+          preferredGender,
+        ),
+      }));
+      if (txData.noCaptions || cues.length === 0) {
+        setAutoDub((prev) => ({
+          ...prev,
+          lang,
+          isLoading: false,
+          isSyncedCaptions: false,
+          cues: [],
+          muteOriginal: false,
+          statusText: '',
+          errorText: 'No captions or subtitles are available for this video.',
+        }));
+        return;
+      }
+      setAutoDub((prev) => ({
+        ...prev,
+        lang,
+        isLoading: false,
+        isSyncedCaptions: Boolean(txData.isSyncedCaptions),
+        cues,
+        muteOriginal: true,
+        voiceGender: preferredGender,
+        statusText: `Auto Dub active • Original muted • ${cues.length} synced lines`,
+        errorText: '',
+      }));
+    } catch {
+      setAutoDub((prev) => ({
+        ...prev,
+        isLoading: false,
+        muteOriginal: false,
+        statusText: '',
+        errorText: 'Auto dubbing failed. Tap a language to retry.',
+      }));
+    }
+  };
+
+  const loadSponsorSegments = async (item: MediaItem) => {
+    setSponsorSegments([]);
+    if (item.source !== 'YOUTUBE') return;
+    try {
+      const res = await fetchApiWithEdgeFallback(
+        `/api/yt?action=sponsors&v=${encodeURIComponent(item.id)}`,
+      );
+      const data = await res.json();
+      if (Array.isArray(data.segments)) {
+        setSponsorSegments(data.segments);
+      }
+    } catch {
+      // ignore SponsorBlock network errors
+    }
+  };
+
+  const MEDIA_SESSION_THROTTLE_MS = 10_000;
+  const BG_SEEKBAR_INTERVAL_MS = 1000;
+  const getMonotonicMs = useCallback(
+    () =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now(),
+    [],
+  );
+
+  const isMp3SeekbarMounted = Boolean(
+    currentMedia && playbackMode === 'MP3' && !isMiniPlayer && activeTab === 'EXPLORE',
+  );
+
+  const commitBgUiTime = useCallback(
+    (curSec: number, durSec?: number, force = false) => {
+      const hasValidCur = Number.isFinite(curSec) && curSec >= 0;
+      const hasValidDur = durSec !== undefined && Number.isFinite(durSec) && durSec > 0;
+      const prevDur = bgDurationSecRef.current;
+      if (hasValidCur) {
+        bgCurrentTimeSecRef.current = curSec;
+      }
+      if (hasValidDur) {
+        bgDurationSecRef.current = durSec;
+      }
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      const wholeSec = Math.floor(hasValidCur ? curSec : bgCurrentTimeSecRef.current);
+      const wholeDur = Math.floor(hasValidDur ? durSec : bgDurationSecRef.current);
+      const now = getMonotonicMs();
+      if (
+        !force &&
+        wholeSec === lastBgUiSecRef.current &&
+        (!hasValidDur || wholeDur === Math.floor(prevDur))
+      ) {
+        return;
+      }
+      if (!force && now - lastBgUiTimeSyncMsRef.current < BG_SEEKBAR_INTERVAL_MS) {
+        return;
+      }
+      lastBgUiTimeSyncMsRef.current = now;
+      lastBgUiSecRef.current = wholeSec;
+      setBgPlayback((prev) => {
+        if (!prev.isActive) return prev;
+        const resolvedDur = wholeDur > 0 ? wholeDur : Math.floor(prev.durationSec || 0);
+        if (
+          Math.floor(prev.currentTimeSec ?? 0) === wholeSec &&
+          Math.floor(prev.durationSec ?? 0) === resolvedDur
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          currentTimeSec: wholeSec,
+          durationSec: resolvedDur,
+        };
+      });
+    },
+    [getMonotonicMs],
+  );
+
+  // Dedicated drift-corrected 1Hz (1000ms) UI seekbar clock while background audio is active
+  // and the MP3 seekbar is actually mounted & visible. Underlying engines (HTML5 timeupdate
+  // ~4-15Hz, YT fallback poll) write strictly to refs so React never re-renders faster than 1Hz
+  // and executes 0Hz UI ticks while paused, hidden, minimized, or on another tab.
+  useEffect(() => {
+    if (!bgPlayback.isActive || !isMp3SeekbarMounted) return;
+
+    const readLiveBgProgress = (): { cur: number; dur: number } => {
+      if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+        const cur = Math.max(
+          0,
+          Number(ytBgPlayerRef.current.getCurrentTime?.() ?? bgCurrentTimeSecRef.current ?? 0),
+        );
+        const dur = Math.max(
+          0,
+          Number(ytBgPlayerRef.current.getDuration?.() ?? bgDurationSecRef.current ?? 0),
+        );
+        return { cur, dur };
+      }
+      const audio = bgAudioRef.current;
+      if (audio && bgAudioEngineRef.current === 'html5' && audio.src && audio.src !== SILENT_UNLOCK_WAV) {
+        const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : bgCurrentTimeSecRef.current;
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : bgDurationSecRef.current;
+        return { cur, dur };
+      }
+      return { cur: bgCurrentTimeSecRef.current, dur: bgDurationSecRef.current };
+    };
+
+    const hydrateNow = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const { cur, dur } = readLiveBgProgress();
+      commitBgUiTime(cur, dur > 0 ? dur : undefined, true);
+    };
+
+    // Hydrate immediately when opening/returning to the MP3 seekbar (even if paused)
+    hydrateNow();
+    if (!bgPlayback.isPlaying) return;
+
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const stopClock = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      stopClock();
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const safeDelay = Math.max(16, Math.round(delayMs));
+      const targetAt = getMonotonicMs() + safeDelay;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const now = getMonotonicMs();
+        const elapsedSinceLastCommit = now - lastBgUiTimeSyncMsRef.current;
+        if (elapsedSinceLastCommit < BG_SEEKBAR_INTERVAL_MS - 15) {
+          scheduleNext(BG_SEEKBAR_INTERVAL_MS - elapsedSinceLastCommit);
+          return;
+        }
+        const { cur, dur } = readLiveBgProgress();
+        commitBgUiTime(cur, dur > 0 ? dur : undefined, true);
+        const overshoot = Math.min(250, Math.max(0, getMonotonicMs() - targetAt));
+        scheduleNext(BG_SEEKBAR_INTERVAL_MS - overshoot);
+      }, safeDelay);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopClock();
+      } else {
+        hydrateNow();
+        scheduleNext(BG_SEEKBAR_INTERVAL_MS);
+      }
+    };
+
+    scheduleNext(BG_SEEKBAR_INTERVAL_MS);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      stopClock();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [bgPlayback.isActive, bgPlayback.isPlaying, isMp3SeekbarMounted, commitBgUiTime, getMonotonicMs]);
+
+  const syncMediaSessionPosition = useCallback((audio: HTMLAudioElement, force = false) => {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function')
+      return;
+    const now = Date.now();
+    if (!force && now - lastMediaSessionSyncMsRef.current < MEDIA_SESSION_THROTTLE_MS) {
+      return;
+    }
+    const dur = audio.duration;
+    const pos = audio.currentTime;
+    if (Number.isFinite(dur) && dur > 0 && Number.isFinite(pos) && pos >= 0 && pos <= dur) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: dur,
+          playbackRate: audio.playbackRate || 1,
+          position: pos,
+        });
+        lastMediaSessionSyncMsRef.current = now;
+      } catch {
+        // ignore unsupported browser edge cases
+      }
+    }
+  }, []);
+
+  const destroyYtBgAudioFallback = useCallback(() => {
+    if (ytBgPollTimerRef.current !== null) {
+      window.clearInterval(ytBgPollTimerRef.current);
+      ytBgPollTimerRef.current = null;
+    }
+    safeDestroyYtPlayer(ytBgPlayerRef);
+    const host = ytBgHostRef.current;
+    if (host) {
+      while (host.firstChild) {
+        host.removeChild(host.firstChild);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      destroyYtBgAudioFallback();
+    };
+  }, [destroyYtBgAudioFallback]);
+
+  const stopBackgroundPlay = useCallback(() => {
+    bgStreamSessionRef.current += 1;
+    bgPrefetchAbortRef.current?.abort();
+    bgPrefetchAbortRef.current = null;
+    if (bgPreloadBlobUrlRef.current) {
+      URL.revokeObjectURL(bgPreloadBlobUrlRef.current);
+      bgPreloadBlobUrlRef.current = null;
+    }
+    bgUserPausedRef.current = true;
+    bgAudioEngineRef.current = 'none';
+    bgCandidateUrlsRef.current = [];
+    bgCandidateIdxRef.current = 0;
+    bgPendingSeekSecRef.current = 0;
+    bgCurrentTimeSecRef.current = 0;
+    bgDurationSecRef.current = 0;
+    lastBgUiTimeSyncMsRef.current = 0;
+    lastBgUiSecRef.current = -1;
+    lastMediaSessionSyncMsRef.current = 0;
+    bgActiveItemRef.current = null;
+    destroyYtBgAudioFallback();
+    const audio = bgAudioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+    }
+    setBgPlayback(DEFAULT_BG_AUDIO);
+  }, [destroyYtBgAudioFallback]);
+
+  const syncDirectOrYtMediaSessionPosition = useCallback(
+    (curSec: number, durSec: number, rate: number, force = false) => {
+      if (
+        !('mediaSession' in navigator) ||
+        typeof navigator.mediaSession.setPositionState !== 'function'
+      )
+        return;
+      const now = Date.now();
+      if (!force && now - lastMediaSessionSyncMsRef.current < MEDIA_SESSION_THROTTLE_MS) {
+        return;
+      }
+      if (
+        Number.isFinite(durSec) &&
+        durSec > 0 &&
+        Number.isFinite(curSec) &&
+        curSec >= 0 &&
+        curSec <= durSec
+      ) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: durSec,
+            playbackRate: rate || 1,
+            position: curSec,
+          });
+          lastMediaSessionSyncMsRef.current = now;
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [],
+  );
+
+  const seekMp3 = (sec: number) => {
+    if (!Number.isFinite(sec)) return;
+    const safeSec = Math.max(0, sec);
+    bgPendingSeekSecRef.current = safeSec;
+    if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+      ytBgPlayerRef.current.seekTo?.(safeSec, true);
+      const dur = Number(ytBgPlayerRef.current.getDuration?.() || bgDurationSecRef.current || 0);
+      commitBgUiTime(safeSec, dur > 0 ? dur : undefined, true);
+      syncDirectOrYtMediaSessionPosition(safeSec, dur, safety.playbackSpeed, true);
+      return;
+    }
+    const audio = bgAudioRef.current;
+    if (!audio) return;
+    audio.currentTime = safeSec;
+    commitBgUiTime(safeSec, Number.isFinite(audio.duration) ? audio.duration : undefined, true);
+    syncMediaSessionPosition(audio, true);
+  };
+
+  const registerBgMediaSession = useCallback(
+    (item: MediaItem) => {
+      if (!('mediaSession' in navigator)) return;
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: item.title,
+          artist: item.channel,
+          album: `${adminConfig.appDisplayName} • Background Audio`,
+          artwork: item.thumbnailUrl
+            ? [
+                { src: item.thumbnailUrl, sizes: '480x360', type: 'image/jpeg' },
+                { src: item.thumbnailUrl, sizes: '512x512', type: 'image/jpeg' },
+              ]
+            : [],
+        });
+        navigator.mediaSession.playbackState = 'playing';
+      } catch {
+        // ignore metadata errors on legacy engines
+      }
+      const safeHandler = (action: MediaSessionAction, fn: MediaSessionActionHandler) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, fn);
+        } catch {
+          // some actions unsupported on older browsers
+        }
+      };
+      safeHandler('play', () => {
+        bgUserPausedRef.current = false;
+        if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+          ytBgPlayerRef.current.unMute?.();
+          ytBgPlayerRef.current.setVolume?.(100);
+          ytBgPlayerRef.current.playVideo?.();
+        } else {
+          bgAudioRef.current?.play().catch(() => undefined);
+        }
+      });
+      safeHandler('pause', () => {
+        bgUserPausedRef.current = true;
+        if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+          ytBgPlayerRef.current.pauseVideo?.();
+        } else {
+          bgAudioRef.current?.pause();
+        }
+      });
+      safeHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') seekMp3(details.seekTime);
+      });
+      safeHandler('seekbackward', (details) => {
+        const cur =
+          bgAudioEngineRef.current === 'yt_fallback'
+            ? Number(ytBgPlayerRef.current?.getCurrentTime?.() || 0)
+            : bgAudioRef.current?.currentTime || 0;
+        seekMp3(cur - (details.seekOffset || 10));
+      });
+      safeHandler('seekforward', (details) => {
+        const cur =
+          bgAudioEngineRef.current === 'yt_fallback'
+            ? Number(ytBgPlayerRef.current?.getCurrentTime?.() || 0)
+            : bgAudioRef.current?.currentTime || 0;
+        seekMp3(cur + (details.seekOffset || 10));
+      });
+      safeHandler('previoustrack', () => {
+        const cur =
+          bgAudioEngineRef.current === 'yt_fallback'
+            ? Number(ytBgPlayerRef.current?.getCurrentTime?.() || 0)
+            : bgAudioRef.current?.currentTime || 0;
+        if (cur > 4) seekMp3(0);
+        else handlePrevBgRef.current();
+      });
+      safeHandler('nexttrack', () => handleNextRef.current());
+      safeHandler('stop', () => stopBackgroundPlay());
+    },
+    [adminConfig.appDisplayName, stopBackgroundPlay],
+  );
+
+  const startYtBgAudioFallback = useCallback(
+    async (
+      item: MediaItem,
+      startSec: number,
+      sessionId: number,
+      keepPlayerOpen: boolean,
+      hostDomain: 'youtube-nocookie' | 'youtube' = 'youtube-nocookie',
+    ): Promise<boolean> => {
+      const cleanId = item.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (item.source === 'OFFLINE_LOCAL' || !/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+        stopBackgroundPlay();
+        setStatusBanner('Audio playback is unavailable for this item.');
+        return false;
+      }
+
+      const audio = bgAudioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      destroyYtBgAudioFallback();
+
+      const hostEl = ytBgHostRef.current;
+      if (!hostEl || sessionId !== bgStreamSessionRef.current) {
+        return false;
+      }
+
+      bgAudioEngineRef.current = 'yt_fallback';
+      const embedHost =
+        hostDomain === 'youtube' ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com';
+      const safeStart = Math.max(0, Math.floor(startSec || 0));
+      const origin =
+        typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+          ? `&origin=${encodeURIComponent(window.location.origin)}`
+          : '';
+      const iframe = document.createElement('iframe');
+      iframe.id = 'tricka4if-yt-bg-audio-frame';
+      iframe.src = `${embedHost}/embed/${cleanId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${
+        safeStart > 0 ? `&start=${safeStart}` : ''
+      }${origin}`;
+      iframe.title = `${item.title || 'Audio'} (Audio-Only Mode)`;
+      iframe.allow = 'autoplay; encrypted-media';
+      iframe.setAttribute('playsinline', '1');
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      iframe.style.width = '200px';
+      iframe.style.height = '200px';
+      iframe.style.border = '0';
+      hostEl.appendChild(iframe);
+
+      setBgPlayback((p) => ({
+        ...p,
+        isActive: true,
+        isPreparing: true,
+        isPlaying: false,
+        playbackEngine: 'embed',
+        error: null,
+        currentTimeSec: safeStart,
+        durationSec: item.durationSec || p.durationSec || 0,
+      }));
+
+      await ensureYouTubeIframeApi();
+      if (
+        sessionId !== bgStreamSessionRef.current ||
+        !window.YT?.Player ||
+        !document.getElementById('tricka4if-yt-bg-audio-frame')
+      ) {
+        return false;
+      }
+
+      const startPollLoop = () => {
+        if (ytBgPollTimerRef.current !== null) return;
+        ytBgPollTimerRef.current = window.setInterval(() => {
+          if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'yt_fallback')
+            return;
+          const yt = ytBgPlayerRef.current;
+          if (!yt) return;
+          const cur = Math.max(0, Number(yt.getCurrentTime?.() || 0));
+          const dur = Math.max(0, Number(yt.getDuration?.() || item.durationSec || 0));
+          bgCurrentTimeSecRef.current = cur;
+          bgPendingSeekSecRef.current = Math.floor(cur);
+          if (dur > 0) bgDurationSecRef.current = dur;
+          syncDirectOrYtMediaSessionPosition(cur, dur, safety.playbackSpeed, false);
+        }, 1000);
+      };
+
+      try {
+        ytBgPlayerRef.current = new window.YT.Player(iframe, {
+          host: embedHost,
+          events: {
+            onReady: (ev: {
+              target: {
+                unMute?: () => void;
+                setVolume?: (v: number) => void;
+                setPlaybackRate?: (r: number) => void;
+                seekTo?: (s: number, a: boolean) => void;
+                playVideo?: () => void;
+                getDuration?: () => number;
+                getPlayerState?: () => number;
+              };
+            }) => {
+              if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'yt_fallback')
+                return;
+              try {
+                ev.target.unMute?.();
+                ev.target.setVolume?.(100);
+                ev.target.setPlaybackRate?.(safety.playbackSpeed);
+                if (safeStart > 1) ev.target.seekTo?.(safeStart, true);
+                ev.target.playVideo?.();
+              } catch {
+                // ignore mobile autoplay lock
+              }
+              startPollLoop();
+              window.setTimeout(() => {
+                if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'yt_fallback')
+                  return;
+                const st =
+                  typeof ev.target.getPlayerState === 'function' ? ev.target.getPlayerState() : -1;
+                const dur = Math.max(0, Number(ev.target.getDuration?.() || item.durationSec || 0));
+                if (st !== 1 && st !== 3) {
+                  setBgPlayback((p) => ({
+                    ...p,
+                    isPreparing: false,
+                    isPlaying: false,
+                    autoplayBlocked: true,
+                    playbackEngine: 'embed',
+                    durationSec: dur > 0 ? dur : p.durationSec,
+                    error: 'Tap Play MP3 to allow browser audio.',
+                  }));
+                }
+              }, 3500);
+            },
+            onStateChange: (ev: { data: number }) => {
+              if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'yt_fallback')
+                return;
+              const st = ev.data;
+              if (st === 1) {
+                const dur = Math.max(
+                  0,
+                  Number(ytBgPlayerRef.current?.getDuration?.() || item.durationSec || 0),
+                );
+                const cur = Math.max(
+                  0,
+                  Number(ytBgPlayerRef.current?.getCurrentTime?.() || safeStart),
+                );
+                bgCurrentTimeSecRef.current = cur;
+                if (dur > 0) bgDurationSecRef.current = dur;
+                lastBgUiSecRef.current = Math.floor(cur);
+                lastBgUiTimeSyncMsRef.current = getMonotonicMs();
+                startPollLoop();
+                setBgPlayback((p) => ({
+                  ...p,
+                  isActive: true,
+                  isPreparing: false,
+                  isPlaying: true,
+                  playbackEngine: 'embed',
+                  error: null,
+                  currentTimeSec: Math.floor(cur),
+                  durationSec: dur > 0 ? dur : p.durationSec,
+                }));
+                registerBgMediaSession(item);
+                syncDirectOrYtMediaSessionPosition(cur, dur, safety.playbackSpeed, true);
+                setStatusBanner(
+                  bgKeepPlayerOpenRef.current
+                    ? `MP3 Audio-Only Mode active (Video OFF): ${item.title.slice(0, 34)}`
+                    : `Background Audio active: ${item.title.slice(0, 38)}`,
+                );
+              } else if (st === 2) {
+                const cur = Math.max(
+                  0,
+                  Number(ytBgPlayerRef.current?.getCurrentTime?.() || bgCurrentTimeSecRef.current),
+                );
+                const dur = Math.max(
+                  0,
+                  Number(ytBgPlayerRef.current?.getDuration?.() || bgDurationSecRef.current || 0),
+                );
+                bgCurrentTimeSecRef.current = cur;
+                setBgPlayback((p) => ({
+                  ...p,
+                  isPreparing: false,
+                  isPlaying: false,
+                  currentTimeSec: Math.floor(cur),
+                }));
+                if ('mediaSession' in navigator) {
+                  try {
+                    navigator.mediaSession.playbackState = 'paused';
+                  } catch {
+                    // ignore
+                  }
+                }
+                syncDirectOrYtMediaSessionPosition(cur, dur, safety.playbackSpeed, true);
+              } else if (st === 0) {
+                bgEndedHandlerRef.current();
+              }
+            },
+            onError: () => {
+              if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'yt_fallback')
+                return;
+              if (hostDomain === 'youtube-nocookie') {
+                void startYtBgAudioFallback(item, safeStart, sessionId, keepPlayerOpen, 'youtube');
+                return;
+              }
+              destroyYtBgAudioFallback();
+              bgActiveItemRef.current = item;
+              setBgPlayback((p) => ({
+                ...p,
+                isActive: true,
+                isPreparing: false,
+                isPlaying: false,
+                playbackEngine: 'embed',
+                mediaId: item.id,
+                title: item.title,
+                channel: item.channel,
+                error: 'Uploader restricted audio embedding. Tap Next Video or Retry MP3.',
+              }));
+              setStatusBanner(
+                'Audio embed restricted by uploader for this track. Tap Next or Switch to MP4.',
+              );
+            },
+          },
+        });
+        return true;
+      } catch {
+        destroyYtBgAudioFallback();
+        bgActiveItemRef.current = item;
+        setBgPlayback((p) => ({
+          ...p,
+          isActive: true,
+          isPreparing: false,
+          isPlaying: false,
+          playbackEngine: 'embed',
+          error: 'Could not initialize audio playback. Tap Retry MP3.',
+        }));
+        setStatusBanner('Could not initialize audio-only playback.');
+        return false;
+      }
+    },
+    [
+      destroyYtBgAudioFallback,
+      getMonotonicMs,
+      registerBgMediaSession,
+      safety.playbackSpeed,
+      stopBackgroundPlay,
+      syncDirectOrYtMediaSessionPosition,
+    ],
+  );
+
+  const toggleBackgroundPlayPause = () => {
+    const liveSec =
+      bgCurrentTimeSecRef.current || bgPlayback.currentTimeSec || bgPendingSeekSecRef.current || 0;
+
+    // 1) Synchronous user-gesture unlock when browser autoplay paused an ALREADY loaded player!
+    if (bgPlayback.autoplayBlocked) {
+      if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+        bgUserPausedRef.current = false;
+        try {
+          ytBgPlayerRef.current.unMute?.();
+          ytBgPlayerRef.current.setVolume?.(100);
+          if (liveSec > 1) ytBgPlayerRef.current.seekTo?.(liveSec, true);
+          ytBgPlayerRef.current.playVideo?.();
+        } catch {
+          // fall through
+        }
+        setBgPlayback((p) => ({
+          ...p,
+          isPreparing: false,
+          autoplayBlocked: false,
+          error: null,
+        }));
+        return;
+      }
+      const audioBlocked = bgAudioRef.current;
+      if (audioBlocked && audioBlocked.src && audioBlocked.src !== SILENT_UNLOCK_WAV) {
+        bgUserPausedRef.current = false;
+        audioBlocked.loop = false;
+        audioBlocked.muted = false;
+        setBgPlayback((p) => ({
+          ...p,
+          isPreparing: false,
+          autoplayBlocked: false,
+          error: null,
+        }));
+        audioBlocked.play().catch(() => {
+          if (bgActiveItemRef.current) {
+            void startYtBgAudioFallback(
+              bgActiveItemRef.current,
+              liveSec,
+              bgStreamSessionRef.current,
+              Boolean(currentMedia && playbackMode === 'MP3'),
+            );
+          }
+        });
+        return;
+      }
+    }
+
+    if (bgPlayback.error && (bgActiveItemRef.current || currentMedia)) {
+      const target = bgActiveItemRef.current || currentMedia!;
+      void startMp3AudioEngine(
+        target,
+        Boolean(currentMedia && playbackMode === 'MP3'),
+        liveSec,
+      );
+      return;
+    }
+
+    if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+      const yt = ytBgPlayerRef.current;
+      const st =
+        typeof yt.getPlayerState === 'function' ? yt.getPlayerState() : bgPlayback.isPlaying ? 1 : 2;
+      if (st === 1 || bgPlayback.isPlaying) {
+        bgUserPausedRef.current = true;
+        yt.pauseVideo?.();
+        setBgPlayback((p) => ({ ...p, isPreparing: false, isPlaying: false, autoplayBlocked: false }));
+      } else {
+        bgUserPausedRef.current = false;
+        yt.unMute?.();
+        yt.setVolume?.(100);
+        yt.playVideo?.();
+        setBgPlayback((p) => ({ ...p, isPreparing: false, autoplayBlocked: false, error: null }));
+      }
+      return;
+    }
+
+    const audio = bgAudioRef.current;
+    if (audio && audio.src && audio.src !== SILENT_UNLOCK_WAV) {
+      if (audio.paused) {
+        bgUserPausedRef.current = false;
+        audio.play().catch(() => {
+          if (bgActiveItemRef.current) {
+            void startYtBgAudioFallback(
+              bgActiveItemRef.current,
+              liveSec,
+              bgStreamSessionRef.current,
+              Boolean(currentMedia && playbackMode === 'MP3'),
+            );
+          }
+        });
+      } else {
+        bgUserPausedRef.current = true;
+        audio.pause();
+      }
+      return;
+    }
+
+    if (bgActiveItemRef.current || currentMedia) {
+      const target = bgActiveItemRef.current || currentMedia!;
+      void startMp3AudioEngine(
+        target,
+        Boolean(currentMedia && playbackMode === 'MP3'),
+        liveSec,
+      );
+    }
+  };
+
+  const tryNextBgCandidate = useCallback(() => {
+    if (bgAudioEngineRef.current !== 'html5') return false;
+    const audio = bgAudioRef.current;
+    const urls = bgCandidateUrlsRef.current;
+    const nextIdx = bgCandidateIdxRef.current + 1;
+    // Preserve exact playback timestamp so mirror switches NEVER rewind to 0:00 at 10-40s!
+    const resumeAtSec = Math.max(
+      0,
+      Math.floor(
+        (audio && Number.isFinite(audio.currentTime) && audio.currentTime > 1
+          ? audio.currentTime
+          : 0) ||
+          bgCurrentTimeSecRef.current ||
+          bgPendingSeekSecRef.current ||
+          0,
+      ),
+    );
+    bgPendingSeekSecRef.current = resumeAtSec;
+    if (!audio || nextIdx >= urls.length) {
+      const activeItem = bgActiveItemRef.current;
+      if (
+        activeItem &&
+        activeItem.source !== 'OFFLINE_LOCAL' &&
+        /^[a-zA-Z0-9_-]{11}$/.test(activeItem.id)
+      ) {
+        void startYtBgAudioFallback(
+          activeItem,
+          resumeAtSec,
+          bgStreamSessionRef.current,
+          bgKeepPlayerOpenRef.current,
+        );
+        return true;
+      }
+      stopBackgroundPlay();
+      setStatusBanner('MP3 audio stream unavailable for this video right now.');
+      return false;
+    }
+    bgCandidateIdxRef.current = nextIdx;
+    audio.loop = false;
+    audio.src = urls[nextIdx];
+    audio.playbackRate = safety.playbackSpeed;
+    audio.play().catch(() => undefined);
+    return true;
+  }, [safety.playbackSpeed, startYtBgAudioFallback, stopBackgroundPlay]);
+
+  useEffect(() => {
+    const handleBackgroundLifecycle = () => {
+      if (!bgActiveItemRef.current) return;
+      const isVisible = document.visibilityState === 'visible';
+      if (isVisible) {
+        bgHiddenAutoResumeCountRef.current = 0;
+      }
+
+      if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+        const yt = ytBgPlayerRef.current;
+        const st = typeof yt.getPlayerState === 'function' ? yt.getPlayerState() : -1;
+        const cur = Math.max(0, Number(yt.getCurrentTime?.() || bgCurrentTimeSecRef.current || 0));
+        const dur = Math.max(0, Number(yt.getDuration?.() || bgDurationSecRef.current || 0));
+        bgCurrentTimeSecRef.current = cur;
+        if (dur > 0) bgDurationSecRef.current = dur;
+        if (
+          !isVisible &&
+          !bgUserPausedRef.current &&
+          st !== 1 &&
+          st !== 0 &&
+          bgHiddenAutoResumeCountRef.current < 4
+        ) {
+          const now = Date.now();
+          if (now - lastBgAutoResumeMsRef.current > 1200) {
+            lastBgAutoResumeMsRef.current = now;
+            bgHiddenAutoResumeCountRef.current += 1;
+            try {
+              yt.unMute?.();
+              yt.setVolume?.(100);
+              yt.playVideo?.();
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = st === 1 ? 'playing' : 'paused';
+            syncDirectOrYtMediaSessionPosition(cur, dur, safety.playbackSpeed, true);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      const audio = bgAudioRef.current;
+      if (!audio || bgAudioEngineRef.current !== 'html5') return;
+      if (Number.isFinite(audio.currentTime)) {
+        bgCurrentTimeSecRef.current = audio.currentTime;
+      }
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        bgDurationSecRef.current = audio.duration;
+      }
+      if (
+        !isVisible &&
+        !bgUserPausedRef.current &&
+        audio.src &&
+        audio.src !== SILENT_UNLOCK_WAV &&
+        audio.paused &&
+        !audio.ended &&
+        bgHiddenAutoResumeCountRef.current < 4
+      ) {
+        const now = Date.now();
+        if (now - lastBgAutoResumeMsRef.current > 1200) {
+          lastBgAutoResumeMsRef.current = now;
+          bgHiddenAutoResumeCountRef.current += 1;
+          audio.play().catch(() => undefined);
+        }
+      }
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+          syncMediaSessionPosition(audio, true);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleBackgroundLifecycle);
+    window.addEventListener('pagehide', handleBackgroundLifecycle);
+    window.addEventListener('pageshow', handleBackgroundLifecycle);
+    return () => {
+      document.removeEventListener('visibilitychange', handleBackgroundLifecycle);
+      window.removeEventListener('pagehide', handleBackgroundLifecycle);
+      window.removeEventListener('pageshow', handleBackgroundLifecycle);
+    };
+  }, [
+    safety.playbackSpeed,
+    syncDirectOrYtMediaSessionPosition,
+    syncMediaSessionPosition,
+  ]);
+
+  useEffect(() => {
+    if (webBanStatus?.isBanned) {
+      stopBackgroundPlay();
+      setCurrentMedia(null);
+      setIsMiniPlayer(false);
+      setShowHiddenController(false);
+    }
+  }, [webBanStatus?.isBanned, stopBackgroundPlay]);
+
+  useEffect(() => {
+    const audio = bgAudioRef.current;
+    if (audio) {
+      audio.playbackRate = safety.playbackSpeed;
+      if (bgAudioEngineRef.current === 'html5' && audio.src && audio.src !== SILENT_UNLOCK_WAV) {
+        syncMediaSessionPosition(audio, true);
+      }
+    }
+    try {
+      if (bgAudioEngineRef.current === 'yt_fallback' && ytBgPlayerRef.current) {
+        ytBgPlayerRef.current.setPlaybackRate?.(safety.playbackSpeed);
+        syncDirectOrYtMediaSessionPosition(
+          Number(ytBgPlayerRef.current.getCurrentTime?.() || bgCurrentTimeSecRef.current || 0),
+          Number(ytBgPlayerRef.current.getDuration?.() || bgDurationSecRef.current || 0),
+          safety.playbackSpeed,
+          true,
+        );
+      }
+    } catch {
+      // ignore
+    }
+  }, [safety.playbackSpeed, syncDirectOrYtMediaSessionPosition, syncMediaSessionPosition]);
+
+  const resolveStreamsFast = useCallback(
+    async (
+      videoId: string,
+      timeoutMs = 10000,
+      forceFresh = false,
+      mode: 'all' | 'audio' | 'video' | 'download' | 'unblock' = 'all',
+      options?: { rotate?: boolean; excludeHosts?: string[] },
+    ): Promise<Record<string, unknown>> => {
+      const cleanId = videoId.trim().replace(/_(mp4|mp3)$/i, '');
+      if (!cleanId) return {};
+      const rotateRequested = Boolean(options?.rotate || (options?.excludeHosts && options.excludeHosts.length > 0));
+      const effectiveForceFresh = forceFresh || rotateRequested;
+      const cacheKey = `${cleanId}:${mode}`;
+      const now = Date.now();
+      if (effectiveForceFresh) {
+        streamCacheRef.current.delete(cacheKey);
+        streamCacheRef.current.delete(`${cleanId}:all`);
+      } else {
+        const cached =
+          streamCacheRef.current.get(cacheKey) || streamCacheRef.current.get(`${cleanId}:all`);
+        if (cached && now - cached.at < 120_000) {
+          return cached.data;
+        }
+        const existing = inflightStreamRef.current.get(cacheKey);
+        if (existing) return existing;
+      }
+
+      let reqPromise: Promise<Record<string, unknown>> | null = null;
+      reqPromise = (async () => {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const freshParam = effectiveForceFresh ? '&fresh=1' : '';
+          const modeParam = mode !== 'all' ? `&mode=${mode}` : '';
+          const rotateParam = rotateRequested ? '&rotate=1' : '';
+          const excludeParam =
+            options?.excludeHosts && options.excludeHosts.length > 0
+              ? `&excludeHosts=${encodeURIComponent(options.excludeHosts.slice(0, 8).join(','))}`
+              : '';
+          const res = await fetchApiWithEdgeFallback(
+            `/api/yt?action=streams&v=${encodeURIComponent(cleanId)}${modeParam}${freshParam}${rotateParam}${excludeParam}`,
+            { signal: ctrl.signal },
+          );
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const json = (await res.json()) as Record<string, unknown>;
+          const hasStreams =
+            (Array.isArray(json.audioCandidates) && json.audioCandidates.length > 0) ||
+            (Array.isArray(json.videoCandidates) && json.videoCandidates.length > 0) ||
+            Boolean(json.streamUrl) ||
+            Boolean(json.audioUrl);
+          if (hasStreams) {
+            if (streamCacheRef.current.size >= 40) {
+              const oldestKey = streamCacheRef.current.keys().next().value;
+              if (oldestKey) streamCacheRef.current.delete(oldestKey);
+            }
+            streamCacheRef.current.set(cacheKey, { at: Date.now(), data: json });
+          }
+          return json;
+        } finally {
+          window.clearTimeout(timer);
+          if (reqPromise && inflightStreamRef.current.get(cacheKey) === reqPromise) {
+            inflightStreamRef.current.delete(cacheKey);
+          }
+        }
+      })();
+
+      if (!effectiveForceFresh) {
+        inflightStreamRef.current.set(cacheKey, reqPromise);
+      }
+      return reqPromise;
+    },
+    [fetchApiWithEdgeFallback],
+  );
+
+  const startMp3AudioEngine = async (item: MediaItem, keepPlayerOpen: boolean, startSec = 0) => {
+    const sessionId = ++bgStreamSessionRef.current;
+    bgPrefetchAbortRef.current?.abort();
+    bgPrefetchAbortRef.current = null;
+    if (bgPreloadBlobUrlRef.current) {
+      URL.revokeObjectURL(bgPreloadBlobUrlRef.current);
+      bgPreloadBlobUrlRef.current = null;
+    }
+    bgKeepPlayerOpenRef.current = keepPlayerOpen;
+    bgUserPausedRef.current = false;
+    lastBgAutoResumeMsRef.current = 0;
+    bgHiddenAutoResumeCountRef.current = 0;
+    bgAudioEngineRef.current = 'none';
+    bgActiveItemRef.current = item;
+    bgPendingSeekSecRef.current = Math.max(0, Math.floor(startSec || 0));
+    bgCurrentTimeSecRef.current = bgPendingSeekSecRef.current;
+    bgDurationSecRef.current = item.durationSec || 0;
+    lastBgUiSecRef.current = bgPendingSeekSecRef.current;
+    lastBgUiTimeSyncMsRef.current = getMonotonicMs();
+    lastMediaSessionSyncMsRef.current = 0;
+    destroyYtBgAudioFallback();
+
+    if (keepPlayerOpen) {
+      setPlaybackMode('MP3');
+      setCurrentMedia(item);
+      setIsMiniPlayer(false);
+      setActiveTab('EXPLORE');
+      setStatusBanner(`MP3 Audio Mode (Video OFF • Connecting…): ${item.title.slice(0, 36)}`);
+    } else {
+      setCurrentMedia(null);
+      setIsMiniPlayer(false);
+      setStatusBanner(`Starting Background Audio for "${item.title.slice(0, 36)}"…`);
+    }
+
+    const audioEl = bgAudioRef.current;
+    if (audioEl && (!audioEl.currentSrc || audioEl.paused)) {
+      try {
+        audioEl.loop = true;
+        audioEl.src = SILENT_UNLOCK_WAV;
+        audioEl.muted = false;
+        const unlockPromise = audioEl.play();
+        if (unlockPromise && typeof unlockPromise.catch === 'function') {
+          unlockPromise.catch(() => undefined);
+        }
+      } catch {
+        // ignore unlock edge cases
+      }
+    }
+
+    registerBgMediaSession(item);
+
+    setBgPlayback({
+      isActive: true,
+      isPlaying: false,
+      isPreparing: true,
+      autoplayBlocked: false,
+      playbackEngine: 'direct',
+      mediaId: item.id,
+      title: item.title,
+      channel: item.channel,
+      error: null,
+      currentTimeSec: bgPendingSeekSecRef.current,
+      durationSec: item.durationSec || 0,
+    });
+
+    try {
+      const candidateUrls: string[] = [];
+      const rawAudioCandidates: StreamCandidate[] = [];
+      const addRawAudioUnique = (cand: StreamCandidate) => {
+        const clean = String(cand?.url || '').trim();
+        if (!clean || isHlsStream(clean, cand.mimeType)) return;
+        if (!rawAudioCandidates.some((existing) => existing.url === clean)) {
+          rawAudioCandidates.push({ ...cand, url: clean });
+        }
+      };
+      const addProxiedUnique = (rawUrl: string, uaKey = 'vr') => {
+        const clean = String(rawUrl || '').trim();
+        if (!clean || isHlsStream(clean)) return;
+        const targetUrl =
+          clean.startsWith('blob:') || clean.includes('/api/yt?')
+            ? clean
+            : buildStreamProxyUrl(clean, effectiveApiBase, uaKey);
+        if (!candidateUrls.includes(targetUrl)) candidateUrls.push(targetUrl);
+      };
+
+      if (item.blobUrl) {
+        candidateUrls.push(item.blobUrl);
+        setMirrorProbeStatus(DEFAULT_MIRROR_PROBE_STATUS);
+      } else {
+        const preResolvedAudio: StreamCandidate[] = [];
+        if (item.audioUrl && !isHlsStream(item.audioUrl)) {
+          preResolvedAudio.push({
+            url: item.audioUrl,
+            mimeType: inferMimeFromStreamUrl(item.audioUrl),
+            uaKey: 'vr',
+          });
+        }
+        if (Array.isArray(item.streamCandidates)) {
+          for (const sc of item.streamCandidates) {
+            if (sc?.url && !isHlsStream(sc.url, sc.mimeType)) {
+              preResolvedAudio.push(sc);
+            }
+          }
+        }
+        for (const sc of reorderAudioCandidatesM4aFirst(preResolvedAudio, true)) {
+          addRawAudioUnique(sc);
+        }
+        if (!rawAudioCandidates.length) {
+          const data = await resolveStreamsFast(item.id, 9500, false, 'audio');
+          if (sessionId !== bgStreamSessionRef.current) return;
+          const audioList = (Array.isArray(data.audioCandidates)
+            ? data.audioCandidates
+            : []) as StreamCandidate[];
+          const videoList = (Array.isArray(data.videoCandidates)
+            ? data.videoCandidates
+            : []) as StreamCandidate[];
+          const merged = reorderAudioCandidatesM4aFirst([...audioList, ...videoList], true);
+
+          const seenHostMime = new Set<string>();
+          for (const cand of merged) {
+            const host = extractMirrorHostFromUrl(cand.url) || cand.url.slice(0, 32);
+            const hostMimeKey = `${host}|${(cand.mimeType || '').split(';')[0].toLowerCase()}`;
+            if (seenHostMime.has(hostMimeKey) && rawAudioCandidates.length >= 2) continue;
+            seenHostMime.add(hostMimeKey);
+            addRawAudioUnique(cand);
+            if (rawAudioCandidates.length >= 5) break;
+          }
+        }
+
+        // Fast HEAD reliability pre-probe with automatic 429 mirror rotation before committing audio stream
+        if (rawAudioCandidates.length > 0) {
+          let probed = await webStreamHealthMonitor.selectHealthyCandidate(
+            rawAudioCandidates,
+            apiBase,
+            {
+              config: cloudflareConfig,
+              maxProbes: 3,
+              timeoutMs: 2800,
+              onStatus: (status) => {
+                if (sessionId === bgStreamSessionRef.current) {
+                  setMirrorProbeStatus(status);
+                }
+              },
+            },
+          );
+          if (sessionId !== bgStreamSessionRef.current) return;
+
+          if (probed.needsMirrorRotation) {
+            const rotatedData = await resolveStreamsFast(item.id, 10500, true, 'audio', {
+              rotate: true,
+              excludeHosts: probed.failedHosts,
+            }).catch(() => ({} as Record<string, unknown>));
+            if (sessionId !== bgStreamSessionRef.current) return;
+            const rotatedMerged = reorderAudioCandidatesM4aFirst(
+              [
+                ...((Array.isArray(rotatedData.audioCandidates)
+                  ? rotatedData.audioCandidates
+                  : []) as StreamCandidate[]),
+                ...((Array.isArray(rotatedData.videoCandidates)
+                  ? rotatedData.videoCandidates
+                  : []) as StreamCandidate[]),
+              ],
+              true,
+            ).filter((c) => c?.url && !isHlsStream(c.url, c.mimeType));
+            if (rotatedMerged.length > 0) {
+              probed = await webStreamHealthMonitor.selectHealthyCandidate(rotatedMerged, apiBase, {
+                config: cloudflareConfig,
+                maxProbes: 3,
+                timeoutMs: 2800,
+                onStatus: (status) => {
+                  if (sessionId === bgStreamSessionRef.current) {
+                    setMirrorProbeStatus(status);
+                  }
+                },
+              });
+              if (sessionId !== bgStreamSessionRef.current) return;
+              for (const rc of rotatedMerged) addRawAudioUnique(rc);
+            }
+          }
+
+          if (probed.selectedProxyUrl) {
+            candidateUrls.push(probed.selectedProxyUrl);
+          }
+          for (const rc of rawAudioCandidates) {
+            addProxiedUnique(rc.url, rc.uaKey || 'vr');
+            if (candidateUrls.length >= 5) break;
+          }
+        }
+      }
+
+      if (sessionId !== bgStreamSessionRef.current) return;
+
+      if (!candidateUrls.length) {
+        await startYtBgAudioFallback(item, bgPendingSeekSecRef.current, sessionId, keepPlayerOpen);
+        return;
+      }
+
+      bgAudioEngineRef.current = 'html5';
+      bgCandidateUrlsRef.current = candidateUrls;
+
+      const MOBILE_AUDIO_PREFETCH_BYTES = 500 * 1024; // 500 KB head pre-fetch for low-latency mobile playback
+      const isMobileAudioDevice =
+        typeof navigator !== 'undefined' &&
+        (/Android|iPhone|iPad|iPod|Mobile|CriOS|FxiOS/i.test(navigator.userAgent || '') ||
+          (navigator.maxTouchPoints > 1 &&
+            typeof window !== 'undefined' &&
+            window.innerWidth <= 1024));
+
+      const prefetchMobileAudioBuffer = async (
+        streamUrl: string,
+      ): Promise<{
+        ok: boolean;
+        rejected: boolean;
+        bufferedBytes: number;
+        contentType: string;
+        blobUrl: string | null;
+      }> => {
+        if (!isMobileAudioDevice || streamUrl.startsWith('blob:') || bgPendingSeekSecRef.current > 0) {
+          return { ok: true, rejected: false, bufferedBytes: 0, contentType: '', blobUrl: null };
+        }
+        const ctrl = new AbortController();
+        bgPrefetchAbortRef.current = ctrl;
+        const abortTimer = window.setTimeout(() => ctrl.abort(), 2200);
+        const startedMs = performance.now();
+        try {
+          const res = await fetch(streamUrl, {
+            method: 'GET',
+            headers: { Range: `bytes=0-${MOBILE_AUDIO_PREFETCH_BYTES - 1}` },
+            signal: ctrl.signal,
+            cache: 'default',
+          });
+          if (!res.ok) {
+            const hardReject = res.status === 403 || res.status === 404 || res.status === 410 || res.status >= 500;
+            console.warn('[MP3 Preload] Candidate rejected during 500KB mobile pre-fetch', {
+              status: res.status,
+              contentType: res.headers.get('content-type') || '',
+              url: streamUrl.slice(0, 96),
+            });
+            return { ok: false, rejected: hardReject, bufferedBytes: 0, contentType: '', blobUrl: null };
+          }
+          const ct = String(
+            res.headers.get('x-resolved-media-mime') || res.headers.get('content-type') || '',
+          )
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          if (ct.startsWith('text/') || ct.includes('json') || ct.includes('xml') || ct.includes('mpegurl')) {
+            return { ok: false, rejected: true, bufferedBytes: 0, contentType: ct, blobUrl: null };
+          }
+
+          const contentRange = String(res.headers.get('content-range') || '');
+          const crMatch = contentRange.match(/bytes\s+0-(\d+)\/(\d+)/i);
+          const totalStreamBytes = crMatch
+            ? Number(crMatch[2])
+            : res.status === 200
+              ? Number(res.headers.get('content-length') || 0)
+              : 0;
+
+          const parts: Uint8Array[] = [];
+          let bufferedBytes = 0;
+          let hitEof = false;
+
+          if (res.body && typeof res.body.getReader === 'function') {
+            const reader = res.body.getReader();
+            try {
+              while (bufferedBytes < MOBILE_AUDIO_PREFETCH_BYTES) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  hitEof = true;
+                  break;
+                }
+                if (value && value.byteLength > 0) {
+                  const remaining = MOBILE_AUDIO_PREFETCH_BYTES - bufferedBytes;
+                  const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+                  parts.push(slice);
+                  bufferedBytes += slice.byteLength;
+                  if (bufferedBytes >= MOBILE_AUDIO_PREFETCH_BYTES) {
+                    await reader.cancel().catch(() => undefined);
+                    break;
+                  }
+                }
+              }
+            } finally {
+              try {
+                reader.releaseLock();
+              } catch {
+                // ignore
+              }
+            }
+          } else {
+            const ab = await res.arrayBuffer();
+            const take = Math.min(ab.byteLength, MOBILE_AUDIO_PREFETCH_BYTES);
+            parts.push(new Uint8Array(ab, 0, take));
+            bufferedBytes = take;
+            hitEof = ab.byteLength <= MOBILE_AUDIO_PREFETCH_BYTES;
+          }
+
+          if (sessionId !== bgStreamSessionRef.current) {
+            return { ok: false, rejected: false, bufferedBytes: 0, contentType: ct, blobUrl: null };
+          }
+
+          const isCompleteWithinPrefetch =
+            bufferedBytes > 1024 &&
+            ((totalStreamBytes > 0 && totalStreamBytes <= bufferedBytes) ||
+              (res.status === 200 && hitEof && bufferedBytes < MOBILE_AUDIO_PREFETCH_BYTES));
+
+          let preloadBlobUrl: string | null = null;
+          if (isCompleteWithinPrefetch) {
+            const mime = ct.startsWith('audio/') || ct.startsWith('video/') ? ct : 'audio/mp4';
+            preloadBlobUrl = URL.createObjectURL(new Blob(parts as unknown as BlobPart[], { type: mime }));
+            bgPreloadBlobUrlRef.current = preloadBlobUrl;
+          }
+
+          console.info('[MP3 Preload] Mobile 500KB buffer ready', {
+            bufferedBytes,
+            totalStreamBytes: totalStreamBytes || null,
+            status: res.status,
+            contentType: ct || 'unknown',
+            usedLocalBlob: Boolean(preloadBlobUrl),
+            elapsedMs: Math.round(performance.now() - startedMs),
+          });
+          return {
+            ok: true,
+            rejected: false,
+            bufferedBytes,
+            contentType: ct,
+            blobUrl: preloadBlobUrl,
+          };
+        } catch {
+          // Timeout or transient abort on preload should not block falling back to direct <audio> playback
+          return { ok: true, rejected: false, bufferedBytes: 0, contentType: '', blobUrl: null };
+        } finally {
+          window.clearTimeout(abortTimer);
+          if (bgPrefetchAbortRef.current === ctrl) {
+            bgPrefetchAbortRef.current = null;
+          }
+        }
+      };
+
+      const waitForAudioBufferReady = (el: HTMLAudioElement, timeoutMs: number): Promise<void> => {
+        if (el.readyState >= 2) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            el.removeEventListener('canplay', finish);
+            el.removeEventListener('loadeddata', finish);
+            el.removeEventListener('error', finish);
+            resolve();
+          };
+          const timer = window.setTimeout(finish, timeoutMs);
+          el.addEventListener('canplay', finish, { once: true });
+          el.addEventListener('loadeddata', finish, { once: true });
+          el.addEventListener('error', finish, { once: true });
+        });
+      };
+
+      const audio = bgAudioRef.current;
+      let startedHtml5 = false;
+      if (audio) {
+        for (let idx = 0; idx < candidateUrls.length; idx++) {
+          if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'html5') return;
+          bgCandidateIdxRef.current = idx;
+          let playTimer: number | null = null;
+          try {
+            const candidateUrl = candidateUrls[idx];
+            const preload = await prefetchMobileAudioBuffer(candidateUrl);
+            if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'html5') return;
+            if (preload.rejected) {
+              continue;
+            }
+
+            audio.loop = false;
+            audio.preload = 'auto';
+            audio.src = preload.blobUrl || candidateUrl;
+            audio.playbackRate = safety.playbackSpeed;
+            if (isMobileAudioDevice) {
+              audio.load();
+              await waitForAudioBufferReady(audio, preload.bufferedBytes > 0 ? 1200 : 1800);
+              if (sessionId !== bgStreamSessionRef.current || bgAudioEngineRef.current !== 'html5') return;
+            }
+
+            const playTimeout = new Promise<never>((_, reject) => {
+              playTimer = window.setTimeout(() => reject(new Error('CandidatePlayTimeout')), 3500);
+            });
+            await Promise.race([audio.play(), playTimeout]);
+            startedHtml5 = true;
+            break;
+          } catch (err) {
+            const errName =
+              err && typeof err === 'object' && 'name' in err
+                ? String((err as { name?: string }).name)
+                : '';
+            if (errName === 'NotAllowedError') {
+              setBgPlayback((p) => ({
+                ...p,
+                isPreparing: false,
+                isPlaying: false,
+                autoplayBlocked: true,
+                error: 'Tap Play MP3 to allow browser audio.',
+              }));
+              return;
+            }
+          } finally {
+            if (playTimer !== null) window.clearTimeout(playTimer);
+          }
+        }
+      }
+
+      if (sessionId !== bgStreamSessionRef.current) return;
+      if (!startedHtml5) {
+        if (item.source !== 'OFFLINE_LOCAL' && /^[a-zA-Z0-9_-]{11}$/.test(item.id)) {
+          await startYtBgAudioFallback(item, bgPendingSeekSecRef.current, sessionId, keepPlayerOpen);
+          return;
+        }
+        setBgPlayback((p) => ({
+          ...p,
+          isPreparing: false,
+          isPlaying: false,
+          error: 'Tap Play MP3 to retry audio.',
+        }));
+        return;
+      }
+
+      registerBgMediaSession(item);
+      setStatusBanner(
+        bgKeepPlayerOpenRef.current
+          ? `MP3 Audio Mode active: ${item.title.slice(0, 38)}`
+          : `Background Audio playing: ${item.title.slice(0, 38)}`,
+      );
+    } catch {
+      if (sessionId !== bgStreamSessionRef.current) return;
+      if (item.source !== 'OFFLINE_LOCAL' && /^[a-zA-Z0-9_-]{11}$/.test(item.id)) {
+        await startYtBgAudioFallback(item, bgPendingSeekSecRef.current, sessionId, keepPlayerOpen);
+        return;
+      }
+      setBgPlayback((p) => ({
+        ...p,
+        isPreparing: false,
+        isPlaying: false,
+        error: 'Tap Play to start MP3 background audio.',
+      }));
+    }
+  };
+
+  const handlePreviousBg = () => {
+    if (!filteredFeed.length) return;
+    const activeId = bgActiveItemRef.current?.id || currentMedia?.id;
+    const idx = filteredFeed.findIndex((x) => x.id === activeId);
+    const prevIdx = idx > 0 ? idx - 1 : filteredFeed.length - 1;
+    void startMp3AudioEngine(
+      filteredFeed[prevIdx],
+      Boolean(currentMedia && playbackMode === 'MP3'),
+      0,
+    );
+  };
+
+  const startBackgroundPlay = async (item: MediaItem, startSec = 0) => {
+    if (
+      playbackMode === 'MP3' &&
+      bgPlayback.isActive &&
+      bgActiveItemRef.current?.id === item.id &&
+      !bgPlayback.error
+    ) {
+      bgKeepPlayerOpenRef.current = false;
+      setCurrentMedia(null);
+      setIsMiniPlayer(false);
+      setStatusBanner(
+        bgPlayback.isPreparing
+          ? `Connecting Background Audio for "${item.title.slice(0, 32)}"…`
+          : `Background audio active: ${item.title.slice(0, 36)}`,
+      );
+      return;
+    }
+    const resumeSec =
+      startSec > 0
+        ? startSec
+        : bgActiveItemRef.current?.id === item.id
+          ? Math.floor(bgCurrentTimeSecRef.current || bgPlayback.currentTimeSec || 0)
+          : 0;
+    await startMp3AudioEngine(item, false, resumeSec);
+  };
+
+  const playMedia = (item: MediaItem, preferredMode?: PlaybackMode) => {
+    const isAudioOnlyFile = Boolean(item.mimeType?.startsWith('audio/'));
+    let nextMode: PlaybackMode = preferredMode ?? (isAudioOnlyFile ? 'MP3' : playbackMode);
+    const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
+      window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
+    ];
+    if (nextMode === 'MP3' && (!adminConfig.features.mp3Mode || !activePlatformCtrl.mp3Enabled)) {
+      nextMode = 'MP4';
+    }
+    if (
+      nextMode === 'MP4' &&
+      (!adminConfig.features.mp4Mode || !activePlatformCtrl.mp4Enabled) &&
+      adminConfig.features.mp3Mode &&
+      activePlatformCtrl.mp3Enabled
+    ) {
+      nextMode = 'MP3';
+    }
+
+    setPlaybackMode(nextMode);
+    setCurrentMedia(item);
+    setIsMiniPlayer(false);
+    setActiveTab('EXPLORE');
+    window.requestAnimationFrame(() => {
+      if (playerAnchorRef.current) {
+        playerAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    // Fetch live related YouTube Up-Next videos filtered by active custom safety rules
+    activePlayVideoIdRef.current = item.id;
+    relatedAbortRef.current?.abort();
+    if (item.source === 'YOUTUBE' && /^[a-zA-Z0-9_-]{11}$/.test(item.id) && safety.autoQueue) {
+      const relController = new AbortController();
+      relatedAbortRef.current = relController;
+      const targetVideoId = item.id;
+      const effectiveZone = resolveZoneById(safety.lockedCategoryId?.trim() || activeZoneId);
+      const relParams = new URLSearchParams({
+        action: 'related',
+        v: targetVideoId,
+        zoneId: effectiveZone.id,
+        isIslamic: String(Boolean(safety.islamicMode || effectiveZone.isIslamic)),
+        isKidsSafe: String(Boolean(safety.kidsZone || effectiveZone.isKidsSafe)),
+        safe18Plus: String(Boolean(safety.safe18Plus)),
+      });
+      if (customTopicLock.trim()) relParams.set('topicLock', customTopicLock.trim());
+      fetchApiWithEdgeFallback(`/api/yt?${relParams.toString()}`, { signal: relController.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (relController.signal.aborted || activePlayVideoIdRef.current !== targetVideoId) return;
+          if (!d || !Array.isArray(d.items) || !d.items.length) return;
+          const relItems = (d.items as MediaItem[]).filter(
+            (x) =>
+              x.id !== targetVideoId &&
+              matchesZoneCategory(x, effectiveZone.id, customTopicLock.trim(), {
+                ...safety,
+                islamicMode: Boolean(safety.islamicMode || effectiveZone.isIslamic),
+                kidsZone: Boolean(safety.kidsZone || effectiveZone.isKidsSafe),
+              }),
+          );
+          if (relItems.length) {
+            setUpNextQueue((prev) => {
+              if (prev.length >= 6) return prev;
+              const seen = new Set(prev.map((p) => p.id));
+              return [...prev, ...relItems.filter((r) => !seen.has(r.id)).slice(0, 6)];
+            });
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    if (nextMode === 'MP3') {
+      if (
+        bgPlayback.isActive &&
+        bgActiveItemRef.current?.id === item.id &&
+        !bgPlayback.error &&
+        (!item.startSec || item.startSec <= 0)
+      ) {
+        bgKeepPlayerOpenRef.current = true;
+        bgActiveItemRef.current = item;
+        setStatusBanner(`MP3 Audio Mode active: ${item.title.slice(0, 38)}`);
+        return;
+      }
+      void startMp3AudioEngine(item, true, Math.max(0, Math.floor(item.startSec || 0)));
+    } else {
+      stopBackgroundPlay();
+      loadSponsorSegments(item);
+      if (autoDub.lang !== 'off') {
+        generateAutoDub(item, autoDub.lang);
+      }
+    }
+  };
+
+  const switchPlaybackMode = (mode: PlaybackMode, startSec = 0) => {
+    if (mode === 'MP3' && !adminConfig.features.mp3Mode) return;
+    if (mode === 'MP4' && !adminConfig.features.mp4Mode) return;
+    const resumeSec = Math.max(
+      0,
+      Math.floor(
+        startSec || (mode === 'MP4' ? bgCurrentTimeSecRef.current || bgPlayback.currentTimeSec || 0 : 0),
+      ),
+    );
+    setPlaybackMode(mode);
+    if (!currentMedia) return;
+    const updated = { ...currentMedia, startSec: resumeSec };
+    setCurrentMedia(updated);
+    if (mode === 'MP3') {
+      void startMp3AudioEngine(updated, true, resumeSec);
+    } else {
+      stopBackgroundPlay();
+      setStatusBanner(`Switched to MP4 Video Mode: ${updated.title.slice(0, 36)}`);
+      loadSponsorSegments(updated);
+      if (autoDub.lang !== 'off') {
+        generateAutoDub(updated, autoDub.lang);
+      }
+    }
+  };
+
+  const playOfflineRecord = (rec: OfflineMediaRecord) => {
+    const blobUrl = URL.createObjectURL(rec.blob);
+    blobUrlsRef.current.push(blobUrl);
+    playMedia({
+      id: rec.id,
+      title: rec.title,
+      channel: rec.channel,
+      thumbnailUrl: rec.thumbnailUrl,
+      durationSec: 0,
+      durationText: rec.mimeType.startsWith('audio/') ? 'Offline MP3' : 'Offline MP4',
+      viewsText: formatBytes(rec.sizeBytes),
+      viewsCount: 0,
+      uploadedTimestamp: rec.createdAt,
+      source: 'OFFLINE_LOCAL',
+      mimeType: rec.mimeType,
+      blobUrl,
+    });
+  };
+
+  const handleNext = () => {
+    const stayInBgAudio = Boolean(bgActiveItemRef.current && !currentMedia);
+    const activeId = currentMedia?.id || bgActiveItemRef.current?.id;
+    if (upNextQueue.length) {
+      const [next, ...rest] = upNextQueue;
+      setUpNextQueue(rest);
+      if (stayInBgAudio) {
+        void startMp3AudioEngine(next, false, 0);
+      } else {
+        playMedia(next);
+      }
+      return;
+    }
+    if (filteredFeed.length) {
+      const idx = filteredFeed.findIndex((x) => x.id === activeId);
+      const nextItem = filteredFeed[(idx + 1) % filteredFeed.length];
+      if (stayInBgAudio) {
+        void startMp3AudioEngine(nextItem, false, 0);
+      } else {
+        playMedia(nextItem);
+      }
+    }
+  };
+
+  handleNextRef.current = handleNext;
+  handlePrevBgRef.current = handlePreviousBg;
+
+  const handleVideoEnded = () => {
+    if (safety.autoQueue && filteredFeed.length > 0) {
+      const curIdx = filteredFeed.findIndex((x) => x.id === currentMedia?.id);
+      const findCandidate = (excludeIds: Set<string>): MediaItem | null => {
+        for (let step = 1; step <= filteredFeed.length; step++) {
+          const candidate = filteredFeed[(curIdx + step) % filteredFeed.length];
+          if (candidate && !excludeIds.has(candidate.id)) {
+            return candidate;
+          }
+        }
+        return null;
+      };
+
+      if (upNextQueue.length > 0) {
+        const [firstQueued, ...rest] = upNextQueue;
+        const exclude = new Set<string>([
+          ...(currentMedia?.id ? [currentMedia.id] : []),
+          ...upNextQueue.map((q) => q.id),
+        ]);
+        const nextCandidate = findCandidate(exclude);
+        if (nextCandidate) {
+          setUpNextQueue([...rest, nextCandidate]);
+          setStatusBanner(`Auto-Queue added "${nextCandidate.title}" to Up Next.`);
+        } else {
+          setUpNextQueue(rest);
+        }
+        playMedia(firstQueued);
+        return;
+      }
+
+      const firstAuto = findCandidate(new Set(currentMedia?.id ? [currentMedia.id] : []));
+      if (firstAuto) {
+        const followingAuto = findCandidate(
+          new Set([...(currentMedia?.id ? [currentMedia.id] : []), firstAuto.id]),
+        );
+        if (followingAuto) {
+          setUpNextQueue([followingAuto]);
+          setStatusBanner(
+            `Auto-Queue playing "${firstAuto.title}" • Queued "${followingAuto.title}" next.`,
+          );
+        } else {
+          setStatusBanner(`Auto-Queue playing "${firstAuto.title}".`);
+        }
+        playMedia(firstAuto);
+        return;
+      }
+    }
+
+    if (upNextQueue.length > 0) {
+      const [next, ...rest] = upNextQueue;
+      setUpNextQueue(rest);
+      playMedia(next);
+    }
+  };
+
+  bgEndedHandlerRef.current = () => {
+    if (playbackMode === 'MP3' && currentMedia) {
+      handleVideoEnded();
+      return;
+    }
+    if (!bgActiveItemRef.current) {
+      stopBackgroundPlay();
+      return;
+    }
+    if (upNextQueue.length > 0) {
+      const [next, ...rest] = upNextQueue;
+      setUpNextQueue(rest);
+      void startMp3AudioEngine(next, false, 0);
+      return;
+    }
+    if (safety.autoQueue && filteredFeed.length > 0) {
+      const endedId = bgActiveItemRef.current.id;
+      const idx = filteredFeed.findIndex((x) => x.id === endedId);
+      const next = filteredFeed.length > 1 ? filteredFeed[(idx + 1) % filteredFeed.length] : null;
+      if (next && next.id !== endedId) {
+        void startMp3AudioEngine(next, false, 0);
+        return;
+      }
+    }
+    stopBackgroundPlay();
+  };
+
+  const handleRetryDirectStream = async (item: MediaItem, resumeSec = 0) => {
+    setStatusBanner(`Probing healthy mirrors for ${item.title}…`);
+    try {
+      let data = await resolveStreamsFast(item.id, 14000, true, 'unblock');
+      const extractCandidates = (payload: Record<string, unknown>): StreamCandidate[] => {
+        const rawVideoCandidates = (Array.isArray(payload.videoCandidates)
+          ? payload.videoCandidates
+          : []) as StreamCandidate[];
+        const progressiveCandidates = rawVideoCandidates.filter(
+          (c) => c?.url && !isHlsStream(c.url, c.mimeType),
+        );
+        const list = progressiveCandidates.length ? progressiveCandidates : rawVideoCandidates;
+        if (!list.length && typeof payload.streamUrl === 'string' && payload.streamUrl) {
+          return [{ url: payload.streamUrl, mimeType: 'video/mp4', uaKey: 'vr' }];
+        }
+        return list.filter((c) => Boolean(c?.url));
+      };
+
+      let rawChosen = extractCandidates(data);
+      let probed = await webStreamHealthMonitor.selectHealthyCandidate(rawChosen, apiBase, {
+        config: cloudflareConfig,
+        maxProbes: 4,
+        timeoutMs: 3200,
+        onStatus: setMirrorProbeStatus,
+      });
+
+      // Automatic failover to rotated healthy mirrors on HTTP 429 or stream error
+      if (probed.needsMirrorRotation) {
+        setStatusBanner(`Mirror rate-limited — rotating to backup mirrors for ${item.title}…`);
+        data = await resolveStreamsFast(item.id, 14000, true, 'unblock', {
+          rotate: true,
+          excludeHosts: probed.failedHosts,
+        });
+        const rotatedChosen = extractCandidates(data);
+        if (rotatedChosen.length > 0) {
+          rawChosen = rotatedChosen;
+          probed = await webStreamHealthMonitor.selectHealthyCandidate(rotatedChosen, apiBase, {
+            config: cloudflareConfig,
+            maxProbes: 4,
+            timeoutMs: 3200,
+            onStatus: setMirrorProbeStatus,
+          });
+        }
+      }
+
+      const proxiedCandidates: StreamCandidate[] = rawChosen.map((c) => ({
+        ...c,
+        url: buildStreamProxyUrl(c.url, effectiveApiBase, c.uaKey || 'vr'),
+      }));
+
+      // Promote the HEAD-verified healthy mirror URL to the front of the candidate list
+      const fallbackRawUrl =
+        probed.selectedProxyUrl ||
+        proxiedCandidates[0]?.url ||
+        (typeof data.streamUrl === 'string' && data.streamUrl
+          ? buildStreamProxyUrl(data.streamUrl, effectiveApiBase, 'vr')
+          : '');
+      if (fallbackRawUrl) {
+        const orderedCandidates = probed.selectedProxyUrl
+          ? [
+              {
+                ...(probed.selected || { url: fallbackRawUrl, mimeType: 'video/mp4' }),
+                url: probed.selectedProxyUrl,
+              },
+              ...proxiedCandidates.filter((c) => c.url !== probed.selectedProxyUrl),
+            ]
+          : proxiedCandidates;
+        playMedia(
+          {
+            ...item,
+            source: 'DIRECT_STREAM',
+            streamUrl: fallbackRawUrl,
+            streamCandidates: orderedCandidates,
+            mimeType: 'video/mp4',
+            startSec: Math.max(0, Math.floor(resumeSec || 0)),
+          },
+          'MP4',
+        );
+        const edgeSuffix = probed.status.viaCloudflare
+          ? ` via CF Edge${probed.status.edgeColo ? ` (${probed.status.edgeColo})` : ''}`
+          : '';
+        setStatusBanner(
+          needsAutoFaceDetection(safety.faceBlurMode)
+            ? `Direct MP4 active${edgeSuffix} — Live Face Blur auto-detecting!`
+            : `Playing via Direct Unblocked Stream${edgeSuffix}.`,
+        );
+      } else if (data.audioUrl || (Array.isArray(data.audioCandidates) && data.audioCandidates.length > 0)) {
+        setStatusBanner('Video embed restricted — seamlessly playing ad-free Audio Mode.');
+        setPlaybackMode('MP3');
+        void startMp3AudioEngine(item, false, resumeSec);
+      } else {
+        setStatusBanner('Stream temporarily busy — retrying via healthy mirror.');
+      }
+    } catch {
+      setStatusBanner('Could not resolve direct stream right now. Please tap Retry.');
+    }
+  };
+
+  const fetchChunkedVerifiedBlob = async (
+    baseProxyUrl: string,
+    format: 'mp4' | 'mp3',
+    candidateMime: string,
+    title: string,
+    allowMuxedAudioFallback = false,
+  ): Promise<{ blob: Blob; meta: ReturnType<typeof resolveFinalDownloadMetadata> }> => {
+    const CHUNK_BYTES = 2 * 1024 * 1024;
+    const INACTIVITY_TIMEOUT_MS = 25_000;
+    const downloadStartedAt = Date.now();
+    const shortTitle = title.slice(0, 32);
+
+    const emitChunkMetrics = (
+      receivedBytes: number,
+      totalBytes: number,
+      chunkIndex: number,
+      totalChunks: number,
+    ) => {
+      const elapsedSec = Math.max(0.15, (Date.now() - downloadStartedAt) / 1000);
+      const speedBytesPerSec = Math.round(receivedBytes / elapsedSec);
+      const percent =
+        totalBytes > 0
+          ? Math.min(100, Math.max(0, Math.round((receivedBytes / totalBytes) * 100)))
+          : null;
+      setDownloadProgress({
+        label: `${format.toUpperCase()} • ${shortTitle}`,
+        percent,
+        receivedBytes,
+        totalBytes,
+        chunkIndex,
+        totalChunks,
+        speedBytesPerSec,
+        indeterminate: percent === null,
+      });
+      const pctText = percent !== null ? `${percent}%` : formatBytes(receivedBytes);
+      const sizeText =
+        totalBytes > 0
+          ? `${formatBytes(receivedBytes)} / ${formatBytes(totalBytes)}`
+          : formatBytes(receivedBytes);
+      const chunkText = totalChunks > 1 ? ` • Chunk ${chunkIndex}/${totalChunks}` : '';
+      const speedText = speedBytesPerSec > 0 ? ` • ${formatBytes(speedBytesPerSec)}/s` : '';
+      setStatusBanner(
+        `Downloading ${format.toUpperCase()} ${pctText} • ${sizeText}${chunkText}${speedText}`,
+      );
+    };
+
+    const readStreamSlice = async (
+      rangeHeader: string | null,
+      receivedSoFar: number,
+      knownTotal: number,
+      chunkIndex: number,
+    ): Promise<{
+      chunks: Uint8Array[];
+      bytesRead: number;
+      status: number;
+      contentRange: string;
+      resolvedMimeHeader: string;
+      rawContentTypeFull: string;
+      upstreamContentType: string;
+      totalLengthHeader: number;
+      resolvedTotalBytes: number;
+    }> => {
+      const controller = new AbortController();
+      let watchdog = window.setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+      const resetWatchdog = () => {
+        window.clearTimeout(watchdog);
+        watchdog = window.setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+      };
+
+      try {
+        const res = await fetch(baseProxyUrl, {
+          signal: controller.signal,
+          headers: rangeHeader ? { Range: rangeHeader } : undefined,
+        });
+        resetWatchdog();
+
+        const rawContentTypeFull = String(res.headers.get('content-type') || '').trim();
+        const rawContentType = rawContentTypeFull.split(';')[0].trim().toLowerCase();
+        const upstreamContentType = String(res.headers.get('x-upstream-content-type') || '').trim();
+        const resolvedHeaderMimeFull = String(res.headers.get('x-resolved-media-mime') || '').trim();
+        const resolvedHeaderMime = resolvedHeaderMimeFull.split(';')[0].trim().toLowerCase();
+        const acceptRanges = String(res.headers.get('accept-ranges') || '');
+        const contentRange = String(res.headers.get('content-range') || '');
+        const totalLengthHeader = Number(res.headers.get('content-length') || 0);
+
+        // Preserve codec parameter when available so resolveFinalDownloadMetadata can detect audio-only MP4 codecs
+        const headerMime =
+          resolvedHeaderMime && resolvedHeaderMime !== 'application/octet-stream'
+            ? upstreamContentType.toLowerCase().includes('codecs=') &&
+              upstreamContentType.split(';')[0].trim().toLowerCase() === resolvedHeaderMime
+              ? upstreamContentType
+              : resolvedHeaderMimeFull
+            : rawContentTypeFull || upstreamContentType;
+
+        if (format === 'mp3') {
+          const logFn = !res.ok ? console.warn : console.info;
+          logFn('[MP3 Download Chunk] Response headers', {
+            title: shortTitle,
+            chunkIndex,
+            rangeHeader: rangeHeader || 'none',
+            status: res.status,
+            contentType: rawContentTypeFull || '(missing)',
+            upstreamContentType: upstreamContentType || '(none)',
+            resolvedMediaMime: resolvedHeaderMimeFull || '(none)',
+            candidateMime: candidateMime || '(none)',
+            contentRange: contentRange || '(none)',
+            contentLength: totalLengthHeader || 0,
+            acceptRanges: acceptRanges || '(none)',
+          });
+        }
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        if (
+          rawContentType.startsWith('text/') ||
+          rawContentType.includes('application/json') ||
+          rawContentType.includes('application/xml') ||
+          rawContentType.includes('mpegurl')
+        ) {
+          if (format === 'mp3') {
+            console.warn('[MP3 Download Chunk] Rejected non-media content-type', {
+              chunkIndex,
+              rawContentTypeFull,
+              upstreamContentType,
+              candidateMime,
+            });
+          }
+          throw new Error(`Rejected upstream type (${rawContentType})`);
+        }
+
+        // Extract true full-file size from Content-Range immediately on Slice 0 so % never jumps backwards
+        const crMatch = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+        const contentRangeTotal = crMatch ? Number(crMatch[1]) : 0;
+        const resolvedTotalBytes =
+          knownTotal > 0
+            ? knownTotal
+            : contentRangeTotal > 0
+              ? contentRangeTotal
+              : res.status === 200 && totalLengthHeader > 0
+                ? totalLengthHeader
+                : 0;
+        const estTotalChunks =
+          resolvedTotalBytes > 0
+            ? res.status === 206
+              ? Math.max(1, Math.ceil(resolvedTotalBytes / CHUNK_BYTES))
+              : 1
+            : chunkIndex;
+
+        if (!res.body || typeof res.body.getReader !== 'function') {
+          const ab = await res.arrayBuffer();
+          if (ab.byteLength < 1024 && receivedSoFar === 0) {
+            throw new Error('Empty stream');
+          }
+          const combined = receivedSoFar + ab.byteLength;
+          emitChunkMetrics(
+            combined,
+            Math.max(resolvedTotalBytes, combined),
+            chunkIndex,
+            Math.max(1, estTotalChunks),
+          );
+          return {
+            chunks: [new Uint8Array(ab)],
+            bytesRead: ab.byteLength,
+            status: res.status,
+            contentRange,
+            resolvedMimeHeader: headerMime,
+            rawContentTypeFull,
+            upstreamContentType,
+            totalLengthHeader: ab.byteLength,
+            resolvedTotalBytes: Math.max(resolvedTotalBytes, combined),
+          };
+        }
+
+        const reader = res.body.getReader();
+        const sliceChunks: Uint8Array[] = [];
+        let sliceBytes = 0;
+        let lastReportMs = 0;
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            resetWatchdog();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              sliceChunks.push(value);
+              sliceBytes += value.byteLength;
+              const now = Date.now();
+              if (now - lastReportMs >= 180) {
+                lastReportMs = now;
+                const combined = receivedSoFar + sliceBytes;
+                emitChunkMetrics(
+                  combined,
+                  resolvedTotalBytes,
+                  chunkIndex,
+                  estTotalChunks,
+                );
+              }
+            }
+          }
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignore
+          }
+        }
+
+        const finalCombined = receivedSoFar + sliceBytes;
+        emitChunkMetrics(
+          finalCombined,
+          resolvedTotalBytes > 0 ? resolvedTotalBytes : finalCombined,
+          chunkIndex,
+          estTotalChunks,
+        );
+
+        return {
+          chunks: sliceChunks,
+          bytesRead: sliceBytes,
+          status: res.status,
+          contentRange,
+          resolvedMimeHeader: headerMime,
+          rawContentTypeFull,
+          upstreamContentType,
+          totalLengthHeader,
+          resolvedTotalBytes,
+        };
+      } finally {
+        window.clearTimeout(watchdog);
+      }
+    };
+
+    // Probe Slice 0 (2 MB) via Range request first to bypass googlevideo single-GET throttling
+    let slice0 = await readStreamSlice(`bytes=0-${CHUNK_BYTES - 1}`, 0, 0, 1).catch(async (err) => {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('HTTP 416') || msg.includes('HTTP 400')) {
+        return readStreamSlice(null, 0, 0, 1);
+      }
+      throw err;
+    });
+
+    if (slice0.bytesRead < 1024) {
+      throw new Error('Empty stream');
+    }
+
+    // Build first-200-byte signature header for immediate HTML/M3U8 & container verification
+    const firstSliceCombined = new Uint8Array(Math.min(200, slice0.bytesRead));
+    let copied = 0;
+    for (const part of slice0.chunks) {
+      if (copied >= 200) break;
+      const take = Math.min(part.byteLength, 200 - copied);
+      firstSliceCombined.set(part.subarray(0, take), copied);
+      copied += take;
+    }
+    const asciiPrefix = new TextDecoder().decode(firstSliceCombined).trimStart().toLowerCase();
+    if (
+      asciiPrefix.startsWith('<!doctype') ||
+      asciiPrefix.startsWith('<html') ||
+      asciiPrefix.startsWith('#extm3u') ||
+      asciiPrefix.startsWith('{')
+    ) {
+      throw new Error('Upstream returned HTML/JSON instead of media stream');
+    }
+
+    const meta = resolveFinalDownloadMetadata(
+      format,
+      candidateMime,
+      slice0.resolvedMimeHeader,
+      firstSliceCombined.buffer,
+    );
+    if (format === 'mp3') {
+      const sniffedContainer = sniffContainerFromBuffer(firstSliceCombined.buffer);
+      const ftypBrands = parseMp4FtypBrands(firstSliceCombined.buffer);
+      const leadingHex = Array.from(firstSliceCombined.subarray(0, 12))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join(' ');
+      const compatible = isMetadataCompatibleWithFormat(format, meta, allowMuxedAudioFallback);
+      const logFn = compatible ? console.info : console.warn;
+      logFn('[MP3 Download Chunk] Slice 0 container & MIME verification', {
+        title: shortTitle,
+        candidateMime,
+        rawContentType: slice0.rawContentTypeFull,
+        upstreamContentType: slice0.upstreamContentType,
+        resolvedMimeHeader: slice0.resolvedMimeHeader,
+        sniffedContainer,
+        ftypMajorBrand: ftypBrands.majorBrand || '(none)',
+        ftypCompatibleBrands: ftypBrands.compatibleBrands,
+        leadingHex,
+        resolvedMeta: meta,
+        compatible,
+        allowMuxedAudioFallback,
+      });
+    }
+    if (!isMetadataCompatibleWithFormat(format, meta, allowMuxedAudioFallback)) {
+      throw new Error(`Format mismatch (expected ${format.toUpperCase()}, got ${meta.mimeType})`);
+    }
+
+    const allChunks: Uint8Array[] = [...slice0.chunks];
+    let writtenBytes = slice0.bytesRead;
+
+    // Parse total size from Content-Range: bytes 0-2097151/12345678
+    const totalExpected = slice0.resolvedTotalBytes;
+    let currentChunkIndex = 1;
+
+    if (slice0.status === 206 && totalExpected > writtenBytes) {
+      const totalChunks = Math.max(1, Math.ceil(totalExpected / CHUNK_BYTES));
+      while (writtenBytes < totalExpected) {
+        currentChunkIndex += 1;
+        let chunkOk = false;
+        let lastChunkErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const rangeStart = writtenBytes;
+          const rangeEnd = Math.min(totalExpected - 1, rangeStart + CHUNK_BYTES - 1);
+          if (rangeStart >= totalExpected) {
+            chunkOk = true;
+            break;
+          }
+          try {
+            const nextSlice = await readStreamSlice(
+              `bytes=${rangeStart}-${rangeEnd}`,
+              writtenBytes,
+              totalExpected,
+              Math.min(totalChunks, currentChunkIndex),
+            );
+            if (nextSlice.bytesRead <= 0) {
+              throw new Error('Empty slice');
+            }
+            allChunks.push(...nextSlice.chunks);
+            writtenBytes += nextSlice.bytesRead;
+            chunkOk = true;
+            break;
+          } catch (err) {
+            lastChunkErr = err;
+          }
+        }
+        if (!chunkOk) {
+          throw lastChunkErr instanceof Error ? lastChunkErr : new Error('Chunked download interrupted');
+        }
+      }
+      emitChunkMetrics(writtenBytes, totalExpected, totalChunks, totalChunks);
+    } else {
+      emitChunkMetrics(writtenBytes, Math.max(totalExpected, writtenBytes), 1, 1);
+    }
+
+    return {
+      blob: new Blob(allChunks as unknown as BlobPart[], { type: meta.mimeType }),
+      meta,
+    };
+  };
+
+  const fetchHlsVerifiedBlob = async (
+    manifestUrl: string,
+    uaKey: string,
+    maxHeight: number,
+    title: string,
+  ): Promise<{ blob: Blob; meta: ReturnType<typeof resolveFinalDownloadMetadata> }> => {
+    const shortTitle = title.slice(0, 32);
+    const startedAt = Date.now();
+    const wrapProxy = (rawUrl: string) =>
+      rawUrl.includes('/api/yt?')
+        ? rawUrl
+        : `${effectiveApiBase || apiBase}/api/yt?action=proxy&url=${encodeURIComponent(rawUrl)}&ua=${encodeURIComponent(uaKey || 'ios')}`;
+
+    const fetchTextWithTimeout = async (rawUrl: string): Promise<string> => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 15_000);
+      try {
+        const res = await fetch(wrapProxy(rawUrl), { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HLS playlist HTTP ${res.status}`);
+        return await res.text();
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
+    let activePlaylistUrl = manifestUrl;
+    let playlistText = await fetchTextWithTimeout(activePlaylistUrl);
+    if (!playlistText.includes('#EXTM3U')) {
+      throw new Error('Invalid HLS playlist');
+    }
+
+    if (playlistText.includes('#EXT-X-STREAM-INF')) {
+      const lines = playlistText.split(/\r?\n/);
+      let bestUrl = '';
+      let bestHeight = -1;
+      let fallbackUrl = '';
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+        const nextLine = (lines[i + 1] || '').trim();
+        if (!nextLine || nextLine.startsWith('#')) continue;
+        const resolved = new URL(nextLine, activePlaylistUrl).toString();
+        if (!fallbackUrl) fallbackUrl = resolved;
+        const resMatch = line.match(/RESOLUTION=\d+x(\d+)/i);
+        const h = resMatch?.[1] ? Number.parseInt(resMatch[1], 10) : 360;
+        if (h <= maxHeight && h >= bestHeight) {
+          bestHeight = h;
+          bestUrl = resolved;
+        }
+      }
+      activePlaylistUrl = bestUrl || fallbackUrl;
+      if (!activePlaylistUrl) throw new Error('No playable HLS variants');
+      playlistText = await fetchTextWithTimeout(activePlaylistUrl);
+    }
+
+    const segments = playlistText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'))
+      .map((seg) => new URL(seg, activePlaylistUrl).toString());
+
+    if (!segments.length) {
+      throw new Error('HLS playlist has no media segments');
+    }
+
+    const parts: Uint8Array[] = [];
+    let receivedBytes = 0;
+    let firstSegMime = 'video/mp2t';
+    const headerSample = new Uint8Array(200);
+    let headerLen = 0;
+
+    for (let idx = 0; idx < segments.length; idx++) {
+      const segUrl = segments[idx];
+      let segBuf: Uint8Array | null = null;
+      let lastSegErr: unknown = null;
+      for (let retry = 0; retry < 2; retry++) {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 20_000);
+        try {
+          const res = await fetch(wrapProxy(segUrl), { signal: ctrl.signal });
+          if (!res.ok) throw new Error(`HLS segment HTTP ${res.status}`);
+          if (idx === 0) {
+            const ct = String(res.headers.get('content-type') || '')
+              .split(';')[0]
+              .trim()
+              .toLowerCase();
+            if (ct.startsWith('video/')) firstSegMime = ct;
+          }
+          segBuf = new Uint8Array(await res.arrayBuffer());
+          break;
+        } catch (err) {
+          lastSegErr = err;
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+      if (!segBuf || !segBuf.byteLength) {
+        throw lastSegErr instanceof Error ? lastSegErr : new Error('HLS segment download failed');
+      }
+      if (headerLen < headerSample.byteLength) {
+        const copyLen = Math.min(segBuf.byteLength, headerSample.byteLength - headerLen);
+        headerSample.set(segBuf.subarray(0, copyLen), headerLen);
+        headerLen += copyLen;
+      }
+      parts.push(segBuf);
+      receivedBytes += segBuf.byteLength;
+      const pct = Math.min(99, Math.max(1, Math.round(((idx + 1) / segments.length) * 100)));
+      const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+      const speedBytesPerSec = Math.round(receivedBytes / elapsedSec);
+      setDownloadProgress({
+        label: `MP4 • ${shortTitle}`,
+        percent: pct,
+        receivedBytes,
+        totalBytes: Math.round((receivedBytes / (idx + 1)) * segments.length),
+        chunkIndex: idx + 1,
+        totalChunks: segments.length,
+        speedBytesPerSec,
+        indeterminate: false,
+      });
+      setStatusBanner(
+        `Downloading MP4 ${pct}% • ${formatBytes(receivedBytes)} • Segment ${idx + 1}/${segments.length}`,
+      );
+    }
+
+    const meta = resolveFinalDownloadMetadata(
+      'mp4',
+      firstSegMime,
+      firstSegMime,
+      headerSample.buffer,
+    );
+    setDownloadProgress({
+      label: `MP4 • ${shortTitle}`,
+      percent: 100,
+      receivedBytes,
+      totalBytes: receivedBytes,
+      chunkIndex: segments.length,
+      totalChunks: segments.length,
+      speedBytesPerSec: Math.round(receivedBytes / Math.max(0.2, (Date.now() - startedAt) / 1000)),
+      indeterminate: false,
+    });
+    return {
+      blob: new Blob(parts as unknown as BlobPart[], { type: meta.mimeType }),
+      meta,
+    };
+  };
+
+  const handleDownload = async (item: MediaItem, format: 'mp4' | 'mp3') => {
+    const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
+      window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
+    ];
+    if (!adminConfig.features.downloads || !activePlatformCtrl.downloadsEnabled) {
+      setStatusBanner('Downloads are currently paused by Admin for this platform.');
+      return;
+    }
+    setLastDownloadedItem(null);
+    setRetryDownloadRequest(null);
+    const maxHeight =
+      safety.downloadQuality === 'SD_360' ? 360 : safety.downloadQuality === 'HD_720' ? 720 : 1080;
+    const qualityTag = format === 'mp4' ? safety.downloadQuality.replace('_', ' ') : 'Audio';
+    setDownloadProgress({
+      label: `${format.toUpperCase()} (${qualityTag}) • ${item.title.slice(0, 32)}`,
+      percent: 0,
+      receivedBytes: 0,
+      totalBytes: 0,
+      chunkIndex: 0,
+      totalChunks: 0,
+      speedBytesPerSec: 0,
+      indeterminate: true,
+    });
+    setStatusBanner(
+      `Connecting ${format.toUpperCase()} (${qualityTag}) stream — ${item.title.slice(0, 32)}…`,
+    );
+    try {
+      const cleanVideoId = item.id.trim().replace(/_(mp4|mp3)$/i, '');
+
+      const resolveBundle = async (forceFresh: boolean, excludeHosts?: string[]) => {
+        // Trigger server-side StreamHealthMonitor pre-download mirror reliability probe
+        const modeHint = 'download' as const;
+        const rotateOpts =
+          excludeHosts && excludeHosts.length > 0
+            ? { rotate: true, excludeHosts }
+            : undefined;
+        let data = await resolveStreamsFast(
+          cleanVideoId,
+          16000,
+          forceFresh,
+          modeHint,
+          rotateOpts,
+        ).catch(() => ({} as Record<string, unknown>));
+        const hasAny =
+          (Array.isArray(data.audioCandidates) && data.audioCandidates.length > 0) ||
+          (Array.isArray(data.videoCandidates) && data.videoCandidates.length > 0) ||
+          Boolean(data.audioUrl) ||
+          Boolean(data.streamUrl);
+        if (!hasAny && !forceFresh) {
+          data = await resolveStreamsFast(
+            cleanVideoId,
+            18000,
+            true,
+            modeHint,
+            rotateOpts,
+          ).catch(() => ({} as Record<string, unknown>));
+        }
+        const videoCandidates = (Array.isArray(data.videoCandidates)
+          ? data.videoCandidates
+          : []) as StreamCandidate[];
+        const audioCandidates = (Array.isArray(data.audioCandidates)
+          ? data.audioCandidates
+          : []) as StreamCandidate[];
+
+        const preResolved: StreamCandidate[] = [];
+        if (format === 'mp3') {
+          if (typeof data.audioUrl === 'string' && (data.audioUrl.startsWith('https://') || data.audioUrl.startsWith('/api/yt?'))) {
+            preResolved.push({
+              url: data.audioUrl,
+              mimeType: inferMimeFromStreamUrl(data.audioUrl),
+              isAudioOnly: true,
+              uaKey: 'vr',
+            });
+          }
+          if (!forceFresh && item.audioUrl && (item.audioUrl.startsWith('https://') || item.audioUrl.startsWith('/api/yt?'))) {
+            preResolved.push({
+              url: item.audioUrl,
+              mimeType: inferMimeFromStreamUrl(item.audioUrl),
+              isAudioOnly: true,
+              uaKey: 'vr',
+            });
+          }
+        } else {
+          if (typeof data.streamUrl === 'string' && (data.streamUrl.startsWith('https://') || data.streamUrl.startsWith('/api/yt?'))) {
+            preResolved.push({
+              url: data.streamUrl,
+              mimeType: isHlsStream(data.streamUrl) ? 'application/x-mpegurl' : 'video/mp4',
+              isAudioOnly: false,
+              uaKey: 'vr',
+            });
+          }
+          if (!forceFresh && item.streamUrl && (item.streamUrl.startsWith('https://') || item.streamUrl.startsWith('/api/yt?'))) {
+            preResolved.push({
+              url: item.streamUrl,
+              mimeType: isHlsStream(item.streamUrl) ? 'application/x-mpegurl' : 'video/mp4',
+              isAudioOnly: false,
+              uaKey: 'vr',
+            });
+          }
+        }
+
+        const primaryCandidates = selectDownloadCandidates(
+          format,
+          preResolved,
+          audioCandidates,
+          videoCandidates,
+          maxHeight,
+          false,
+        );
+        const hlsCandidates =
+          format === 'mp4' ? selectHlsVideoCandidates(preResolved, videoCandidates) : [];
+        const muxedAudioFallback =
+          format === 'mp3'
+            ? selectDownloadCandidates('mp3', [], [], videoCandidates, 360, true)
+            : [];
+        return {
+          data,
+          primaryCandidates,
+          hlsCandidates,
+          muxedAudioFallback,
+          botBlocked: Boolean(data.botBlocked),
+        };
+      };
+
+      const safeTitle = item.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || cleanVideoId;
+      const uaFallbacks = ['vr', 'android', 'ios', 'kids', 'browser'];
+
+      let downloadedBlob: Blob | null = null;
+      let resolvedMeta: ReturnType<typeof resolveFinalDownloadMetadata> | null = null;
+      let lastErr = '';
+      let sawBotBlocked = false;
+      const failedMirrorHosts = new Set<string>();
+
+      const attemptCandidates = async (
+        candidates: StreamCandidate[],
+        allowMuxedAudioFallback: boolean,
+      ): Promise<boolean> => {
+        if (!candidates.length) return false;
+        // Fast HEAD reliability probe BEFORE initiating full chunked download
+        const probeResult = await webStreamHealthMonitor.selectHealthyCandidate(
+          candidates,
+          apiBase,
+          {
+            config: cloudflareConfig,
+            maxProbes: 4,
+            timeoutMs: 3200,
+            onStatus: setMirrorProbeStatus,
+          },
+        );
+        probeResult.failedHosts.forEach((h) => failedMirrorHosts.add(h));
+
+        const orderedCandidates: StreamCandidate[] = [];
+        if (probeResult.selected) {
+          orderedCandidates.push(probeResult.selected);
+        }
+        for (const c of candidates) {
+          if (!orderedCandidates.some((existing) => existing.url === c.url)) {
+            orderedCandidates.push(c);
+          }
+        }
+
+        for (const cand of orderedCandidates.slice(0, 6)) {
+          const triedUas = Array.from(new Set([cand.uaKey || 'vr', ...uaFallbacks]));
+          const candExt = extensionForMime(cand.mimeType) || (format === 'mp3' ? 'm4a' : 'mp4');
+          const host = extractMirrorHostFromUrl(cand.url);
+          for (const ua of triedUas.slice(0, 3)) {
+            try {
+              const rawCandUrl = cand.url;
+              const proxyUrl = rawCandUrl.includes('/api/yt?')
+                ? rawCandUrl
+                : buildStreamProxyUrl(rawCandUrl, effectiveApiBase, ua, {
+                    filename: `${safeTitle}.${candExt}`,
+                  });
+              const fetched = await fetchChunkedVerifiedBlob(
+                proxyUrl,
+                format,
+                cand.mimeType,
+                item.title,
+                allowMuxedAudioFallback,
+              );
+              downloadedBlob = fetched.blob;
+              resolvedMeta = fetched.meta;
+              return true;
+            } catch (err) {
+              const msg =
+                err instanceof DOMException && err.name === 'AbortError'
+                  ? 'Connection stalled or timed out'
+                  : err instanceof Error
+                    ? err.message
+                    : 'Network error';
+              lastErr = msg;
+              const isRateLimit = msg.includes('429');
+              if (host) {
+                failedMirrorHosts.add(host);
+                webStreamHealthMonitor.recordOutcome(host, false, isRateLimit ? 429 : 502, 0);
+              }
+              if (isRateLimit) {
+                setMirrorProbeStatus({
+                  phase: 'failover',
+                  activeMirrorLabel: '429 Failover • Rotating mirrors',
+                  mirrorHost: host,
+                  latencyMs: 0,
+                  failoverCount: failedMirrorHosts.size,
+                  detail: 'Rate limit detected during download — switching mirror',
+                  viaCloudflare: Boolean(cloudflareConfig.enabled && cloudflareConfig.workerUrl),
+                  updatedAt: Date.now(),
+                });
+              }
+              // On HTTP 429 rate-limit or 5xx mirror error, immediately advance to the next healthy mirror candidate
+              if (isRateLimit || msg.includes('502') || msg.includes('503') || !msg.includes('403')) {
+                break;
+              }
+            }
+          }
+        }
+        return false;
+      };
+
+      let bundle = await resolveBundle(false);
+      sawBotBlocked = bundle.botBlocked;
+
+      // If cached/initial resolve yielded zero candidates at all, automatically force a fresh server resolution once
+      if (
+        !bundle.primaryCandidates.length &&
+        !bundle.hlsCandidates.length &&
+        !bundle.muxedAudioFallback.length
+      ) {
+        bundle = await resolveBundle(true);
+        sawBotBlocked = sawBotBlocked || bundle.botBlocked;
+      }
+
+      let succeeded = await attemptCandidates(bundle.primaryCandidates, false);
+
+      // If candidates failed or hit 429 during HEAD probe/transfer, rotate mirrors excluding failed hosts
+      if (!succeeded && (bundle.primaryCandidates.length > 0 || failedMirrorHosts.size > 0)) {
+        const excludeList = Array.from(failedMirrorHosts);
+        setStatusBanner(
+          excludeList.length > 0
+            ? `Rotating ${format.toUpperCase()} mirrors (excluding ${excludeList.length} busy host${excludeList.length > 1 ? 's' : ''}) — ${item.title.slice(0, 26)}…`
+            : `Refreshing ${format.toUpperCase()} stream link — ${item.title.slice(0, 30)}…`,
+        );
+        const freshBundle = await resolveBundle(true, excludeList);
+        sawBotBlocked = sawBotBlocked || freshBundle.botBlocked;
+        if (freshBundle.primaryCandidates.length > 0) {
+          bundle = freshBundle;
+          succeeded = await attemptCandidates(freshBundle.primaryCandidates, false);
+        } else if (freshBundle.hlsCandidates.length > 0 || freshBundle.muxedAudioFallback.length > 0) {
+          bundle = freshBundle;
+        }
+      }
+
+      // MP4 fallback: if progressive MP4 failed or was absent, download HLS (.m3u8) segments cleanly
+      if (!succeeded && format === 'mp4' && bundle.hlsCandidates.length > 0) {
+        for (const hlsCand of bundle.hlsCandidates.slice(0, 2)) {
+          try {
+            const hlsFetched = await fetchHlsVerifiedBlob(
+              hlsCand.url,
+              hlsCand.uaKey || 'ios',
+              maxHeight,
+              item.title,
+            );
+            downloadedBlob = hlsFetched.blob;
+            resolvedMeta = hlsFetched.meta;
+            succeeded = true;
+            break;
+          } catch (err) {
+            lastErr = err instanceof Error ? err.message : 'HLS fallback failed';
+          }
+        }
+      }
+
+      // MP3 last-resort fallback: if zero pure-audio tracks succeeded, fall back to lowest-res muxed MP4
+      if (!succeeded && format === 'mp3' && bundle.muxedAudioFallback.length > 0) {
+        succeeded = await attemptCandidates(bundle.muxedAudioFallback, true);
+      }
+
+      if (!succeeded || !downloadedBlob || !resolvedMeta) {
+        setDownloadProgress(null);
+        setRetryDownloadRequest({ item, format });
+        if (
+          !bundle.primaryCandidates.length &&
+          !bundle.hlsCandidates.length &&
+          !bundle.muxedAudioFallback.length
+        ) {
+          setStatusBanner(
+            sawBotBlocked
+              ? `YouTube temporarily rate-limited ${format.toUpperCase()} stream lookup. Tap Retry in a moment.`
+              : `Direct ${format.toUpperCase()} stream unavailable for this video right now. Tap Retry.`,
+          );
+        } else {
+          setStatusBanner(
+            `Download failed (${lastErr || 'stream blocked'}). Tap Retry or try another quality.`,
+          );
+        }
+        return;
+      }
+
+      const record = buildOfflineMediaRecord({
+        id: `${item.id}_${format}`,
+        title: item.title,
+        channel: item.channel,
+        thumbnailUrl: item.thumbnailUrl,
+        createdAt: Date.now(),
+        blob: downloadedBlob,
+        meta: resolvedMeta,
+      });
+      await saveOfflineMedia(record);
+      await refreshOfflineLibrary();
+
+      const finalFileName = `${safeTitle}.${record.extension || (format === 'mp3' ? 'm4a' : 'mp4')}`;
+      if (safety.downloadDestination === 'GALLERY_FILES') {
+        if (window.venomElectron?.saveOfflineFile) {
+          const bytes = new Uint8Array(await record.blob.arrayBuffer());
+          await window.venomElectron.saveOfflineFile(finalFileName, bytes);
+        } else {
+          const dlUrl = URL.createObjectURL(record.blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = finalFileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+        }
+      }
+
+      const playableUrl = URL.createObjectURL(record.blob);
+      blobUrlsRef.current.push(playableUrl);
+      setLastDownloadedItem({
+        id: record.id,
+        title: record.title,
+        channel: record.channel,
+        thumbnailUrl: record.thumbnailUrl,
+        durationSec: 0,
+        durationText: format === 'mp3' ? 'Offline MP3' : 'Offline MP4',
+        viewsText: formatBytes(record.sizeBytes),
+        viewsCount: 0,
+        uploadedTimestamp: record.createdAt,
+        source: 'OFFLINE_LOCAL',
+        mimeType: record.mimeType,
+        blobUrl: playableUrl,
+      });
+      setDownloadProgress(null);
+      setRetryDownloadRequest(null);
+      setStatusBanner(
+        `Downloaded ${format.toUpperCase()} (${formatBytes(
+          record.sizeBytes,
+        )}) to Offline Library — ready to play!`,
+      );
+    } catch (err) {
+      setDownloadProgress(null);
+      setRetryDownloadRequest({ item, format });
+      setStatusBanner(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Download interrupted. Please try again.',
+      );
+    }
+  };
+
+  const handleImportFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    let importedCount = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const lowerName = file.name.toLowerCase();
+        const inferredMime =
+          file.type ||
+          (/\.mp3$/i.test(lowerName)
+            ? 'audio/mpeg'
+            : /\.(m4a|aac)$/i.test(lowerName)
+              ? 'audio/mp4'
+              : /\.(ogg|opus)$/i.test(lowerName)
+                ? 'audio/ogg'
+                : /\.wav$/i.test(lowerName)
+                  ? 'audio/wav'
+                  : /\.webm$/i.test(lowerName)
+                    ? 'video/webm'
+                    : 'video/mp4');
+        const record: OfflineMediaRecord = {
+          id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          title: file.name,
+          channel: 'Local Device File',
+          mimeType: inferredMime,
+          sizeBytes: file.size,
+          thumbnailUrl: '',
+          createdAt: Date.now(),
+          blob: file,
+        };
+        await saveOfflineMedia(record);
+        importedCount++;
+      }
+      await refreshOfflineLibrary();
+      setStatusBanner(`Imported ${importedCount} local file(s) into Offline Library.`);
+    } catch (err) {
+      await refreshOfflineLibrary();
+      setStatusBanner(
+        err instanceof Error && err.message
+          ? err.message
+          : `Imported ${importedCount} of ${files.length} file(s); storage limit reached.`,
+      );
+    }
+  };
+
+  const playMediaRef = useRef(playMedia);
+  playMediaRef.current = playMedia;
+  const handleDownloadRef = useRef(handleDownload);
+  handleDownloadRef.current = handleDownload;
+  const loadZoneFeedRef = useRef(loadZoneFeed);
+  loadZoneFeedRef.current = loadZoneFeed;
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  const togglePriorityRef = useRef(togglePriorityChannel);
+  togglePriorityRef.current = togglePriorityChannel;
+  const playOfflineRef = useRef(playOfflineRecord);
+  playOfflineRef.current = playOfflineRecord;
+  const exportOfflineRef = useRef(handleExportSingleOffline);
+  exportOfflineRef.current = handleExportSingleOffline;
+  const refreshOfflineRef = useRef(refreshOfflineLibrary);
+  refreshOfflineRef.current = refreshOfflineLibrary;
+
+  const isSearchActiveRef = useRef(isSearchActive);
+  isSearchActiveRef.current = isSearchActive;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const currentMediaIdRef = useRef<string | null>(currentMedia?.id ?? null);
+  currentMediaIdRef.current = currentMedia?.id ?? null;
+
+  const stopPlaybackIfDeleted = useCallback(
+    (deletedIdSet: Set<string>) => {
+      if (currentMediaIdRef.current && deletedIdSet.has(currentMediaIdRef.current)) {
+        setCurrentMedia(null);
+        setIsMiniPlayer(false);
+      }
+      if (bgActiveItemRef.current?.id && deletedIdSet.has(bgActiveItemRef.current.id)) {
+        stopBackgroundPlay();
+      }
+    },
+    [stopBackgroundPlay],
+  );
+
+  const handlePlayGridItem = useCallback((item: MediaItem, preferredMode?: PlaybackMode) => {
+    playMediaRef.current(item, preferredMode);
+  }, []);
+
+  const handleDownloadGridItem = useCallback((item: MediaItem, format: 'mp4' | 'mp3') => {
+    void handleDownloadRef.current(item, format);
+  }, []);
+
+  const handleTogglePriorityChannel = useCallback((channel: string) => {
+    togglePriorityRef.current(channel);
+  }, []);
+
+  const handleAddToPlaylistGridItem = useCallback((item: MediaItem) => {
+    setAddToPlaylistTarget(item);
+  }, []);
+
+  const handleAddToQueueGridItem = useCallback((item: MediaItem) => {
+    setUpNextQueue((q) => [...q, item]);
+    setStatusBanner(`Added "${item.title}" to Up Next queue.`);
+  }, []);
+
+  const handleSelectZoneChip = useCallback(
+    (zoneId: string) => {
+      userSwitchedZoneRef.current = true;
+      if (zoneId === 'explore' && !safety.isLocked && safety.countryFilter !== 'ALL') {
+        const restored: SafetySettings = { ...safety, countryFilter: 'ALL' };
+        setSafety(restored);
+        void loadZoneFeedRef.current('explore', restored, { forceFresh: true });
+        return;
+      }
+      void loadZoneFeedRef.current(zoneId);
+    },
+    [safety],
+  );
+
+  const handleSelectDurationFilter = useCallback((val: DurationFilter) => {
+    setDurationFilter(val);
+  }, []);
+
+  const handleSelectSortOption = useCallback((val: SearchSortOption) => {
+    setSearchSort(val);
+    if (isSearchActiveRef.current && searchQueryRef.current.trim()) {
+      void runSearchRef.current(searchQueryRef.current, val);
+    }
+  }, []);
+
+  const handlePlayOfflineItem = useCallback((rec: OfflineMediaRecord) => {
+    playOfflineRef.current(rec);
+  }, []);
+
+  const handleExportOfflineItem = useCallback((rec: OfflineMediaRecord) => {
+    void exportOfflineRef.current(rec);
+  }, []);
+
+  const handleDeleteOfflineItem = useCallback(
+    (id: string) => {
+      void (async () => {
+        await deleteOfflineMedia(id);
+        stopPlaybackIfDeleted(new Set([id]));
+        setSelectedOfflineIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        await refreshOfflineRef.current();
+        setStatusBanner('Removed file from Offline Library.');
+      })();
+    },
+    [stopPlaybackIfDeleted],
+  );
+
+  const handleToggleSelectOffline = useCallback((id: string) => {
+    setSelectedOfflineIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const offlineAvailableIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of offlineRecords) {
+      ids.add(rec.id);
+      if (rec.id.endsWith('_mp4') || rec.id.endsWith('_mp3')) {
+        ids.add(rec.id.slice(0, -4));
+      }
+    }
+    return ids;
+  }, [offlineRecords]);
+
+  const filteredOfflineRecords = useMemo(() => {
+    if (offlineFilter === 'VIDEO') {
+      return offlineRecords.filter((r) => !r.mimeType.startsWith('audio/'));
+    }
+    if (offlineFilter === 'AUDIO') {
+      return offlineRecords.filter((r) => r.mimeType.startsWith('audio/'));
+    }
+    return offlineRecords;
+  }, [offlineRecords, offlineFilter]);
+
+  const selectedOfflineSummary = useMemo(() => {
+    let count = 0;
+    let totalBytes = 0;
+    for (const rec of offlineRecords) {
+      if (selectedOfflineIds.has(rec.id)) {
+        count++;
+        totalBytes += rec.sizeBytes || 0;
+      }
+    }
+    return { count, totalBytes };
+  }, [offlineRecords, selectedOfflineIds]);
+
+  useEffect(() => {
+    setSelectedOfflineIds((prev) => {
+      if (!prev.size) return prev;
+      const validIds = new Set(offlineRecords.map((r) => r.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [offlineRecords]);
+
+  const handleDeleteSelectedOffline = useCallback(async () => {
+    const ids = Array.from(selectedOfflineIds);
+    if (!ids.length || isDeletingOfflineBatch) return;
+    setIsDeletingOfflineBatch(true);
+    try {
+      const deletedCount = await deleteOfflineMediaBatch(ids);
+      stopPlaybackIfDeleted(new Set(ids));
+      setSelectedOfflineIds(new Set());
+      setOfflineSelectionMode(false);
+      await refreshOfflineRef.current();
+      setStatusBanner(
+        `Removed ${deletedCount} selected file${deletedCount === 1 ? '' : 's'} from Offline Library.`,
+      );
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : 'Could not delete selected files.');
+    } finally {
+      setIsDeletingOfflineBatch(false);
+    }
+  }, [isDeletingOfflineBatch, selectedOfflineIds, stopPlaybackIfDeleted]);
+
+  const videoGridFeatures = useMemo<VideoGridFeatureFlags>(
+    () => ({
+      mp4Mode: adminConfig.features.mp4Mode,
+      mp3Mode: adminConfig.features.mp3Mode,
+      downloads: adminConfig.features.downloads,
+      playlists: adminConfig.features.playlists,
+      queue: adminConfig.features.queue,
+    }),
+    [
+      adminConfig.features.mp4Mode,
+      adminConfig.features.mp3Mode,
+      adminConfig.features.downloads,
+      adminConfig.features.playlists,
+      adminConfig.features.queue,
+    ],
+  );
+
+  if (tamperBreach?.tampered) {
+    return (
+      <div className="tamper-lockout-screen" role="alert">
+        <div style={{ maxWidth: 420, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <strong style={{ color: '#ff2e55', fontSize: 18 }}>Security Integrity Violation</strong>
+          <div style={{ fontSize: 13, color: '#a1a1b5', lineHeight: 1.5 }}>
+            App execution suspended and local state cleared due to detected tampering or patching hooks ({tamperBreach.signature}).
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeLogoSrc = resolveActiveLogoSrc(adminConfig);
+
+  if (webBanStatus?.isBanned && !showHiddenController) {
+    return (
+      <div className="tamper-lockout-screen" role="alert">
+        <div style={{ maxWidth: 420, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+          {activeLogoSrc && (
+            <img
+              src={activeLogoSrc}
+              alt={`${adminConfig.appDisplayName} logo`}
+              className="brand-logo-img"
+              style={{ width: 64, height: 64, borderRadius: 16 }}
+            />
+          )}
+          <strong style={{ color: '#f87171', fontSize: 19 }}>
+            Access Restricted ({webBanStatus.banType} Banned)
+          </strong>
+          <div style={{ fontSize: 13, color: '#a1a1b5', lineHeight: 1.55 }}>
+            {webBanStatus.reason ||
+              'Access from this IP address or device has been restricted by the administrator.'}
+          </div>
+          <div style={{ fontSize: 11, color: '#71717a' }}>
+            IP: {webBanStatus.ipAddress} • Device: {webBanStatus.deviceId.slice(0, 18)}
+          </div>
+          <span
+            style={{ fontSize: 11, opacity: 0.35, cursor: 'default', marginTop: 12, userSelect: 'none' }}
+            onClick={() => {
+              const next = maintTapCount + 1;
+              if (next >= 5) {
+                setMaintTapCount(0);
+                setShowHiddenController(true);
+              } else {
+                setMaintTapCount(next);
+              }
+            }}
+          >
+            {adminConfig.promoTeamName}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const minSupportedVer = adminConfig.minSupportedVersion?.trim() || '';
+  const isVersionBlocked = Boolean(
+    minSupportedVer && compareSemver(CURRENT_APP_VERSION, minSupportedVer) < 0,
+  );
+
+  if (isVersionBlocked && !showHiddenController) {
+    return (
+      <div className="tamper-lockout-screen" role="alert">
+        <div style={{ maxWidth: 420, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+          {activeLogoSrc && (
+            <img
+              src={activeLogoSrc}
+              alt={`${adminConfig.appDisplayName} logo`}
+              className="brand-logo-img"
+              style={{ width: 64, height: 64, borderRadius: 16 }}
+            />
+          )}
+          <strong style={{ color: 'var(--primary)', fontSize: 19 }}>Update Required</strong>
+          <div style={{ fontSize: 13, color: '#a1a1b5', lineHeight: 1.55 }}>
+            Your installed version (v{CURRENT_APP_VERSION}) is older than the minimum required version (v{minSupportedVer}). Please install the latest official release to continue.
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 6 }}>
+            <button
+              className="icon-btn primary"
+              onClick={() =>
+                handleDownloadInstallerUrl(
+                  appUpdate.manifest?.exeUrl || adminConfig.exeDownloadUrl || DEFAULT_EXE_DOWNLOAD_URL,
+                )
+              }
+            >
+              <Monitor size={14} /> Download EXE
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() =>
+                handleDownloadInstallerUrl(
+                  appUpdate.manifest?.apkUrl || adminConfig.apkDownloadUrl || DEFAULT_APK_DOWNLOAD_URL,
+                )
+              }
+            >
+              <Smartphone size={14} /> Download APK
+            </button>
+          </div>
+          <span
+            style={{ fontSize: 11, opacity: 0.35, cursor: 'default', marginTop: 12, userSelect: 'none' }}
+            onClick={() => {
+              const next = maintTapCount + 1;
+              if (next >= 5) {
+                setMaintTapCount(0);
+                setShowHiddenController(true);
+              } else {
+                setMaintTapCount(next);
+              }
+            }}
+          >
+            {adminConfig.promoTeamName}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (adminConfig.maintenanceMode && !showHiddenController) {
+    return (
+      <div className="tamper-lockout-screen" role="alert">
+        <div style={{ maxWidth: 420, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+          {activeLogoSrc && (
+            <img
+              src={activeLogoSrc}
+              alt={`${adminConfig.appDisplayName} logo`}
+              className="brand-logo-img"
+              style={{ width: 64, height: 64, borderRadius: 16 }}
+            />
+          )}
+          <strong style={{ color: 'var(--primary)', fontSize: 19 }}>{adminConfig.appDisplayName}</strong>
+          <div style={{ fontSize: 13, color: '#a1a1b5', lineHeight: 1.55 }}>
+            {adminConfig.maintenanceMessage ||
+              `App is currently under maintenance by ${adminConfig.promoTeamName}. Please check back shortly.`}
+          </div>
+          <span
+            style={{ fontSize: 11, opacity: 0.35, cursor: 'default', marginTop: 12, userSelect: 'none' }}
+            onClick={() => {
+              const next = maintTapCount + 1;
+              if (next >= 5) {
+                setMaintTapCount(0);
+                setShowHiddenController(true);
+              } else {
+                setMaintTapCount(next);
+              }
+            }}
+          >
+            {adminConfig.promoTeamName}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const brandAccentColor =
+    adminConfig.accentColorHex && /^#[0-9A-Fa-f]{6}$/.test(adminConfig.accentColorHex)
+      ? adminConfig.accentColorHex
+      : adminConfig.activeLogoId === 'cyber_cyan'
+        ? '#22d3ee'
+        : adminConfig.activeLogoId === 'stealth_gold'
+          ? '#f59e0b'
+          : adminConfig.activeLogoId === 'matrix_green'
+            ? '#22c55e'
+            : 'var(--primary)';
+
+  const showTopBackBtn =
+    !drawerOpen &&
+    (isSearchActive ||
+      activeTab !== 'EXPLORE' ||
+      activeZoneId !== 'explore' ||
+      Boolean(currentMedia && !isMiniPlayer));
+
+  const handleTopBack = () => {
+    if (currentMedia && !isMiniPlayer) {
+      if (playbackMode === 'MP3') {
+        stopBackgroundPlay();
+      }
+      setCurrentMedia(null);
+      setIsMiniPlayer(false);
+      window.venomElectron?.toggleMiniAlwaysOnTop(false);
+    } else if (isSearchActive) {
+      setSearchQuery('');
+      setSearchCorrectedQuery('');
+      setSearchOriginalQuery('');
+      setSearchSuggestions([]);
+      setIsSearchActive(false);
+      setShowFilters(false);
+      setDurationFilter('ALL');
+      setSearchSort('MOST_RELEVANT');
+      handleSelectZoneChip('explore');
+    } else if (activeTab !== 'EXPLORE') {
+      setActiveTab('EXPLORE');
+    } else if (activeZoneId !== 'explore') {
+      handleSelectZoneChip('explore');
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-row">
+          {showTopBackBtn ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleTopBack}
+              aria-label="Back to Normal YouTube Home"
+              title="Back to Normal YouTube Home"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ position: 'relative' }}
+              onClick={() => setDrawerOpen(true)}
+              aria-label={appUpdate.isUpdateAvailable ? 'Open menu (update available)' : 'Open menu'}
+            >
+              <Menu size={18} />
+              {adminConfig.features.updateChecker && appUpdate.isUpdateAvailable && (
+                <span className="menu-update-dot" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {activeLogoSrc && (
+            <img
+              src={activeLogoSrc}
+              alt={`${adminConfig.appDisplayName} logo`}
+              className="brand-logo-img"
+              onClick={() => setDrawerOpen(true)}
+              style={{ cursor: 'pointer' }}
+            />
+          )}
+          <span className="brand-pill" style={{ color: brandAccentColor }}>
+            {adminConfig.appDisplayName}
+          </span>
+          {adminConfig.features.search ? (
+            <>
+              <div className="search-box-wrap" ref={searchBoxWrapRef}>
+                <div className="search-box">
+                  <input
+                    placeholder={t(language, 'searchPlaceholder')}
+                    value={searchQuery}
+                    onFocus={() => setSearchBoxFocused(true)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSearchBoxFocused(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        setSearchBoxFocused(false);
+                        void runSearch();
+                      } else if (e.key === 'Escape') {
+                        setSearchBoxFocused(false);
+                      }
+                    }}
+                  />
+                  {searchQuery && (
+                    <button
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSearchCorrectedQuery('');
+                        setSearchOriginalQuery('');
+                        setSearchSuggestions([]);
+                        setIsSearchActive(false);
+                        setShowFilters(false);
+                        setDurationFilter('ALL');
+                        setSearchSort('MOST_RELEVANT');
+                        loadZoneFeed(activeZoneId);
+                      }}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                  <button
+                    className="search-inline-btn"
+                    style={
+                      isVoiceListening
+                        ? { background: '#ef4444', color: '#fff' }
+                        : undefined
+                    }
+                    onClick={startVoiceSearch}
+                    aria-label={isVoiceListening ? 'Stop voice search' : 'Voice search'}
+                    title={isVoiceListening ? 'Listening… tap to stop' : 'Voice Search (Auto Spell Fix)'}
+                  >
+                    {isVoiceListening ? <MicOff size={15} /> : <Mic size={15} />}
+                  </button>
+                  <button
+                    className="search-inline-btn"
+                    onClick={() => {
+                      setSearchBoxFocused(false);
+                      void runSearch();
+                    }}
+                    aria-label="Search videos"
+                    title="Search"
+                  >
+                    <Search size={15} />
+                  </button>
+                </div>
+
+                {searchBoxFocused && liveSuggestions.length > 0 && (
+                  <div
+                    className="search-suggest-box"
+                    role="listbox"
+                    aria-label="Country-locked search suggestions"
+                  >
+                    <div className="suggest-header">
+                      <span className="suggest-region-label">
+                        {(safety.countryFilter || 'ALL') === 'IN'
+                          ? '🇮🇳 India Suggestions'
+                          : (safety.countryFilter || 'ALL') === 'BD'
+                            ? '🇧🇩 Bangladesh Suggestions'
+                            : '🌍 Global Suggestions'}
+                      </span>
+                      <div className="suggest-region-pills">
+                        {(
+                          [
+                            ['BD', '🇧🇩 BD'],
+                            ['IN', '🇮🇳 IN'],
+                            ['ALL', '🌍 All'],
+                          ] as [CountryFilter, string][]
+                        ).map(([code, label]) => (
+                          <button
+                            key={code}
+                            type="button"
+                            className={`suggest-pill ${(safety.countryFilter || 'ALL') === code ? 'active' : ''}`}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              handleUpdateSafety((s) => ({ ...s, countryFilter: code }));
+                              setLiveSuggestions(getCountryTrendingSuggestions(code, safety));
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="suggest-list">
+                      {liveSuggestions.map((sug) => (
+                        <div key={sug} className="suggest-row">
+                          <button
+                            type="button"
+                            className="suggest-main"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setSearchQuery(sug);
+                              setSearchBoxFocused(false);
+                              void runSearch(sug);
+                            }}
+                          >
+                            <Search size={13} style={{ color: 'var(--muted)', flexShrink: 0 }} />
+                            <span>{sug}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="suggest-fill-btn"
+                            title="Fill into search bar"
+                            aria-label={`Fill ${sug}`}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setSearchQuery(sug)}
+                          >
+                            ↖
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <button
+                className={`icon-btn ${showFilters ? 'active' : ''}`}
+                style={{ position: 'relative' }}
+                onClick={() => setShowFilters((v) => !v)}
+                title="Search Filters"
+                aria-label="Toggle search filters"
+              >
+                <Filter size={16} />
+                {activeFilterCount > 0 && (
+                  <span className="filter-badge-count" aria-hidden="true">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+              <button
+                className="icon-btn primary desktop-search-btn"
+                onClick={() => {
+                  setSearchBoxFocused(false);
+                  void runSearch();
+                }}
+                aria-label="Search"
+              >
+                <Search size={16} />
+              </button>
+            </>
+          ) : (
+            <div style={{ flex: 1 }} />
+          )}
+        </div>
+
+        {adminConfig.features.search && showFilters && (
+          <SearchFilterPanel
+            durationFilter={durationFilter}
+            searchSort={searchSort}
+            verifiedOnly={Boolean(safety.verifiedOnly)}
+            countryFilter={safety.countryFilter || 'ALL'}
+            language={language}
+            activeFilterCount={activeFilterCount}
+            onSelectDuration={handleSelectDurationFilter}
+            onSelectSort={handleSelectSortOption}
+            onToggleVerifiedOnly={(next) =>
+              handleUpdateSafety((s) => ({ ...s, verifiedOnly: next }))
+            }
+            onSelectCountry={(country) =>
+              handleUpdateSafety((s) => ({ ...s, countryFilter: country }))
+            }
+            onSelectLanguage={(lang) => {
+              setLanguage(lang);
+              if (isSearchActive && submittedSearchQuery.trim()) {
+                void runSearch(submittedSearchQuery, searchSort);
+              } else {
+                void loadZoneFeed(activeZoneId, safety, { forceFresh: true });
+              }
+            }}
+            onResetFilters={() => {
+              setDurationFilter('ALL');
+              setSearchSort('MOST_RELEVANT');
+              handleUpdateSafety((s) => ({ ...s, verifiedOnly: false, countryFilter: 'ALL' }));
+            }}
+          />
+        )}
+      </header>
+
+      {adminConfig.features.updateChecker &&
+        appUpdate.isUpdateAvailable &&
+        !appUpdate.bannerDismissed &&
+        appUpdate.manifest && (
+          <aside
+            className="update-toast-banner"
+            role="status"
+            aria-live="polite"
+            aria-label={`Update version ${appUpdate.manifest.version} available`}
+          >
+            <div className="update-toast-header">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="update-toast-pill">
+                    <Download size={11} /> v{appUpdate.manifest.version} Available
+                  </span>
+                  <span className="card-meta">Installed v{appUpdate.currentVersion}</span>
+                </div>
+                <div className="update-toast-note">
+                  {appUpdate.manifest.releaseNotes[0] ||
+                    'A newer official release is ready to install.'}
+                </div>
+              </div>
+              {!appUpdate.manifest.mandatory && (
+                <button
+                  className="mini-btn"
+                  aria-label="Dismiss update notification"
+                  title="Dismiss for this version"
+                  onClick={() => {
+                    if (appUpdate.manifest?.version) {
+                      saveDismissedUpdateVersion(appUpdate.manifest.version);
+                    }
+                    setAppUpdate((prev) => ({ ...prev, bannerDismissed: true }));
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <div className="update-toast-actions">
+              {preferredPlatform === 'android' ? (
+                <>
+                  <button
+                    className="mini-btn play"
+                    onClick={() =>
+                      handleDownloadInstallerUrl(
+                        appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
+                      )
+                    }
+                  >
+                    <Smartphone size={12} /> Get APK
+                  </button>
+                  <button
+                    className="mini-btn"
+                    onClick={() =>
+                      handleDownloadInstallerUrl(
+                        appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
+                      )
+                    }
+                  >
+                    <Monitor size={12} /> EXE
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="mini-btn play"
+                    onClick={() =>
+                      handleDownloadInstallerUrl(
+                        appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
+                      )
+                    }
+                  >
+                    <Monitor size={12} /> Get EXE
+                  </button>
+                  <button
+                    className="mini-btn"
+                    onClick={() =>
+                      handleDownloadInstallerUrl(
+                        appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
+                      )
+                    }
+                  >
+                    <Smartphone size={12} /> APK
+                  </button>
+                </>
+              )}
+              <button className="mini-btn" onClick={() => setShowUpdateModal(true)}>
+                What&apos;s New
+              </button>
+            </div>
+          </aside>
+        )}
+
+      <main className="main-container">
+        {isSearchActive && searchCorrectedQuery && (
+          <div
+            className="status-banner"
+            style={{
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              marginBottom: 10,
+            }}
+            role="status"
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
+              <span>
+                Showing results for{' '}
+                <strong style={{ color: brandAccentColor }}>{searchCorrectedQuery}</strong>
+              </span>
+              {searchOriginalQuery &&
+                searchOriginalQuery.toLowerCase() !== searchCorrectedQuery.toLowerCase() && (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setSearchQuery(searchOriginalQuery);
+                      void runSearch(searchOriginalQuery, undefined, { exact: true });
+                    }}
+                  >
+                    Search instead for &ldquo;{searchOriginalQuery}&rdquo;
+                  </button>
+                )}
+              {searchSuggestions.slice(0, 3).map((sug) =>
+                sug.toLowerCase() !== searchCorrectedQuery.toLowerCase() ? (
+                  <button
+                    key={sug}
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setSearchQuery(sug);
+                      void runSearch(sug);
+                    }}
+                  >
+                    {sug}
+                  </button>
+                ) : null,
+              )}
+            </div>
+          </div>
+        )}
+        {statusBanner && (
+          <div className="status-banner" role="status" aria-live="polite">
+            <div className="status-banner-content">
+              <div className="status-banner-top" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <span className="status-banner-text">{statusBanner}</span>
+                {mirrorProbeStatus.phase !== 'idle' && (
+                  <span
+                    data-testid="download-mirror-probe-badge"
+                    title={
+                      mirrorProbeStatus.detail ||
+                      mirrorProbeStatus.mirrorHost ||
+                      mirrorProbeStatus.activeMirrorLabel
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      background:
+                        mirrorProbeStatus.phase === 'probing'
+                          ? 'rgba(56,189,248,0.16)'
+                          : mirrorProbeStatus.phase === 'failover'
+                            ? 'rgba(245,158,11,0.2)'
+                            : mirrorProbeStatus.phase === 'degraded'
+                              ? 'rgba(239,68,68,0.18)'
+                              : mirrorProbeStatus.viaCloudflare
+                                ? 'rgba(34,211,238,0.18)'
+                                : 'rgba(34,197,94,0.16)',
+                      border:
+                        mirrorProbeStatus.phase === 'probing'
+                          ? '1px solid rgba(56,189,248,0.42)'
+                          : mirrorProbeStatus.phase === 'failover'
+                            ? '1px solid rgba(245,158,11,0.45)'
+                            : mirrorProbeStatus.phase === 'degraded'
+                              ? '1px solid rgba(239,68,68,0.42)'
+                              : mirrorProbeStatus.viaCloudflare
+                                ? '1px solid rgba(34,211,238,0.45)'
+                                : '1px solid rgba(34,197,94,0.38)',
+                      color:
+                        mirrorProbeStatus.phase === 'probing'
+                          ? '#7DD3FC'
+                          : mirrorProbeStatus.phase === 'failover'
+                            ? '#FCD34D'
+                            : mirrorProbeStatus.phase === 'degraded'
+                              ? '#FCA5A5'
+                              : mirrorProbeStatus.viaCloudflare
+                                ? '#67E8F9'
+                                : '#86EFAC',
+                    }}
+                  >
+                    {mirrorProbeStatus.activeMirrorLabel || mirrorProbeStatus.detail}
+                    {mirrorProbeStatus.latencyMs ? ` • ${mirrorProbeStatus.latencyMs}ms` : ''}
+                    {mirrorProbeStatus.edgeColo ? ` • ${mirrorProbeStatus.edgeColo}` : ''}
+                  </span>
+                )}
+                {downloadProgress && (
+                  <span className="status-progress-badge">
+                    {downloadProgress.percent !== null ? `${downloadProgress.percent}%` : '…'}
+                  </span>
+                )}
+              </div>
+              {downloadProgress && (
+                <>
+                  <div
+                    className="status-progress-track"
+                    role="progressbar"
+                    aria-label={downloadProgress.label}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={downloadProgress.percent ?? undefined}
+                  >
+                    <div
+                      className={`status-progress-fill${
+                        downloadProgress.indeterminate ? ' indeterminate' : ''
+                      }`}
+                      style={
+                        downloadProgress.percent !== null
+                          ? { width: `${Math.min(100, Math.max(0, downloadProgress.percent))}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                  <div className="status-progress-meta">
+                    <span>
+                      {downloadProgress.receivedBytes > 0
+                        ? downloadProgress.totalBytes > 0
+                          ? `${formatBytes(downloadProgress.receivedBytes)} / ${formatBytes(
+                              downloadProgress.totalBytes,
+                            )}`
+                          : `${formatBytes(downloadProgress.receivedBytes)} downloaded`
+                        : downloadProgress.label}
+                    </span>
+                    <span>
+                      {downloadProgress.totalChunks > 1
+                        ? `Chunk ${downloadProgress.chunkIndex}/${downloadProgress.totalChunks}`
+                        : ''}
+                      {downloadProgress.speedBytesPerSec > 0
+                        ? `${downloadProgress.totalChunks > 1 ? ' • ' : ''}${formatBytes(
+                            downloadProgress.speedBytesPerSec,
+                          )}/s`
+                        : ''}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              {retryDownloadRequest && (
+                <button
+                  className="mini-btn play"
+                  onClick={() => {
+                    const req = retryDownloadRequest;
+                    setRetryDownloadRequest(null);
+                    void handleDownload(req.item, req.format);
+                  }}
+                >
+                  <RefreshCw size={12} /> Retry
+                </button>
+              )}
+              {lastDownloadedItem && (
+                <button
+                  className="mini-btn play"
+                  onClick={() => {
+                    playMedia(lastDownloadedItem);
+                    setStatusBanner(null);
+                    setDownloadProgress(null);
+                    setLastDownloadedItem(null);
+                  }}
+                >
+                  <Play size={12} /> Play Now
+                </button>
+              )}
+              <button
+                className="mini-btn"
+                onClick={() => {
+                  setStatusBanner(null);
+                  setDownloadProgress(null);
+                  setLastDownloadedItem(null);
+                  setRetryDownloadRequest(null);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {adminConfig.showCustomAnnouncement &&
+          !announcementDismissed &&
+          (adminConfig.customAnnouncementTitle || adminConfig.customAnnouncementBody) && (
+            <div className="admin-announcement-banner">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Megaphone size={14} color="var(--secondary)" />
+                  <strong style={{ fontSize: 13 }}>
+                    {adminConfig.customAnnouncementTitle || 'New Feature Announcement'}
+                  </strong>
+                </div>
+                {adminConfig.customAnnouncementBody && (
+                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+                    {adminConfig.customAnnouncementBody}
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {adminConfig.customAnnouncementUrl && (
+                  <button
+                    className="mini-btn play"
+                    onClick={() =>
+                      window.open(adminConfig.customAnnouncementUrl, '_blank', 'noopener,noreferrer')
+                    }
+                  >
+                    <ExternalLink size={12} /> Open
+                  </button>
+                )}
+                <button
+                  className="mini-btn"
+                  aria-label="Dismiss announcement"
+                  onClick={() => setAnnouncementDismissed(true)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          )}
+
+        {activeTab === 'EXPLORE' && (
+          <>
+            {adminConfig.showWelcomeBanner && !welcomeDismissed && !currentMedia && (
+              <div className="welcome-cyber-card">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 14 }}>Welcome to {adminConfig.appDisplayName}</strong>
+                    <span className="cyber-team-pill">{adminConfig.promoTeamName}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+                    {adminConfig.welcomeMessage}
+                  </div>
+                </div>
+                <button
+                  className="mini-btn"
+                  aria-label="Dismiss welcome message"
+                  onClick={() => {
+                    setWelcomeDismissed(true);
+                    window.localStorage.setItem('tricka4if_welcome_dismissed', '1');
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
+            {currentMedia && !isMiniPlayer && (
+              <div ref={playerAnchorRef} style={{ width: '100%', flexShrink: 0 }}>
+                <PlayerHost
+                  media={currentMedia}
+                  playbackMode={playbackMode}
+                  bgPlayback={bgPlayback}
+                  features={adminConfig.features}
+                  safety={safety}
+                  language={language}
+                  apiBase={apiBase}
+                  customAiTrainingNotes={adminConfig.customAiTrainingNotes}
+                  sponsorSegments={sponsorSegments}
+                  autoDub={autoDub}
+                  mirrorProbeStatus={mirrorProbeStatus}
+                  onSwitchPlaybackMode={switchPlaybackMode}
+                  onToggleMp3PlayPause={toggleBackgroundPlayPause}
+                  onSeekMp3={seekMp3}
+                  onSelectDubLang={(lang) => generateAutoDub(currentMedia, lang)}
+                  onSelectDubVoiceGender={(gender) => {
+                    setAutoDub((prev) => ({
+                      ...prev,
+                      voiceGender: gender,
+                      cues: prev.cues.map((c, idx) => ({
+                        ...c,
+                        speakerGender: detectCueSpeakerGender(
+                          c.dubbedText || c.originalText || '',
+                          idx,
+                          gender,
+                        ),
+                      })),
+                    }));
+                    handleUpdateSafety((s) => ({ ...s, dubVoiceGender: gender }));
+                  }}
+                  onToggleDubMuteOriginal={(mute) =>
+                    setAutoDub((prev) => ({ ...prev, muteOriginal: mute }))
+                  }
+                  onToggleDubSubtitles={(show) =>
+                    setAutoDub((prev) => ({ ...prev, showSubtitles: show }))
+                  }
+                  onToggleDubVoice={(enabled) =>
+                    setAutoDub((prev) => ({ ...prev, voiceEnabled: enabled }))
+                  }
+                  onToggleBilingualCaptions={() =>
+                    setSafety((s) => ({ ...s, bilingualCaptions: !s.bilingualCaptions }))
+                  }
+                  onStartBackgroundPlay={startBackgroundPlay}
+                  onCycleFaceBlur={cycleFaceBlur}
+                  onToggleWomenFaceBlur={toggleWomenFaceBlur}
+                  onToggleMenFaceBlur={toggleMenFaceBlur}
+                  onToggleAutoSponsorSkip={() =>
+                    setSafety((s) => ({ ...s, autoSponsorSkip: !s.autoSponsorSkip }))
+                  }
+                  onUpdateAbLoop={(a, b) => setSafety((s) => ({ ...s, abLoopA: a, abLoopB: b }))}
+                  onCycleSpeed={() => {
+                    const steps = [0.75, 1, 1.25, 1.5, 2];
+                    const next = steps.find((v) => v > safety.playbackSpeed + 0.01) || steps[0];
+                    setSafety((s) => ({ ...s, playbackSpeed: next }));
+                    if (bgAudioRef.current) {
+                      bgAudioRef.current.playbackRate = next;
+                    }
+                    try {
+                      ytBgPlayerRef.current?.setPlaybackRate?.(next);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onNext={handleNext}
+                  onVideoEnded={handleVideoEnded}
+                  onRetryDirectStream={handleRetryDirectStream}
+                  onDownload={handleDownload}
+                  onMinimize={() => {
+                    setIsMiniPlayer(true);
+                    window.venomElectron?.toggleMiniAlwaysOnTop(true);
+                  }}
+                  onClose={() => {
+                    if (playbackMode === 'MP3') {
+                      stopBackgroundPlay();
+                    }
+                    setCurrentMedia(null);
+                    setIsMiniPlayer(false);
+                    window.venomElectron?.toggleMiniAlwaysOnTop(false);
+                  }}
+                />
+              </div>
+            )}
+
+            {adminConfig.features.zones && (
+              <div className="feed-controls-bar">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <ZoneChipBar
+                    activeZoneId={activeZoneId}
+                    isSearchActive={isSearchActive}
+                    onSelectZone={handleSelectZoneChip}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  disabled={isLoadingFeed}
+                  title="Fetch fresh latest YouTube videos"
+                  onClick={() => {
+                    if (isSearchActive && submittedSearchQuery) {
+                      void runSearch(submittedSearchQuery);
+                    } else {
+                      void loadZoneFeed(activeZoneId, undefined, { forceFresh: true });
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} /> Fresh Feed
+                </button>
+              </div>
+            )}
+
+            {isLoadingFeed ? (
+              <div className="empty-state-card">
+                <div style={{ fontWeight: 700, fontSize: 14 }}>Loading ad-shielded YouTube videos…</div>
+                <div className="card-meta">
+                  {adminConfig.promoTeamName} streaming engine is connecting.
+                </div>
+              </div>
+            ) : feedError || !filteredFeed.length ? (
+              <div className="empty-state-card">
+                <div style={{ fontWeight: 700, fontSize: 15 }}>
+                  {feedError || 'No videos matched the active zone or filter.'}
+                </div>
+                <div className="card-meta">
+                  {isSearchActive
+                    ? 'Retry your search or switch back to the active zone feed.'
+                    : 'Tap below to refresh trending or try another search term.'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  {isSearchActive && (
+                    <button className="icon-btn primary" onClick={() => void runSearch()}>
+                      <RefreshCw size={15} /> Retry Search
+                    </button>
+                  )}
+                  <button
+                    className={isSearchActive ? 'icon-btn' : 'icon-btn primary'}
+                    onClick={() => void loadZoneFeed(activeZoneId, undefined, { forceFresh: true })}
+                  >
+                    <RefreshCw size={15} /> {isSearchActive ? 'Browse Zone' : 'Reload Fresh Feed'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <VideoGrid
+                  items={filteredFeed}
+                  priorityChannels={safety.priorityChannels}
+                  offlineMediaIds={offlineAvailableIdSet}
+                  features={videoGridFeatures}
+                  isShortsOnlyMode={!isSearchActive && activeZoneId === 'shorts'}
+                  blockShorts={safety.blockShorts}
+                  onOpenShortsZone={() => handleSelectZoneChip('shorts')}
+                  onPlay={handlePlayGridItem}
+                  onTogglePriority={handleTogglePriorityChannel}
+                  onDownload={handleDownloadGridItem}
+                  onAddToPlaylist={handleAddToPlaylistGridItem}
+                  onAddToQueue={handleAddToQueueGridItem}
+                />
+                <div
+                  key={`sentinel-${feedSessionId}`}
+                  ref={setFeedSentinelRef}
+                  className="feed-infinite-footer"
+                  data-feed-session={feedSessionId}
+                  data-has-continuation={feedContinuation ? '1' : '0'}
+                >
+                  {isLoadingMoreFeed ? (
+                    <span className="card-meta">Loading more fresh YouTube videos…</span>
+                  ) : feedHasMore ? (
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void loadMoreFeed({ expectedSessionId: feedSessionId, manual: true })
+                      }
+                    >
+                      <RefreshCw size={13} /> Load More Videos
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => void loadZoneFeed(activeZoneId, undefined, { forceFresh: true })}
+                    >
+                      <RefreshCw size={13} /> Refresh New Videos
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {activeTab === 'QUEUE' && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2 style={{ margin: 0, fontSize: 18 }}>Up Next Queue ({upNextQueue.length})</h2>
+              {upNextQueue.length > 0 && (
+                <button className="mini-btn" onClick={() => setUpNextQueue([])}>
+                  Clear Queue
+                </button>
+              )}
+            </div>
+            {!upNextQueue.length && (
+              <div className="empty-state-card">
+                <div style={{ fontWeight: 700, fontSize: 15 }}>Your Up Next Queue is empty</div>
+                <div className="card-meta">
+                  Tap +Queue on any video in Explore to line up continuous playback.
+                </div>
+                <button className="icon-btn primary" onClick={() => setActiveTab('EXPLORE')}>
+                  <Compass size={15} /> Browse Explore
+                </button>
+              </div>
+            )}
+            {upNextQueue.map((item, idx) => (
+              <div
+                key={`${item.id}_${idx}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: 10,
+                  borderRadius: 12,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600 }}>{item.title}</div>
+                  <div className="card-meta">{item.channel}</div>
+                </div>
+                <button
+                  className="mini-btn play"
+                  onClick={() => {
+                    setUpNextQueue((q) => q.filter((_, i) => i !== idx));
+                    playMedia(item);
+                  }}
+                >
+                  <Play size={12} /> Play
+                </button>
+                <button
+                  className="mini-btn"
+                  onClick={() => setUpNextQueue((q) => q.filter((_, i) => i !== idx))}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {activeTab === 'OFFLINE' && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18 }}>
+                  Offline MP4/MP3 Library ({filteredOfflineRecords.length})
+                </h2>
+                {storageInfo && storageInfo.quotaBytes > 0 && (
+                  <div className="card-meta" style={{ marginTop: 2 }}>
+                    Storage: {formatBytes(storageInfo.usageBytes)} used of{' '}
+                    {formatBytes(storageInfo.quotaBytes)} ({storageInfo.percentUsed}%)
+                    {storageInfo.isPersisted ? ' • Persistent' : ''}
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="video/*,audio/*"
+                  multiple
+                  hidden
+                  onChange={(e) => handleImportFiles(e.target.files)}
+                />
+                {offlineRecords.length > 0 && (
+                  <button
+                    className={`icon-btn ${offlineSelectionMode ? 'primary' : ''}`}
+                    onClick={() => {
+                      if (offlineSelectionMode) {
+                        setOfflineSelectionMode(false);
+                        setSelectedOfflineIds(new Set());
+                      } else {
+                        setOfflineSelectionMode(true);
+                      }
+                    }}
+                  >
+                    <CheckSquare size={15} /> {offlineSelectionMode ? 'Cancel' : 'Select'}
+                  </button>
+                )}
+                <button className="icon-btn primary" onClick={() => fileInputRef.current?.click()}>
+                  <Plus size={15} /> Import Files
+                </button>
+                <button
+                  className="icon-btn"
+                  disabled={!offlineRecords.length || isExportingBackup}
+                  onClick={handleExportLibraryBackup}
+                  title="Back up all offline media files & manifest to device storage"
+                >
+                  <Download size={15} /> {isExportingBackup ? 'Exporting…' : 'Export Backup'}
+                </button>
+                <button
+                  className={`icon-btn ${shuffleOffline ? 'active' : ''}`}
+                  onClick={() => setShuffleOffline((v) => !v)}
+                >
+                  <Shuffle size={15} /> Shuffle
+                </button>
+                <button
+                  className="icon-btn"
+                  disabled={!filteredOfflineRecords.length}
+                  onClick={() => {
+                    const list = shuffleOffline
+                      ? [...filteredOfflineRecords].sort(() => Math.random() - 0.5)
+                      : filteredOfflineRecords;
+                    if (!list.length) return;
+                    playOfflineRecord(list[0]);
+                  }}
+                >
+                  <Play size={15} /> Play All
+                </button>
+                {window.venomElectron?.openOfflineFolder && (
+                  <button
+                    className="icon-btn"
+                    onClick={() => window.venomElectron?.openOfflineFolder()}
+                  >
+                    <FolderOpen size={15} /> Open Folder
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {offlineRecords.length > 0 && (
+              <div className="chip-row">
+                {(
+                  [
+                    ['ALL', `All (${offlineRecords.length})`],
+                    ['VIDEO', 'Video'],
+                    ['AUDIO', 'Audio'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={`chip ${offlineFilter === key ? 'selected' : ''}`}
+                    onClick={() => setOfflineFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {offlineSelectionMode && offlineRecords.length > 0 && (
+              <div className="selection-toolbar" role="region" aria-label="Offline selection actions">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 13 }}>{selectedOfflineSummary.count} selected</strong>
+                  {selectedOfflineSummary.count > 0 && (
+                    <span className="card-meta">
+                      ({formatBytes(selectedOfflineSummary.totalBytes)})
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {(() => {
+                    const allFilteredSelected =
+                      filteredOfflineRecords.length > 0 &&
+                      filteredOfflineRecords.every((r) => selectedOfflineIds.has(r.id));
+                    return (
+                      <button
+                        className="mini-btn"
+                        disabled={!filteredOfflineRecords.length}
+                        onClick={() => {
+                          setSelectedOfflineIds((prev) => {
+                            const next = new Set(prev);
+                            if (allFilteredSelected) {
+                              for (const r of filteredOfflineRecords) next.delete(r.id);
+                            } else {
+                              for (const r of filteredOfflineRecords) next.add(r.id);
+                            }
+                            return next;
+                          });
+                        }}
+                      >
+                        {allFilteredSelected ? 'Deselect All' : 'Select All'}
+                      </button>
+                    );
+                  })()}
+                  <button
+                    className="mini-btn danger"
+                    disabled={selectedOfflineSummary.count === 0 || isDeletingOfflineBatch}
+                    onClick={() => void handleDeleteSelectedOffline()}
+                  >
+                    <Trash2 size={12} />{' '}
+                    {isDeletingOfflineBatch
+                      ? 'Deleting…'
+                      : `Delete Selected (${selectedOfflineSummary.count})`}
+                  </button>
+                  <button
+                    className="mini-btn"
+                    onClick={() => {
+                      setOfflineSelectionMode(false);
+                      setSelectedOfflineIds(new Set());
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!filteredOfflineRecords.length && (
+              <div className="empty-state-card">
+                <div style={{ fontWeight: 700, fontSize: 15 }}>
+                  {offlineRecords.length
+                    ? `No ${offlineFilter.toLowerCase()} files in your Offline Library`
+                    : 'No offline media saved yet'}
+                </div>
+                <div className="card-meta">
+                  {offlineRecords.length
+                    ? 'Switch the filter above to view your other saved files.'
+                    : 'Download any MP4 or MP3 from Explore, or tap Import Files above to play local videos offline.'}
+                </div>
+              </div>
+            )}
+            <OfflineLibraryGrid
+              records={filteredOfflineRecords}
+              selectionMode={offlineSelectionMode}
+              selectedIds={selectedOfflineIds}
+              onToggleSelect={handleToggleSelectOffline}
+              onPlay={handlePlayOfflineItem}
+              onExport={handleExportOfflineItem}
+              onDelete={handleDeleteOfflineItem}
+            />
+          </section>
+        )}
+        <footer className="cyber-team-footer">
+          <div>
+            <strong style={{ color: 'var(--text)' }}>{adminConfig.promoTeamName}</strong> • Official
+            Ad-Shielded Media Suite
+          </div>
+          <span className="cyber-team-pill">VERIFIED BUILD</span>
+        </footer>
+      </main>
+
+      {currentMedia && (isMiniPlayer || activeTab !== 'EXPLORE') && (
+        <div className="mini-player-bar">
+          <div
+            style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
+            onClick={() => {
+              setIsMiniPlayer(false);
+              setActiveTab('EXPLORE');
+              window.venomElectron?.toggleMiniAlwaysOnTop(false);
+            }}
+          >
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {playbackMode === 'MP3' ? `🎵 ${currentMedia.title}` : currentMedia.title}
+            </div>
+            <div className="card-meta">
+              {playbackMode === 'MP3' ? 'MP3 Audio Mode • Tap to open' : 'Tap to expand player'}
+            </div>
+          </div>
+          {playbackMode === 'MP3' && (
+            <button className="mini-btn play" onClick={toggleBackgroundPlayPause}>
+              {bgPlayback.isPlaying ? <Pause size={12} /> : <Play size={12} />}
+            </button>
+          )}
+          <button className="mini-btn play" onClick={handleNext}>
+            Next
+          </button>
+          <button
+            className="mini-btn"
+            onClick={() => {
+              if (playbackMode === 'MP3') stopBackgroundPlay();
+              setCurrentMedia(null);
+              setIsMiniPlayer(false);
+              window.venomElectron?.toggleMiniAlwaysOnTop(false);
+            }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      <div
+        id="tricka4if-yt-bg-audio-host"
+        ref={ytBgHostRef}
+        className="sr-only-audio"
+        aria-hidden="true"
+      />
+
+      <audio
+        ref={bgAudioRef}
+        className="sr-only-audio"
+        playsInline
+        preload="auto"
+        onStalled={() => {
+          const audio = bgAudioRef.current;
+          if (
+            audio &&
+            bgAudioEngineRef.current === 'html5' &&
+            audio.src &&
+            audio.src !== SILENT_UNLOCK_WAV &&
+            !bgUserPausedRef.current &&
+            bgActiveItemRef.current &&
+            audio.paused &&
+            !audio.ended
+          ) {
+            window.setTimeout(() => {
+              bgAudioRef.current?.play().catch(() => undefined);
+            }, 250);
+          }
+        }}
+        onPlay={(e) => {
+          const audio = e.currentTarget;
+          if (!audio.src || audio.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5') {
+            return;
+          }
+          setBgPlayback((p) => ({
+            ...p,
+            isPreparing: false,
+            isPlaying: true,
+            playbackEngine: 'direct',
+            error: null,
+          }));
+          if ('mediaSession' in navigator) {
+            try {
+              navigator.mediaSession.playbackState = 'playing';
+            } catch {
+              // ignore
+            }
+          }
+          syncMediaSessionPosition(audio, true);
+        }}
+        onPause={(e) => {
+          const audio = e.currentTarget;
+          if (!audio.src || audio.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5')
+            return;
+          setBgPlayback((p) => ({ ...p, isPlaying: false }));
+          if ('mediaSession' in navigator) {
+            try {
+              navigator.mediaSession.playbackState = 'paused';
+            } catch {
+              // ignore
+            }
+          }
+          syncMediaSessionPosition(audio, true);
+          if (
+            document.visibilityState === 'hidden' &&
+            !bgUserPausedRef.current &&
+            bgActiveItemRef.current &&
+            !audio.ended &&
+            bgHiddenAutoResumeCountRef.current < 4
+          ) {
+            const now = Date.now();
+            if (now - lastBgAutoResumeMsRef.current > 1200) {
+              lastBgAutoResumeMsRef.current = now;
+              bgHiddenAutoResumeCountRef.current += 1;
+              window.setTimeout(() => {
+                const cur = bgAudioRef.current;
+                if (
+                  cur &&
+                  !bgUserPausedRef.current &&
+                  cur.paused &&
+                  !cur.ended &&
+                  document.visibilityState === 'hidden'
+                ) {
+                  cur.play().catch(() => undefined);
+                }
+              }, 160);
+            }
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (!el.src || el.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5') return;
+          const dur = el.duration;
+          if (
+            bgPendingSeekSecRef.current > 1 &&
+            Number.isFinite(dur) &&
+            bgPendingSeekSecRef.current < dur - 2
+          ) {
+            el.currentTime = bgPendingSeekSecRef.current;
+            bgPendingSeekSecRef.current = 0;
+          }
+          commitBgUiTime(el.currentTime, Number.isFinite(dur) && dur > 0 ? dur : undefined, true);
+          syncMediaSessionPosition(el, true);
+        }}
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          if (!el.src || el.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5') return;
+          const cur = el.currentTime;
+          if (Number.isFinite(cur)) {
+            bgCurrentTimeSecRef.current = cur;
+            bgPendingSeekSecRef.current = Math.floor(cur);
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              bgDurationSecRef.current = el.duration;
+            }
+            syncMediaSessionPosition(el, false);
+          }
+        }}
+        onEnded={() => {
+          const audio = bgAudioRef.current;
+          if (!audio || !audio.src || audio.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5')
+            return;
+          // Guard against premature mid-stream truncation at 10-40s!
+          const curPos = Number.isFinite(audio.currentTime) ? audio.currentTime : bgCurrentTimeSecRef.current;
+          const expectedDur = Math.max(
+            Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0,
+            bgActiveItemRef.current?.durationSec || 0,
+            bgDurationSecRef.current || 0,
+          );
+          if (expectedDur > 20 && curPos > 3 && curPos < expectedDur - 4) {
+            bgCurrentTimeSecRef.current = curPos;
+            bgPendingSeekSecRef.current = Math.floor(curPos);
+            tryNextBgCandidate();
+            return;
+          }
+          bgEndedHandlerRef.current();
+        }}
+        onError={() => {
+          const audio = bgAudioRef.current;
+          if (!audio || !audio.src || audio.src === SILENT_UNLOCK_WAV || bgAudioEngineRef.current !== 'html5')
+            return;
+          tryNextBgCandidate();
+        }}
+      />
+
+      {bgPlayback.isActive &&
+        !(currentMedia && (isMiniPlayer || activeTab !== 'EXPLORE')) &&
+        (!currentMedia || playbackMode !== 'MP3') && (
+          <div className="bg-audio-bar">
+            <Headphones size={18} color="var(--secondary)" />
+            <div
+              className="bg-audio-bar-info"
+              role="button"
+              tabIndex={0}
+              title="Tap to open MP3 Player"
+              onClick={() => {
+                if (!bgActiveItemRef.current) return;
+                bgKeepPlayerOpenRef.current = true;
+                setPlaybackMode('MP3');
+                setCurrentMedia(bgActiveItemRef.current);
+                setIsMiniPlayer(false);
+                setActiveTab('EXPLORE');
+                window.requestAnimationFrame(() => {
+                  if (playerAnchorRef.current) {
+                    playerAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  } else {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (!bgActiveItemRef.current) return;
+                  bgKeepPlayerOpenRef.current = true;
+                  setPlaybackMode('MP3');
+                  setCurrentMedia(bgActiveItemRef.current);
+                  setIsMiniPlayer(false);
+                  setActiveTab('EXPLORE');
+                  window.requestAnimationFrame(() => {
+                    if (playerAnchorRef.current) {
+                      playerAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    } else {
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  });
+                }
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 700,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {bgPlayback.title}
+              </div>
+              <div className="card-meta">
+                {bgPlayback.error
+                  ? bgPlayback.error
+                  : bgPlayback.isPreparing
+                    ? 'Connecting MP3 background audio…'
+                    : bgPlayback.isPlaying
+                      ? `${bgPlayback.channel} • Playing in background (tap to open)`
+                      : `${bgPlayback.channel} • Paused (tap to open)`}
+              </div>
+            </div>
+            <button
+              className="mini-btn play"
+              disabled={bgPlayback.isPreparing}
+              onClick={toggleBackgroundPlayPause}
+            >
+              {bgPlayback.isPlaying ? <Pause size={12} /> : <Play size={12} />}
+              {bgPlayback.isPreparing ? 'Wait…' : bgPlayback.isPlaying ? 'Pause' : 'Play'}
+            </button>
+            <button className="mini-btn" onClick={handleNext} title="Next track">
+              <SkipForward size={12} />
+            </button>
+            <button className="mini-btn" onClick={stopBackgroundPlay} title="Stop background audio">
+              <Square size={12} />
+            </button>
+          </div>
+        )}
+
+      <nav className="bottom-nav">
+        <button
+          className={`icon-btn ${activeTab === 'EXPLORE' ? 'primary' : ''}`}
+          onClick={() => setActiveTab('EXPLORE')}
+        >
+          <Compass size={16} /> {t(language, 'explore')}
+        </button>
+        {adminConfig.features.queue && (
+          <button
+            className={`icon-btn ${activeTab === 'QUEUE' ? 'primary' : ''}`}
+            onClick={() => setActiveTab('QUEUE')}
+          >
+            <ListMusic size={16} /> {t(language, 'queue')} ({upNextQueue.length})
+          </button>
+        )}
+        {adminConfig.features.offlineLibrary && (
+          <button
+            className={`icon-btn ${activeTab === 'OFFLINE' ? 'primary' : ''}`}
+            onClick={() => setActiveTab('OFFLINE')}
+          >
+            <HardDrive size={16} /> {t(language, 'offline')} ({offlineRecords.length})
+          </button>
+        )}
+      </nav>
+
+      <SlideDrawer
+        open={drawerOpen}
+        activeZoneId={activeZoneId}
+        customTopicLock={customTopicLock}
+        safety={safety}
+        language={language}
+        playlists={playlists}
+        aiConfig={aiConfig}
+        adminConfig={adminConfig}
+        apiBase={apiBase}
+        onClose={() => setDrawerOpen(false)}
+        onSelectZone={(id) => {
+          userSwitchedZoneRef.current = true;
+          setActiveTab('EXPLORE');
+          void loadZoneFeed(id);
+        }}
+        onChangeTopicLock={(v) => setCustomTopicLock(v)}
+        onUpdateSafety={handleUpdateSafety}
+        onChangeLanguage={(lang) => {
+          setLanguage(lang);
+          if (isSearchActive && submittedSearchQuery.trim()) {
+            void runSearch(submittedSearchQuery, searchSort);
+          } else {
+            void loadZoneFeed(activeZoneId, safety, { forceFresh: true });
+          }
+        }}
+        onCreatePlaylist={(name) =>
+          setPlaylists((prev) => [
+            { id: `pl_${Date.now()}`, name, createdAt: Date.now(), items: [] },
+            ...prev,
+          ])
+        }
+        onRenamePlaylist={(id, name) =>
+          setPlaylists((prev) => prev.map((p) => (p.id === id ? { ...p, name } : p)))
+        }
+        onDeletePlaylist={(id) => setPlaylists((prev) => prev.filter((p) => p.id !== id))}
+        onPlayPlaylist={(pl, idx, shuffle) => {
+          const ordered = shuffle
+            ? [...pl.items].sort(() => Math.random() - 0.5)
+            : pl.items.slice(idx);
+          if (!ordered.length) return;
+          playMedia(ordered[0]);
+          setUpNextQueue(ordered.slice(1));
+        }}
+        onRemovePlaylistItem={(plId, itemId) =>
+          setPlaylists((prev) =>
+            prev.map((p) =>
+              p.id === plId ? { ...p, items: p.items.filter((i) => i.id !== itemId) } : p,
+            ),
+          )
+        }
+        onUpdateAiConfig={(cfg) => setAiConfig(cfg)}
+        onPlayMedia={playMedia}
+        onDownloadMedia={handleDownload}
+        onTogglePriorityChannel={togglePriorityChannel}
+        appUpdate={appUpdate}
+        onCheckForUpdates={() => checkForUpdates(true)}
+        onDownloadUpdateUrl={handleDownloadInstallerUrl}
+        onOpenUpdateDetails={() => setShowUpdateModal(true)}
+        onOpenHiddenController={() => {
+          setControllerStatus('');
+          setShowHiddenController(true);
+        }}
+      />
+
+      {showHiddenController && (
+        <div className="admin-fullpage-overlay">
+          <div className="admin-fullpage-topbar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              {controllerUnlocked && (
+                <button
+                  type="button"
+                  className="mini-btn admin-mobile-menu-btn"
+                  aria-label="Toggle admin sidebar"
+                  onClick={() => setAdminSidebarOpen((v) => !v)}
+                >
+                  <Menu size={15} />
+                </button>
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ color: 'var(--secondary)', fontSize: 15 }}>
+                    TRICK A4IF Master Admin Studio
+                  </strong>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(34,211,238,0.14)',
+                      border: '1px solid rgba(34,211,238,0.35)',
+                      color: '#67E8F9',
+                    }}
+                  >
+                    DEV: TRICK A4IF
+                  </span>
+                </div>
+                <div className="card-meta">
+                  {adminConfig.isSyncedFromFirebase ? 'Firebase Cloud Synced' : 'Local Cache'} •{' '}
+                  {controllerUnlocked && adminSession?.emailVerified
+                    ? `Master Admin (${adminSession.email})`
+                    : 'LOCKED — Master Admin Only'}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="mini-btn"
+                onClick={() => {
+                  setAdminSidebarOpen(false);
+                  setShowHiddenController(false);
+                }}
+              >
+                <X size={14} /> Close
+              </button>
+            </div>
+          </div>
+
+          <div className="admin-fullpage-body">
+            {!controllerUnlocked ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 18,
+                  overflowY: 'auto',
+                }}
+              >
+                <div
+                  style={{
+                    width: 'min(480px, 96vw)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--secondary)',
+                    borderRadius: 18,
+                    padding: 20,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
+                  }}
+                >
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    background: 'var(--surface-2)',
+                    border: '1px solid var(--border)',
+                    fontSize: 12,
+                    color: 'var(--muted)',
+                  }}
+                >
+                  Firebase Master Admin Lock: Only verified Google accounts authorized in Firebase Firestore
+                  {adminConfig.adminEmail ? ` (${adminConfig.adminEmail})` : ''} can access this panel. Every login attempt (IP, device &amp; email) is logged to Firebase.
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="icon-btn primary"
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    disabled={isPublishingAdmin}
+                    onClick={async () => {
+                      setIsPublishingAdmin(true);
+                      try {
+                        const session = await signInMasterAdminWithGoogle(apiBase);
+                        setAdminSession(session);
+                        setControllerUnlocked(true);
+                        setControllerStatus(
+                          `Verified Firebase Master Admin Google Sign-In (${session.email}).`,
+                        );
+                      } catch (err) {
+                        setControllerStatus(
+                          err instanceof Error ? err.message : 'Google Sign-In failed or cancelled.',
+                        );
+                      } finally {
+                        setIsPublishingAdmin(false);
+                      }
+                    }}
+                  >
+                    {isPublishingAdmin
+                      ? 'Verifying with Firebase…'
+                      : 'Sign In with Google (Firebase Auth)'}
+                  </button>
+                  <button
+                    className="icon-btn"
+                    disabled={isSyncingAdmin}
+                    onClick={() => syncAdminFromFirebase(true)}
+                  >
+                    <RefreshCw size={14} /> {isSyncingAdmin ? 'Syncing…' : 'Sync'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="mini-btn"
+                  style={{ alignSelf: 'flex-start' }}
+                  onClick={() => setShowEmailAdminAuth((v) => !v)}
+                >
+                  {showEmailAdminAuth
+                    ? 'Hide Email / Password Login'
+                    : 'Use Email / Password (Firebase Auth)'}
+                </button>
+
+                {showEmailAdminAuth && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      padding: 10,
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-2)',
+                    }}
+                  >
+                    <div className="card-meta" style={{ fontSize: 11 }}>
+                      Sign in only with an authorized Admin Email &amp; Password created directly in Firebase Authentication. Public account creation is disabled.
+                    </div>
+                    <input
+                      className="text-input"
+                      type="email"
+                      autoComplete="email"
+                      placeholder="Authorized Firebase Admin email…"
+                      value={adminEmailInput}
+                      onChange={(e) => setAdminEmailInput(e.target.value)}
+                    />
+                    <input
+                      className="text-input"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="Firebase Admin password…"
+                      value={adminPasswordInput}
+                      onChange={(e) => setAdminPasswordInput(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="icon-btn primary"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        disabled={isPublishingAdmin}
+                        onClick={async () => {
+                          setIsPublishingAdmin(true);
+                          try {
+                            const session = await signInMasterAdminWithEmail(
+                              adminEmailInput,
+                              adminPasswordInput,
+                              apiBase,
+                            );
+                            setAdminSession(session);
+                            setControllerUnlocked(true);
+                            setAdminPasswordInput('');
+                            setControllerStatus(`Verified Firebase Master Admin (${session.email}).`);
+                          } catch (err) {
+                            setControllerStatus(
+                              err instanceof Error
+                                ? err.message
+                                : 'Firebase email authentication failed.',
+                            );
+                          } finally {
+                            setIsPublishingAdmin(false);
+                          }
+                        }}
+                      >
+                        {isPublishingAdmin ? 'Authenticating…' : 'Sign In with Email'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {controllerStatus && <div className="card-meta">{controllerStatus}</div>}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div
+                  className={`admin-sidebar-backdrop ${adminSidebarOpen ? 'open' : ''}`}
+                  onClick={() => setAdminSidebarOpen(false)}
+                />
+                <aside className={`admin-sidebar ${adminSidebarOpen ? 'open' : ''}`}>
+                  {(
+                    [
+                      ['health', 'Health & Mirrors', <Activity key="ic" size={15} />],
+                      ['ai', 'AI Support (Free)', <Bot key="ic" size={15} />],
+                      ['platforms', 'Platforms (Web/APK/EXE)', <Layers key="ic" size={15} />],
+                      ['backups', 'Backups & Restore', <CloudUpload key="ic" size={15} />],
+                      ['brand', 'Brand & Look', <Palette key="ic" size={15} />],
+                      ['features', 'Features & Modes', <Sliders key="ic" size={15} />],
+                      ['push', 'Push & Releases', <Megaphone key="ic" size={15} />],
+                      ['access', 'Security Logs & Bans', <ShieldCheck key="ic" size={15} />],
+                      ['security', 'Advanced', <HardDrive key="ic" size={15} />],
+                    ] as const
+                  ).map(([id, label, icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`admin-nav-btn ${controllerTab === id ? 'active' : ''}`}
+                      onClick={() => {
+                        setControllerTab(id);
+                        setAdminSidebarOpen(false);
+                      }}
+                    >
+                      {icon}
+                      <span>{label}</span>
+                    </button>
+                  ))}
+
+                  <div
+                    style={{
+                      marginTop: 'auto',
+                      padding: '10px 8px 4px',
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      fontSize: 11,
+                      color: '#64748B',
+                    }}
+                  >
+                    Developer: <strong style={{ color: '#E2E8F0' }}>TRICK A4IF</strong>
+                  </div>
+                </aside>
+
+                <div className="admin-main-stage">
+                  {/* Live KPI Overview Strip */}
+                  <div className="admin-kpi-grid">
+                    <div className="admin-kpi-card">
+                      <span style={{ fontSize: 10, color: '#94A3B8', textTransform: 'uppercase' }}>
+                        Cloud Sync
+                      </span>
+                      <strong style={{ fontSize: 14, color: adminConfig.isSyncedFromFirebase ? '#4ADE80' : '#FBBF24' }}>
+                        {adminConfig.isSyncedFromFirebase ? 'Firestore Live' : 'Local Draft'}
+                      </strong>
+                    </div>
+                    <div className="admin-kpi-card">
+                      <span style={{ fontSize: 10, color: '#94A3B8', textTransform: 'uppercase' }}>
+                        Platforms Online
+                      </span>
+                      <strong style={{ fontSize: 14, color: '#22D3EE' }}>
+                        {[
+                          normalizePlatformControls(adminConfig.platformControls).web.enabled ? 'Web' : null,
+                          normalizePlatformControls(adminConfig.platformControls).androidApk.enabled ? 'APK' : null,
+                          normalizePlatformControls(adminConfig.platformControls).windowsExe.enabled ? 'EXE' : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ') || 'All Paused'}
+                      </strong>
+                    </div>
+                    <div className="admin-kpi-card">
+                      <span style={{ fontSize: 10, color: '#94A3B8', textTransform: 'uppercase' }}>
+                        Security Bans
+                      </span>
+                      <strong style={{ fontSize: 14, color: '#F87171' }}>
+                        {adminBanRecords.filter((b) => b.active).length} Active
+                      </strong>
+                    </div>
+                    <div className="admin-kpi-card">
+                      <span style={{ fontSize: 10, color: '#94A3B8', textTransform: 'uppercase' }}>
+                        Auth Audit Logs
+                      </span>
+                      <strong style={{ fontSize: 14, color: '#C084FC' }}>
+                        {adminLoginLogs.length} Events
+                      </strong>
+                    </div>
+                  </div>
+
+                  {controllerStatus && (
+                    <div
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 12,
+                        background: 'rgba(34,211,238,0.1)',
+                        border: '1px solid rgba(34,211,238,0.28)',
+                        color: '#E2E8F0',
+                        fontSize: 12,
+                      }}
+                    >
+                      {controllerStatus}
+                    </div>
+                  )}
+
+                  <div className="admin-section-card">
+                    {controllerTab === 'health' && (
+                      <AdminHealthPanel
+                        apiBase={apiBase}
+                        cloudflareConfig={cloudflareConfig}
+                        onCloudflareConfigChange={(cfg) => {
+                          setCloudflareConfig(cfg);
+                          updateAdminConfig((prev) => ({
+                            ...prev,
+                            cloudflareWorkerUrl: cfg.workerUrl,
+                            cloudflareEnabled: cfg.enabled,
+                            cloudflareBackupWorkerUrls: cfg.backupWorkerUrls ?? [],
+                          }));
+                          const total = (cfg.workerUrl ? 1 : 0) + (cfg.backupWorkerUrls?.length ?? 0);
+                          setControllerStatus(
+                            cfg.enabled && total > 0
+                              ? `Cloudflare Edge Pool ready (${total} worker${total > 1 ? 's' : ''}). Click Publish to sync Android & Web.`
+                              : 'Cloudflare Edge Relay updated in draft.',
+                          );
+                        }}
+                      />
+                    )}
+
+                    {controllerTab === 'ai' && (
+                      <AdminAiSupportPanel
+                        apiBase={apiBase}
+                        draft={adminConfig}
+                        loginAttempts={adminLoginLogs}
+                        bannedClients={adminBanRecords}
+                        onApplyDraftPatch={(patch, statusNote) => {
+                          updateAdminConfig((prev) => ({ ...prev, ...patch }));
+                          setControllerStatus(statusNote);
+                        }}
+                      />
+                    )}
+
+                    {controllerTab === 'platforms' && (
+                      <AdminPlatformsPanel
+                        draft={adminConfig}
+                        onUpdatePlatform={(platformKey, patch) => {
+                          updateAdminConfig((prev) => {
+                            const current = normalizePlatformControls(prev.platformControls);
+                            return {
+                              ...prev,
+                              platformControls: {
+                                ...current,
+                                [platformKey]: {
+                                  ...current[platformKey],
+                                  ...patch,
+                                },
+                              },
+                            };
+                          });
+                        }}
+                      />
+                    )}
+
+                    {controllerTab === 'backups' && (
+                      <AdminBackupsPanel
+                        draft={adminConfig}
+                        isDesktopApp={Boolean(window.venomElectron?.isDesktopApp)}
+                        onRestoreDraft={(restored, sourceLabel) => {
+                          updateAdminConfig(() => restored);
+                          setControllerStatus(
+                            `Restored "${sourceLabel}" into draft. Click Publish All Changes to deploy live.`,
+                          );
+                        }}
+                      />
+                    )}
+
+                    {controllerTab === 'access' && (
+                      <AdminAccessPanel
+                        apiBase={apiBase}
+                        adminConfig={adminConfig}
+                        adminSession={adminSession}
+                        onAdminSessionChange={(session) => {
+                          setAdminSession(session);
+                          setControllerUnlocked(Boolean(session?.emailVerified));
+                        }}
+                        onUpdateAdminConfig={updateAdminConfig}
+                        onStatus={setControllerStatus}
+                        onBanListChanged={() => setBanCheckVersion((v) => v + 1)}
+                      />
+                    )}
+
+                {controllerTab === 'brand' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="admin-logo-preview-card">
+                      {activeLogoSrc ? (
+                        <img
+                          src={activeLogoSrc}
+                          alt="Custom App Logo Preview"
+                          className="brand-logo-img"
+                          style={{ width: 48, height: 48, borderRadius: 12 }}
+                        />
+                      ) : (
+                        <div
+                          className="brand-logo-img"
+                          style={{
+                            width: 48,
+                            height: 48,
+                            borderRadius: 12,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontWeight: 800,
+                            color: brandAccentColor,
+                          }}
+                        >
+                          A4
+                        </div>
+                      )}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: brandAccentColor }}>
+                          {adminConfig.appDisplayName}
+                        </div>
+                        <div className="card-meta">{adminConfig.promoTeamName}</div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="card-meta" style={{ marginBottom: 6 }}>
+                        Custom App Logo (Upload Image or Cloud HTTPS URL)
+                      </div>
+                      <input
+                        ref={customLogoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        hidden
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const dataUrl = await resizeLogoFileToDataUrl(file);
+                            updateAdminConfig((prev) => ({ ...prev, customLogoDataUrl: dataUrl }));
+                            setControllerStatus(
+                              'Custom app logo uploaded & applied to header, drawer & favicon!',
+                            );
+                          } catch (err) {
+                            setControllerStatus(
+                              err instanceof Error ? err.message : 'Could not process logo image.',
+                            );
+                          }
+                        }}
+                      />
+                      <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                        <button
+                          className="icon-btn primary"
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => customLogoInputRef.current?.click()}
+                        >
+                          <ImagePlus size={14} /> Upload Custom Logo
+                        </button>
+                        <button
+                          className="icon-btn"
+                          title="Clear custom logo"
+                          onClick={() => {
+                            updateAdminConfig((prev) => ({
+                              ...prev,
+                              customLogoDataUrl: '',
+                              customLogoUrl: '',
+                            }));
+                            setControllerStatus('Cleared custom logo; reverted to preset.');
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                      <input
+                        className="field"
+                        value={adminConfig.customLogoUrl}
+                        placeholder="Remote Custom Logo URL (https://...png/jpg)"
+                        onChange={(e) =>
+                          updateAdminConfig((prev) => ({ ...prev, customLogoUrl: e.target.value }))
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <div className="card-meta" style={{ marginBottom: 6 }}>
+                        Logo Style Presets
+                      </div>
+                      <div className="chip-row">
+                        {(
+                          [
+                            ['default', 'Crimson Classic'],
+                            ['cyber_cyan', 'Cyber Cyan'],
+                            ['stealth_gold', 'Stealth Gold'],
+                            ['matrix_green', 'Matrix Green'],
+                          ] as Array<[LogoStyleId, string]>
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            className={`chip ${
+                              adminConfig.activeLogoId === id ? 'secondary-selected' : ''
+                            }`}
+                            onClick={() => {
+                              updateAdminConfig((prev) => ({ ...prev, activeLogoId: id }));
+                              setControllerStatus(`Applied logo preset: ${label}`);
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="card-meta" style={{ marginBottom: 6 }}>
+                        Brand Accent Color
+                      </div>
+                      <div className="accent-swatch-row">
+                        {ACCENT_COLOR_PRESETS.map(({ hex, label }) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            title={`${label} (${hex})`}
+                            className={`accent-swatch-btn ${
+                              adminConfig.accentColorHex.toUpperCase() === hex ? 'selected' : ''
+                            }`}
+                            style={{ background: hex }}
+                            onClick={() =>
+                              updateAdminConfig((prev) => ({ ...prev, accentColorHex: hex }))
+                            }
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          aria-label="Pick custom brand accent color"
+                          value={
+                            /^#[0-9A-Fa-f]{6}$/.test(adminConfig.accentColorHex)
+                              ? adminConfig.accentColorHex
+                              : '#ff2e55'
+                          }
+                          onChange={(e) =>
+                            updateAdminConfig((prev) => ({
+                              ...prev,
+                              accentColorHex: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          style={{
+                            width: 32,
+                            height: 28,
+                            border: 'none',
+                            background: 'none',
+                            cursor: 'pointer',
+                          }}
+                        />
+                        {adminConfig.accentColorHex && (
+                          <button
+                            className="mini-btn"
+                            onClick={() =>
+                              updateAdminConfig((prev) => ({ ...prev, accentColorHex: '' }))
+                            }
+                          >
+                            Default
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <input
+                      className="field"
+                      value={adminConfig.appDisplayName}
+                      placeholder="App Display Name"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, appDisplayName: e.target.value }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.promoTeamName}
+                      placeholder="Promo Team Name"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, promoTeamName: e.target.value }))
+                      }
+                    />
+                    <ToggleSwitch
+                      checked={adminConfig.showWelcomeBanner}
+                      onChange={(checked) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          showWelcomeBanner: checked,
+                        }))
+                      }
+                      label="Show Welcome Banner"
+                      compact
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.welcomeMessage}
+                      placeholder="Welcome banner message"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, welcomeMessage: e.target.value }))
+                      }
+                    />
+                  </div>
+                )}
+
+                {controllerTab === 'features' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="card-meta">
+                      Hide or show any feature immediately, or apply a quick profile. Click
+                      &ldquo;Publish All Changes to Firebase&rdquo; below to push globally.
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => {
+                          updateAdminConfig((prev) => ({
+                            ...prev,
+                            features: { ...DEFAULT_ADMIN_FEATURES },
+                          }));
+                          setControllerStatus('Enabled all 15 features.');
+                        }}
+                      >
+                        Enable All
+                      </button>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => {
+                          updateAdminConfig((prev) => ({
+                            ...prev,
+                            features: {
+                              apkDownloadInDrawer: true,
+                              search: true,
+                              zones: true,
+                              mp4Mode: true,
+                              mp3Mode: true,
+                              backgroundAudio: true,
+                              downloads: false,
+                              aiAssistant: false,
+                              autoDub: false,
+                              sponsorSkip: true,
+                              faceBlur: false,
+                              playlists: false,
+                              queue: false,
+                              offlineLibrary: false,
+                              updateChecker: true,
+                            },
+                          }));
+                          setControllerStatus('Applied Lite / Minimal mode.');
+                        }}
+                      >
+                        Minimal Mode
+                      </button>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: 13 }}>Default Playback Mode</span>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          className={`mini-btn ${
+                            adminConfig.defaultPlaybackMode !== 'MP3' ? 'play' : ''
+                          }`}
+                          onClick={() => {
+                            updateAdminConfig((prev) => ({ ...prev, defaultPlaybackMode: 'MP4' }));
+                            setPlaybackMode('MP4');
+                          }}
+                        >
+                          MP4 Video
+                        </button>
+                        <button
+                          className={`mini-btn ${
+                            adminConfig.defaultPlaybackMode === 'MP3' ? 'play' : ''
+                          }`}
+                          onClick={() => {
+                            updateAdminConfig((prev) => ({ ...prev, defaultPlaybackMode: 'MP3' }));
+                            setPlaybackMode('MP3');
+                          }}
+                        >
+                          MP3 Audio
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      className="field"
+                      value={adminConfig.defaultZoneId}
+                      placeholder="Default Startup Zone ID (e.g. explore, movie_zone)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, defaultZoneId: e.target.value }))
+                      }
+                    />
+                    {ADMIN_FEATURE_LABELS.map(({ key, label }) => (
+                      <ToggleSwitch
+                        key={key}
+                        checked={adminConfig.features[key]}
+                        onChange={(checked) =>
+                          updateAdminConfig((prev) => ({
+                            ...prev,
+                            features: { ...prev.features, [key]: checked },
+                          }))
+                        }
+                        label={label}
+                        compact
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {controllerTab === 'push' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <input
+                      className="field"
+                      value={adminConfig.apkDownloadUrl}
+                      placeholder="APK Download URL (https://...)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, apkDownloadUrl: e.target.value }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.exeDownloadUrl}
+                      placeholder="EXE Download URL (https://...)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({ ...prev, exeDownloadUrl: e.target.value }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.latestVersionLabel}
+                      placeholder="Version Badge (e.g. v2.5.0)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          latestVersionLabel: e.target.value,
+                        }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.minSupportedVersion}
+                      placeholder="Min Supported Version (optional, e.g. 1.0.0)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          minSupportedVersion: e.target.value,
+                        }))
+                      }
+                    />
+                    <ToggleSwitch
+                      checked={adminConfig.showCustomAnnouncement}
+                      onChange={(checked) => {
+                        setAnnouncementDismissed(false);
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          showCustomAnnouncement: checked,
+                        }));
+                      }}
+                      label="Show Live New-Feature Announcement Banner"
+                      compact
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.customAnnouncementTitle}
+                      placeholder="Announcement Title"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          customAnnouncementTitle: e.target.value,
+                        }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.customAnnouncementBody}
+                      placeholder="Announcement Message"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          customAnnouncementBody: e.target.value,
+                        }))
+                      }
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.customAnnouncementUrl}
+                      placeholder="Optional Action URL (https://...)"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          customAnnouncementUrl: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
+
+                {controllerTab === 'security' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <ToggleSwitch
+                      checked={adminConfig.logoChangeLocked}
+                      onChange={(checked) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          logoChangeLocked: checked,
+                        }))
+                      }
+                      label="Block Logo Changes (Firebase Lock)"
+                      compact
+                    />
+                    <ToggleSwitch
+                      checked={adminConfig.maintenanceMode}
+                      onChange={(checked) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          maintenanceMode: checked,
+                        }))
+                      }
+                      label="Maintenance Mode Lock"
+                      compact
+                    />
+                    <input
+                      className="field"
+                      value={adminConfig.maintenanceMessage}
+                      placeholder="Maintenance lock message"
+                      onChange={(e) =>
+                        updateAdminConfig((prev) => ({
+                          ...prev,
+                          maintenanceMessage: e.target.value,
+                        }))
+                      }
+                    />
+                    <div className="card-meta" style={{ fontSize: 12 }}>
+                      Strict Firebase-only security is active: Admin access is verified exclusively through Firebase Authentication &amp; server-side Firestore rules with zero local/hardcoded passwords.
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => {
+                          const json = exportAdminConfigJson(adminConfig);
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(json);
+                          }
+                          const blob = new Blob([json], { type: 'application/json' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'trick-a4if-admin-config.json';
+                          a.click();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+                          setControllerStatus('Exported & copied Admin Config JSON!');
+                        }}
+                      >
+                        <Copy size={12} /> Export JSON
+                      </button>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => setShowAdminJsonImport((v) => !v)}
+                      >
+                        <Upload size={12} /> Import JSON
+                      </button>
+                      <button
+                        className="mini-btn"
+                        title="Reset admin config to factory defaults"
+                        onClick={() => {
+                          updateAdminConfig((prev) => ({
+                            ...DEFAULT_FIREBASE_ADMIN_CONFIG,
+                            adminUid: prev.adminUid,
+                            adminEmail: prev.adminEmail,
+                            allowedAdminEmails: prev.allowedAdminEmails,
+                            features: { ...DEFAULT_ADMIN_FEATURES },
+                          }));
+                          setControllerStatus('Reset admin panel to factory defaults.');
+                        }}
+                      >
+                        <RotateCcw size={12} /> Reset
+                      </button>
+                    </div>
+                    {showAdminJsonImport && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <textarea
+                          className="field"
+                          rows={4}
+                          placeholder="Paste exported Admin Config JSON…"
+                          value={adminJsonDraft}
+                          onChange={(e) => setAdminJsonDraft(e.target.value)}
+                          style={{ height: 'auto', padding: 8, fontFamily: 'monospace', fontSize: 11 }}
+                        />
+                        <button
+                          className="mini-btn play"
+                          onClick={() => {
+                            try {
+                              const next = importAdminConfigJson(adminConfig, adminJsonDraft);
+                              updateAdminConfig(() => next);
+                              setAdminJsonDraft('');
+                              setShowAdminJsonImport(false);
+                              setControllerStatus('Imported Admin Config JSON successfully!');
+                            } catch {
+                              setControllerStatus('Invalid JSON format.');
+                            }
+                          }}
+                        >
+                          Apply Imported JSON
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                  <button
+                    className="icon-btn primary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    disabled={isPublishingAdmin}
+                    onClick={async () => {
+                      if (!adminSession || !adminSession.emailVerified) {
+                        setControllerUnlocked(false);
+                        setControllerStatus(
+                          'Sign in with Google (Firebase Master Admin) to publish globally to Firebase.',
+                        );
+                        return;
+                      }
+                      setIsPublishingAdmin(true);
+                      try {
+                        const published = await publishAdminConfigToFirebase(
+                          adminConfig,
+                          adminSession,
+                        );
+                        setAdminConfig(published);
+                        setControllerStatus(
+                          'Published all features, logo & branding live to Firebase!',
+                        );
+                      } catch (err) {
+                        setControllerStatus(
+                          err instanceof Error ? err.message : 'Firebase publish failed.',
+                        );
+                      } finally {
+                        setIsPublishingAdmin(false);
+                      }
+                    }}
+                  >
+                    {isPublishingAdmin
+                      ? 'Publishing to Firebase…'
+                      : adminSession?.emailVerified
+                        ? `Publish All Changes to Firebase (${adminSession.email})`
+                        : 'Sign In with Google (Firebase Admin) to Publish'}
+                  </button>
+
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      className="mini-btn"
+                      style={{ flex: 1, justifyContent: 'center' }}
+                      disabled={isSyncingAdmin}
+                      onClick={() => syncAdminFromFirebase(true)}
+                    >
+                      <RefreshCw size={12} /> {isSyncingAdmin ? 'Syncing…' : 'Pull from Firebase'}
+                    </button>
+                    {adminSession && (
+                      <button
+                        className="mini-btn"
+                        onClick={async () => {
+                          await signOutMasterAdmin();
+                          setAdminSession(null);
+                          setControllerUnlocked(false);
+                          setControllerStatus('Signed out Master Admin session.');
+                        }}
+                      >
+                        Sign Out
+                      </button>
+                    )}
+                    <button
+                      className="mini-btn"
+                      onClick={() => {
+                        setControllerUnlocked(false);
+                        setAdminSidebarOpen(false);
+                        setControllerStatus('Controller re-locked.');
+                      }}
+                    >
+                      Lock
+                    </button>
+                  </div>
+                </div>
+                </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showUpdateModal && appUpdate.manifest && (
+        <div
+          className="drawer-backdrop"
+          style={{ alignItems: 'center', justifyContent: 'center' }}
+          onClick={() => setShowUpdateModal(false)}
+        >
+          <div
+            style={{
+              width: 'min(420px, 92vw)',
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 16,
+              padding: 18,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>
+                {appUpdate.isUpdateAvailable
+                  ? `Update v${appUpdate.manifest.version} Available`
+                  : `${appUpdate.manifest.appName} v${appUpdate.manifest.version}`}
+              </strong>
+              <button className="mini-btn" onClick={() => setShowUpdateModal(false)}>
+                <X size={13} />
+              </button>
+            </div>
+            <div className="card-meta">
+              Installed: v{appUpdate.currentVersion} • Latest: v{appUpdate.manifest.version}
+              {appUpdate.manifest.releaseDate ? ` • ${appUpdate.manifest.releaseDate}` : ''}
+            </div>
+            {appUpdate.manifest.releaseNotes.length > 0 && (
+              <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
+                {appUpdate.manifest.releaseNotes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <button
+                className="icon-btn primary"
+                onClick={() =>
+                  handleDownloadInstallerUrl(
+                    appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
+                  )
+                }
+              >
+                <Monitor size={15} /> Download Windows EXE Installer
+              </button>
+              {appUpdate.manifest.exePortableUrl && (
+                <button
+                  className="icon-btn"
+                  onClick={() =>
+                    handleDownloadInstallerUrl(appUpdate.manifest!.exePortableUrl!)
+                  }
+                >
+                  <Download size={15} /> Download Windows Portable EXE
+                </button>
+              )}
+              <button
+                className="icon-btn"
+                onClick={() =>
+                  handleDownloadInstallerUrl(
+                    appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
+                  )
+                }
+              >
+                <Smartphone size={15} /> Download Android APK
+              </button>
+              <button
+                className="mini-btn"
+                style={{ justifyContent: 'center' }}
+                disabled={appUpdate.isChecking}
+                onClick={() => checkForUpdates(true)}
+              >
+                <RefreshCw size={12} />{' '}
+                {appUpdate.isChecking ? 'Checking…' : 'Check for Updates'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {addToPlaylistTarget && (
+        <div
+          className="drawer-backdrop"
+          style={{ alignItems: 'center', justifyContent: 'center' }}
+          onClick={() => setAddToPlaylistTarget(null)}
+        >
+          <div
+            style={{
+              width: 'min(360px, 92vw)',
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 16,
+              padding: 16,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <strong>Add to Playlist</strong>
+            <div className="card-meta">{addToPlaylistTarget.title}</div>
+            {playlists.map((pl) => (
+              <button
+                key={pl.id}
+                className="icon-btn"
+                onClick={() => {
+                  setPlaylists((prev) =>
+                    prev.map((p) =>
+                      p.id === pl.id && !p.items.some((x) => x.id === addToPlaylistTarget.id)
+                        ? { ...p, items: [...p.items, addToPlaylistTarget] }
+                        : p,
+                    ),
+                  );
+                  setStatusBanner(`Added to playlist "${pl.name}".`);
+                  setAddToPlaylistTarget(null);
+                }}
+              >
+                {pl.name} ({pl.items.length})
+              </button>
+            ))}
+            <button
+              className="icon-btn primary"
+              onClick={() => {
+                const name = window.prompt('New playlist name:', 'Favorites');
+                if (name && name.trim()) {
+                  setPlaylists((prev) => [
+                    {
+                      id: `pl_${Date.now()}`,
+                      name: name.trim(),
+                      createdAt: Date.now(),
+                      items: [addToPlaylistTarget],
+                    },
+                    ...prev,
+                  ]);
+                  setStatusBanner(`Created "${name.trim()}" and added video.`);
+                  setAddToPlaylistTarget(null);
+                }
+              }}
+            >
+              <Plus size={14} /> Create New Playlist
+            </button>
+          </div>
+        </div>
+      )}
+
+      {safety.eyeWarmth > 0.01 && (
+        <div className="eye-warmth-overlay" style={{ opacity: safety.eyeWarmth }} />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,3441 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.AiAssistantClient
+import com.example.data.AppDatabase
+import com.example.data.AppUpdateService
+import com.example.data.MediaApiClient
+import com.example.data.OfflineMediaEntity
+import com.example.data.OfflineMediaRepository
+import com.example.data.PlaylistRepository
+import com.example.data.PlaylistWithItems
+import com.example.data.SettingsDataStore
+import com.example.data.WatchHistoryEntity
+import com.example.firebase.GeminiAiService
+import com.example.data.AiIntent
+import com.example.model.AiChatMessage
+import com.example.model.AiConfig
+import com.example.model.AppLanguage
+import com.example.model.AppUpdateState
+import com.example.model.AutoDubState
+import com.example.model.BackgroundPlaybackState
+import com.example.model.CountryFilter
+import com.example.model.DownloadQuality
+import com.example.model.DubVoiceGender
+import com.example.model.DubbingLanguage
+import com.example.model.DurationFilter
+import com.example.model.FaceBlurMode
+import com.example.model.MainTab
+import com.example.model.MediaItem
+import com.example.model.MediaSource
+import com.example.model.PlaybackMode
+import com.example.model.SafetySettings
+import com.example.model.SearchSortOption
+import com.example.model.SponsorSegment
+import com.example.model.VideoSummaryState
+import com.example.service.BackgroundAudioController
+import com.example.service.BackgroundAudioEvent
+import com.example.util.DownloadFormatResolver
+import com.example.util.UrlSecurity
+import com.example.util.ZoneCatalog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+data class TubeUiState(
+    val activeTab: MainTab = MainTab.EXPLORE,
+    val activeZoneId: String = "explore",
+    val searchQuery: String = "",
+    val correctedSearchQuery: String = "",
+    val originalSearchQuery: String = "",
+    val searchSuggestions: List<String> = emptyList(),
+    val liveSearchSuggestions: List<String> = emptyList(),
+    val isFetchingLiveSuggestions: Boolean = false,
+    val isSearchActive: Boolean = false,
+    val durationFilter: DurationFilter = DurationFilter.ALL,
+    val searchSort: SearchSortOption = SearchSortOption.MOST_RELEVANT,
+    val rawFeed: List<MediaItem> = emptyList(),
+    val isLoadingFeed: Boolean = false,
+    val isLoadingMoreFeed: Boolean = false,
+    val hasMoreFeed: Boolean = true,
+    val feedContinuationToken: String = "",
+    val feedPage: Int = 0,
+    val feedRefreshSeed: Int = 0,
+    val feedSourceLabel: String = "",
+    val feedError: String? = null,
+    val currentMedia: MediaItem? = null,
+    val directStreamFailedVideoId: String? = null,
+    val isDirectStreamLoading: Boolean = false,
+    val playbackMode: PlaybackMode = PlaybackMode.MP4,
+    val sponsorSegments: List<SponsorSegment> = emptyList(),
+    val isMiniPlayer: Boolean = false,
+    val upNextQueue: List<MediaItem> = emptyList(),
+    val shuffleOffline: Boolean = false,
+    val statusBanner: String? = null,
+    val lastDownloadedMedia: MediaItem? = null,
+    val isDownloading: Boolean = false,
+    val selectedPlaylistId: Long? = null,
+    val addToPlaylistTarget: MediaItem? = null,
+    val sleepTimerRemainingSec: Int? = null,
+    val autoDubState: AutoDubState = AutoDubState(),
+    val videoSummaryState: VideoSummaryState = VideoSummaryState(),
+    val aiMessages: List<AiChatMessage> = emptyList(),
+    val isAiLoading: Boolean = false,
+    val aiError: String? = null,
+    val mirrorProbeStatus: com.example.data.MirrorProbeStatus = com.example.data.MirrorProbeStatus()
+)
+
+/**
+ * Atomic, session-guarded pagination tracker for Android feeds.
+ * Prevents stale `loadMoreFeed()` responses from overwriting a newer zone/search/refresh
+ * and keeps `continuationToken`, `page`, and `seenIds` strictly synchronized across pages.
+ */
+internal class FeedPaginationTracker {
+    data class SessionStart(
+        val sessionId: Long,
+        val refreshSeed: Int
+    )
+
+    data class LoadMoreLease(
+        val sessionId: Long,
+        val nextPage: Int,
+        val continuationToken: String,
+        val refreshSeed: Int,
+        val isTrending: Boolean,
+        val searchHint: String?,
+        val sortOption: SearchSortOption,
+        val seenIdsSnapshot: MutableSet<String>
+    )
+
+    data class CommitResult(
+        val applied: Boolean,
+        val continuationToken: String,
+        val page: Int,
+        val hasMore: Boolean
+    )
+
+    private val sessionCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private var activeSessionId: Long = 0L
+    private var page: Int = 0
+    private var continuationToken: String = ""
+    private var hasMore: Boolean = true
+    private var isLoadingInitial: Boolean = false
+    private var isLoadingMore: Boolean = false
+    private var refreshSeed: Int = ((System.currentTimeMillis() % 90000L).toInt() + 1)
+    private var isTrending: Boolean = true
+    private var searchHint: String? = null
+    private var sortOption: SearchSortOption = SearchSortOption.MOST_RELEVANT
+    private var isZoneBrowse: Boolean = false
+    private val seenIds = LinkedHashSet<String>()
+    private val recentRefreshSeenIds = LinkedHashSet<String>()
+    private var relatedAnchorCursor: Int = 0
+
+    @Synchronized
+    fun recordPreviousFeedForRefresh(items: List<MediaItem>) {
+        items.forEach { if (it.id.isNotBlank()) recentRefreshSeenIds.add(it.id) }
+        if (recentRefreshSeenIds.size > 160) {
+            val keep = recentRefreshSeenIds.toList().takeLast(120)
+            recentRefreshSeenIds.clear()
+            recentRefreshSeenIds.addAll(keep)
+        }
+    }
+
+    @Synchronized
+    fun filterFreshForRefresh(items: List<MediaItem>): List<MediaItem> {
+        if (recentRefreshSeenIds.isEmpty() || items.isEmpty()) return items
+        val unseen = items.filter { it.id !in recentRefreshSeenIds }
+        return when {
+            unseen.size >= 4 -> unseen
+            unseen.isNotEmpty() -> unseen + items.filter { it.id in recentRefreshSeenIds }
+            else -> {
+                recentRefreshSeenIds.clear()
+                items
+            }
+        }
+    }
+
+    @Synchronized
+    fun nextRelatedAnchors(allIds: List<String>, count: Int = 3): List<String> {
+        val valid = allIds.filter { it.length == 11 }.distinct()
+        if (valid.isEmpty()) return emptyList()
+        val takeCount = minOf(count, valid.size)
+        val out = mutableListOf<String>()
+        for (i in 0 until takeCount) {
+            val idx = ((valid.size - 1 - ((relatedAnchorCursor + i) % valid.size)) + valid.size) % valid.size
+            out.add(valid[idx])
+        }
+        relatedAnchorCursor = (relatedAnchorCursor + takeCount) % valid.size
+        return out
+    }
+
+    @Synchronized
+    fun beginNewSession(
+        isTrending: Boolean,
+        searchHint: String?,
+        sortOption: SearchSortOption,
+        isZoneBrowse: Boolean,
+        isRefresh: Boolean
+    ): SessionStart {
+        val id = sessionCounter.incrementAndGet()
+        activeSessionId = id
+        val effectiveRefreshSeed = when {
+            isRefresh -> {
+                refreshSeed += 1
+                refreshSeed
+            }
+            isTrending || isZoneBrowse -> {
+                recentRefreshSeenIds.clear()
+                refreshSeed
+            }
+            else -> {
+                recentRefreshSeenIds.clear()
+                0
+            }
+        }
+        page = 0
+        continuationToken = ""
+        hasMore = true
+        isLoadingInitial = true
+        isLoadingMore = false
+        relatedAnchorCursor = 0
+        this.isTrending = isTrending
+        this.searchHint = searchHint
+        this.sortOption = sortOption
+        this.isZoneBrowse = isZoneBrowse
+        seenIds.clear()
+        return SessionStart(sessionId = id, refreshSeed = effectiveRefreshSeed)
+    }
+
+    @Synchronized
+    fun isSessionActive(sessionId: Long): Boolean = sessionId == activeSessionId
+
+    @Synchronized
+    fun commitInitialPage(
+        sessionId: Long,
+        items: List<MediaItem>,
+        nextContinuation: String,
+        hasMore: Boolean
+    ): CommitResult {
+        if (sessionId != activeSessionId) {
+            return CommitResult(false, "", 0, false)
+        }
+        seenIds.clear()
+        items.forEach { if (it.id.isNotBlank()) seenIds.add(it.id) }
+        this.page = 0
+        this.continuationToken = nextContinuation.trim()
+        this.hasMore = hasMore
+        this.isLoadingInitial = false
+        this.isLoadingMore = false
+        return CommitResult(true, this.continuationToken, 0, hasMore)
+    }
+
+    @Synchronized
+    fun failInitialSession(sessionId: Long) {
+        if (sessionId == activeSessionId) {
+            isLoadingInitial = false
+            isLoadingMore = false
+        }
+    }
+
+    @Synchronized
+    fun tryBeginLoadMore(maxPage: Int = 40): LoadMoreLease? {
+        if (activeSessionId == 0L || isLoadingInitial || isLoadingMore || !hasMore) return null
+        if (page >= maxPage) {
+            hasMore = false
+            return null
+        }
+        isLoadingMore = true
+        return LoadMoreLease(
+            sessionId = activeSessionId,
+            nextPage = page + 1,
+            continuationToken = continuationToken,
+            refreshSeed = refreshSeed,
+            isTrending = isTrending,
+            searchHint = searchHint,
+            sortOption = sortOption,
+            seenIdsSnapshot = LinkedHashSet(seenIds)
+        )
+    }
+
+    @Synchronized
+    fun commitLoadMorePage(
+        sessionId: Long,
+        addedItems: List<MediaItem>,
+        nextContinuation: String,
+        effectivePage: Int,
+        hasMore: Boolean
+    ): CommitResult {
+        if (sessionId != activeSessionId) {
+            return CommitResult(false, "", 0, false)
+        }
+        addedItems.forEach { if (it.id.isNotBlank()) seenIds.add(it.id) }
+        this.page = effectivePage
+        this.continuationToken = nextContinuation.trim()
+        this.hasMore = hasMore
+        this.isLoadingMore = false
+        return CommitResult(true, this.continuationToken, effectivePage, hasMore)
+    }
+
+    @Synchronized
+    fun releaseLoadMore(sessionId: Long) {
+        if (sessionId == activeSessionId) {
+            isLoadingMore = false
+        }
+    }
+
+    @Synchronized
+    fun currentContinuationToken(): String = continuationToken
+
+    @Synchronized
+    fun currentPage(): Int = page
+}
+
+class TubeViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = AppDatabase.getInstance(application)
+    private val settingsStore = SettingsDataStore(application)
+    private val offlineRepo = OfflineMediaRepository(db.offlineMediaDao())
+    private val playlistRepo = PlaylistRepository(db.playlistDao())
+    private val watchHistoryDao = db.watchHistoryDao()
+    private val mediaApi = MediaApiClient()
+    private val aiClient = AiAssistantClient()
+    private val geminiDubService = GeminiAiService()
+    private val appUpdateService = AppUpdateService()
+    private val videoSummaryCache = ConcurrentHashMap<String, VideoSummaryState>()
+
+    val mediaApiClient: MediaApiClient get() = mediaApi
+    val freeAiClient: AiAssistantClient get() = aiClient
+
+    fun configureCloudflareEdge(
+        url: String,
+        enabled: Boolean,
+        backupUrls: List<String> = emptyList()
+    ) {
+        mediaApi.configureCloudflareEdge(url, enabled, backupUrls)
+    }
+
+    private val _uiState = MutableStateFlow(TubeUiState())
+    val uiState: StateFlow<TubeUiState> = _uiState.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow(
+        AppUpdateState(
+            currentVersion = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE
+        )
+    )
+    val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
+
+    val safetySettings: StateFlow<SafetySettings> = settingsStore.safetySettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SafetySettings())
+
+    val aiConfig: StateFlow<AiConfig> = settingsStore.aiConfigFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiConfig())
+
+    val customTopicLock: StateFlow<String> = settingsStore.customTopicLockFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    val offlineMedia: StateFlow<List<OfflineMediaEntity>> = offlineRepo.offlineMediaFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val playlists: StateFlow<List<PlaylistWithItems>> = playlistRepo.playlistsWithItemsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val watchHistory: StateFlow<List<WatchHistoryEntity>> = watchHistoryDao.observeRecent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val backgroundPlayback: StateFlow<BackgroundPlaybackState> = BackgroundAudioController.state
+
+    private var feedJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private val paginationTracker = FeedPaginationTracker()
+    private var topicDebounceJob: Job? = null
+    private var liveSuggestJob: Job? = null
+    private var aiJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var dubJob: Job? = null
+    private var summaryJob: Job? = null
+    private var sponsorJob: Job? = null
+    private var updateJob: Job? = null
+    private var periodicUpdateJob: Job? = null
+    private var mp3EngineJob: Job? = null
+    private var directStreamJob: Job? = null
+    private var startupWarmupJob: Job? = null
+    private var feedPrefetchJob: Job? = null
+    private var activeDirectStreamVideoId: String? = null
+    private var dismissedUpdateVersion: String? = null
+    private var lastBackgroundMedia: MediaItem? = null
+    private var customAiTrainingNotes: String = ""
+
+    fun updateAdminTrainingNotes(notes: String) {
+        customAiTrainingNotes = notes.trim().take(3000)
+    }
+
+    init {
+        hydrateCachedExploreFeed()
+        startBackgroundStartupPrewarm()
+        loadExploreFeed()
+        startPeriodicUpdateChecks()
+        viewModelScope.launch {
+            settingsStore.safetySettingsFlow.collect { safety ->
+                if (_uiState.value.searchQuery.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            liveSearchSuggestions = ZoneCatalog.countryTrendingSuggestions(
+                                countryFilter = safety.countryFilter,
+                                safety = safety
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        observeBackgroundAudioEvents()
+    }
+
+    private fun exploreCacheFile(): File =
+        File(getApplication<Application>().cacheDir, "explore_feed_cache_v1.json")
+
+    internal fun hydrateCachedExploreFeed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = readExploreFeedCache(exploreCacheFile())
+            if (cached.isNotEmpty() && _uiState.value.rawFeed.isEmpty() && !_uiState.value.isSearchActive) {
+                _uiState.update { state ->
+                    if (state.rawFeed.isNotEmpty() || state.isSearchActive) state
+                    else state.copy(
+                        rawFeed = cached,
+                        isLoadingFeed = false,
+                        feedSourceLabel = "instant_cache"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startBackgroundStartupPrewarm() {
+        startupWarmupJob?.cancel()
+        startupWarmupJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                mediaApi.warmUpStartupNetwork()
+            }
+        }
+    }
+
+    private fun prefetchTopFeedStreamsInBackground(items: List<MediaItem>) {
+        feedPrefetchJob?.cancel()
+        val candidates = items
+            .filter { item ->
+                item.source == MediaSource.YOUTUBE &&
+                    UrlSecurity.isValidYouTubeId(item.id) &&
+                    !item.durationText.equals("LIVE", ignoreCase = true)
+            }
+            .take(3)
+        if (candidates.isEmpty()) return
+        feedPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
+            for (candidate in candidates) {
+                if (mediaApi.hasCachedStreamFor(candidate.id)) continue
+                runCatching {
+                    mediaApi.fetchDirectStreams(
+                        videoId = candidate.id,
+                        fastStartup = true,
+                        preferAudioOnly = false,
+                        forceFresh = false
+                    )
+                }
+                delay(350L)
+            }
+        }
+    }
+
+    private fun observeBackgroundAudioEvents() {
+        viewModelScope.launch {
+            BackgroundAudioController.events.collect { event ->
+                when (event) {
+                    BackgroundAudioEvent.COMPLETED -> {
+                        if (_uiState.value.currentMedia != null) {
+                            onVideoEnded()
+                        } else if (
+                            safetySettings.value.autoQueue ||
+                            _uiState.value.upNextQueue.isNotEmpty() ||
+                            lastBackgroundMedia?.source == MediaSource.OFFLINE_LOCAL
+                        ) {
+                            playNextInBackgroundOnly()
+                        } else {
+                            stopBackgroundPlay()
+                        }
+                    }
+                    BackgroundAudioEvent.NEXT -> {
+                        if (_uiState.value.currentMedia != null) {
+                            playNext()
+                        } else {
+                            playNextInBackgroundOnly()
+                        }
+                    }
+                    BackgroundAudioEvent.PREVIOUS -> {
+                        val bgPosMs = backgroundPlayback.value.positionMs
+                        if (bgPosMs > 3000L) {
+                            BackgroundAudioController.seekTo(getApplication(), 0L)
+                            return@collect
+                        }
+                        val activeBgId = backgroundPlayback.value.mediaId
+                        val current = _uiState.value.currentMedia
+                        val keepOpen = current != null && _uiState.value.playbackMode == PlaybackMode.MP3
+                        val targetId = current?.id ?: activeBgId
+                        val prevItem: MediaItem? = if (
+                            (current?.source == MediaSource.OFFLINE_LOCAL || lastBackgroundMedia?.source == MediaSource.OFFLINE_LOCAL) &&
+                            offlineMedia.value.isNotEmpty()
+                        ) {
+                            val list = offlineMedia.value
+                            val idx = list.indexOfFirst { it.id == targetId }
+                            val prevIdx = if (idx > 0) idx - 1 else list.lastIndex
+                            list[prevIdx].toMediaItem()
+                        } else {
+                            val visibleFeed = getFilteredFeed()
+                            if (visibleFeed.isNotEmpty()) {
+                                val idx = visibleFeed.indexOfFirst { it.id == targetId }
+                                val prevIdx = if (idx > 0) idx - 1 else visibleFeed.lastIndex
+                                visibleFeed[prevIdx]
+                            } else current ?: lastBackgroundMedia
+                        }
+                        if (prevItem != null) {
+                            recordWatchHistory(prevItem)
+                            if (keepOpen) {
+                                _uiState.update {
+                                    it.copy(
+                                        currentMedia = prevItem,
+                                        directStreamFailedVideoId = null,
+                                        sponsorSegments = emptyList()
+                                    )
+                                }
+                            }
+                            startMp3BackgroundEngine(prevItem, keepPlayerOpen = keepOpen, startPositionMs = 0L)
+                        } else {
+                            BackgroundAudioController.seekTo(getApplication(), 0L)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun playNextInBackgroundOnly() {
+        val state = _uiState.value
+        val activeBgId = backgroundPlayback.value.mediaId
+        val nextItem: MediaItem? = when {
+            state.upNextQueue.isNotEmpty() -> {
+                val first = state.upNextQueue.first()
+                _uiState.update { it.copy(upNextQueue = it.upNextQueue.drop(1)) }
+                first
+            }
+            lastBackgroundMedia?.source == MediaSource.OFFLINE_LOCAL && offlineMedia.value.isNotEmpty() -> {
+                val offlineList = offlineMedia.value
+                val curIdx = offlineList.indexOfFirst { it.id == activeBgId }
+                val nextIdx = if (state.shuffleOffline) {
+                    offlineList.indices.random()
+                } else {
+                    (curIdx + 1) % offlineList.size
+                }
+                offlineList[nextIdx].toMediaItem()
+            }
+            else -> {
+                val visibleFeed = getFilteredFeed()
+                if (visibleFeed.isNotEmpty()) {
+                    val curIdx = visibleFeed.indexOfFirst { it.id == activeBgId }
+                    visibleFeed[(curIdx + 1) % visibleFeed.size]
+                } else null
+            }
+        }
+        if (nextItem != null) {
+            recordWatchHistory(nextItem)
+            startMp3BackgroundEngine(nextItem, keepPlayerOpen = false, startPositionMs = 0L)
+        } else {
+            stopBackgroundPlay()
+        }
+    }
+
+    private fun startPeriodicUpdateChecks() {
+        periodicUpdateJob?.cancel()
+        periodicUpdateJob = viewModelScope.launch {
+            dismissedUpdateVersion = settingsStore.dismissedUpdateVersionFlow.firstOrNull()
+            val savedLastCheck = settingsStore.lastUpdateCheckMsFlow.firstOrNull()
+            if (savedLastCheck != null) {
+                _appUpdateState.update { it.copy(lastCheckedAtMs = savedLastCheck) }
+            }
+            kotlinx.coroutines.delay(1500L)
+            var consecutiveFailures = 0
+            while (true) {
+                val succeeded = runVersionCheckInternal(manual = false)
+                val nextDelayMs = if (succeeded) {
+                    consecutiveFailures = 0
+                    PERIODIC_UPDATE_INTERVAL_MS
+                } else {
+                    consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(6)
+                    val backoffMs = RETRY_BACKOFF_BASE_MS shl (consecutiveFailures - 1)
+                    backoffMs.coerceAtMost(PERIODIC_UPDATE_INTERVAL_MS)
+                }
+                kotlinx.coroutines.delay(nextDelayMs)
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (!manual && updateJob?.isActive == true) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            runVersionCheckInternal(manual = manual)
+        }
+    }
+
+    private suspend fun runVersionCheckInternal(manual: Boolean): Boolean {
+        if (manual) {
+            dismissedUpdateVersion = null
+            settingsStore.saveDismissedUpdateVersion(null)
+        }
+        _appUpdateState.update {
+            it.copy(
+                isChecking = true,
+                errorMessage = null,
+                statusMessage = if (manual) "Checking official server for updates…" else it.statusMessage,
+                bannerDismissed = if (manual) false else it.bannerDismissed
+            )
+        }
+        val current = _appUpdateState.value
+        val result = appUpdateService.checkForUpdate(
+            currentVersion = current.currentVersion,
+            currentVersionCode = current.currentVersionCode
+        )
+        return if (result.ok && result.manifest != null) {
+            val nowMs = System.currentTimeMillis()
+            settingsStore.saveLastUpdateCheckMs(nowMs)
+            val keepDismissed =
+                !manual && !result.manifest.mandatory && dismissedUpdateVersion == result.manifest.version
+            _appUpdateState.update {
+                it.copy(
+                    isChecking = false,
+                    isUpdateAvailable = result.isUpdateAvailable,
+                    manifest = result.manifest,
+                    errorMessage = null,
+                    lastCheckedAtMs = nowMs,
+                    bannerDismissed = keepDismissed,
+                    statusMessage = if (result.isUpdateAvailable) {
+                        "New version v${result.manifest.version} is available!"
+                    } else {
+                        "You are on the latest version (v${current.currentVersion})."
+                    }
+                )
+            }
+            if (manual && result.isUpdateAvailable) {
+                _uiState.update {
+                    it.copy(statusBanner = "Update v${result.manifest.version} available — tap What's New.")
+                }
+            }
+            true
+        } else {
+            _appUpdateState.update {
+                it.copy(
+                    isChecking = false,
+                    errorMessage = if (manual) result.error else null,
+                    statusMessage = if (manual) null else it.statusMessage
+                )
+            }
+            false
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        val version = _appUpdateState.value.manifest?.version
+        dismissedUpdateVersion = version
+        _appUpdateState.update { it.copy(bannerDismissed = true) }
+        viewModelScope.launch {
+            settingsStore.saveDismissedUpdateVersion(version)
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { state ->
+            state.copy(
+                activeTab = tab,
+                // Auto-minimize expanded player when switching to Queue/Offline/AI Bot so it never covers tab content
+                isMiniPlayer = if (tab != MainTab.EXPLORE && state.currentMedia != null) true else state.isMiniPlayer
+            )
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        val safety = safetySettings.value
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                isSearchActive = if (query.isBlank()) false else it.isSearchActive,
+                liveSearchSuggestions = if (query.isBlank()) {
+                    ZoneCatalog.countryTrendingSuggestions(safety.countryFilter, safety)
+                } else {
+                    it.liveSearchSuggestions
+                },
+                isFetchingLiveSuggestions = query.trim().length >= 2
+            )
+        }
+        liveSuggestJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _uiState.update {
+                it.copy(
+                    liveSearchSuggestions = ZoneCatalog.countryTrendingSuggestions(safety.countryFilter, safety),
+                    isFetchingLiveSuggestions = false
+                )
+            }
+            return
+        }
+        liveSuggestJob = viewModelScope.launch {
+            delay(220L)
+            val currentSafety = safetySettings.value
+            val suggestions = runCatching {
+                mediaApi.fetchLiveSuggestions(
+                    query = trimmed,
+                    countryFilter = currentSafety.countryFilter,
+                    safety = currentSafety,
+                    hl = currentSafety.appLanguage.code
+                )
+            }.getOrDefault(ZoneCatalog.countryTrendingSuggestions(currentSafety.countryFilter, currentSafety))
+            if (_uiState.value.searchQuery.trim() == trimmed) {
+                _uiState.update {
+                    it.copy(
+                        liveSearchSuggestions = suggestions,
+                        isFetchingLiveSuggestions = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshCountrySuggestions() {
+        val safety = safetySettings.value
+        val q = _uiState.value.searchQuery.trim()
+        if (q.length < 2) {
+            _uiState.update {
+                it.copy(
+                    liveSearchSuggestions = ZoneCatalog.countryTrendingSuggestions(safety.countryFilter, safety),
+                    isFetchingLiveSuggestions = false
+                )
+            }
+        } else {
+            updateSearchQuery(q)
+        }
+    }
+
+    fun clearSearch() {
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                correctedSearchQuery = "",
+                originalSearchQuery = "",
+                searchSuggestions = emptyList(),
+                isSearchActive = false,
+                durationFilter = DurationFilter.ALL,
+                searchSort = SearchSortOption.MOST_RELEVANT
+            )
+        }
+        selectZone(_uiState.value.activeZoneId)
+    }
+
+    fun setDurationFilter(filter: DurationFilter) {
+        _uiState.update { it.copy(durationFilter = filter) }
+    }
+
+    fun setSearchSort(sort: SearchSortOption) {
+        _uiState.update { it.copy(searchSort = sort) }
+        val q = _uiState.value.searchQuery.trim()
+        if (q.isNotEmpty()) {
+            fetchSearchFeed(q, sort)
+        }
+    }
+
+    fun resetSearchFilters() {
+        val hadNonDefaultSort = _uiState.value.searchSort != SearchSortOption.MOST_RELEVANT
+        val hadCountryOrVerified = safetySettings.value.countryFilter != CountryFilter.ALL ||
+            safetySettings.value.verifiedOnly
+        if (hadCountryOrVerified) {
+            updateSafety {
+                it.copy(
+                    countryFilter = CountryFilter.ALL,
+                    verifiedOnly = false
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                durationFilter = DurationFilter.ALL,
+                searchSort = SearchSortOption.MOST_RELEVANT
+            )
+        }
+        val q = _uiState.value.searchQuery.trim()
+        if ((hadNonDefaultSort || hadCountryOrVerified) && q.isNotEmpty()) {
+            fetchSearchFeed(q, SearchSortOption.MOST_RELEVANT)
+        }
+    }
+
+    fun submitSearch() {
+        val q = _uiState.value.searchQuery.trim()
+        if (q.isEmpty()) {
+            clearSearch()
+            return
+        }
+        runUserSearchQuery(
+            rawQuery = q,
+            isVoiceQuery = false,
+            voiceAlternatives = emptyList(),
+            exactOnly = false
+        )
+    }
+
+    fun submitVoiceSearch(alternatives: List<String>) {
+        val cleaned = alternatives.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val primary = cleaned.firstOrNull() ?: return
+        _uiState.update {
+            it.copy(
+                searchQuery = primary,
+                activeTab = MainTab.EXPLORE,
+                isSearchActive = true
+            )
+        }
+        runUserSearchQuery(
+            rawQuery = primary,
+            isVoiceQuery = true,
+            voiceAlternatives = cleaned.drop(1).take(4),
+            exactOnly = false
+        )
+    }
+
+    fun searchExactOriginalQuery(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                searchQuery = q,
+                correctedSearchQuery = "",
+                originalSearchQuery = q,
+                activeTab = MainTab.EXPLORE,
+                isSearchActive = true
+            )
+        }
+        runUserSearchQuery(
+            rawQuery = q,
+            isVoiceQuery = false,
+            voiceAlternatives = emptyList(),
+            exactOnly = true
+        )
+    }
+
+    private fun runUserSearchQuery(
+        rawQuery: String,
+        isVoiceQuery: Boolean,
+        voiceAlternatives: List<String>,
+        exactOnly: Boolean
+    ) {
+        val safety = safetySettings.value
+        val effectiveZoneId = when {
+            safety.lockedCategoryId.isNotBlank() -> safety.lockedCategoryId.trim()
+            safety.islamicMode -> "islamic_zone"
+            safety.kidsZone -> "cartoon_zone"
+            else -> "explore"
+        }
+        val isDirectYoutubeId = mediaApi.extractDirectVideoId(rawQuery) != null
+        if (!isDirectYoutubeId) {
+            val safetyCheck = ZoneCatalog.validateSafetySearchQuery(rawQuery, safety, effectiveZoneId)
+            if (!safetyCheck.allowed) {
+                feedJob?.cancel()
+                loadMoreJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        activeTab = MainTab.EXPLORE,
+                        activeZoneId = effectiveZoneId,
+                        isSearchActive = true,
+                        isMiniPlayer = if (it.currentMedia != null) true else it.isMiniPlayer,
+                        correctedSearchQuery = "",
+                        originalSearchQuery = rawQuery,
+                        searchSuggestions = emptyList(),
+                        rawFeed = emptyList(),
+                        isLoadingFeed = false,
+                        isLoadingMoreFeed = false,
+                        hasMoreFeed = false,
+                        feedContinuationToken = "",
+                        feedError = safetyCheck.reason,
+                        statusBanner = safetyCheck.reason
+                    )
+                }
+                return
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeTab = MainTab.EXPLORE,
+                activeZoneId = effectiveZoneId,
+                isSearchActive = true,
+                // Auto-minimize any playing video so search results open cleanly without stopping playback
+                isMiniPlayer = if (it.currentMedia != null) true else it.isMiniPlayer
+            )
+        }
+        fetchSearchFeed(
+            query = rawQuery,
+            sortOption = _uiState.value.searchSort,
+            isVoiceQuery = isVoiceQuery,
+            voiceAlternatives = voiceAlternatives,
+            exactOnly = exactOnly
+        )
+    }
+
+    fun selectZone(zoneId: String) {
+        val safety = safetySettings.value
+        val lockedId = safety.lockedCategoryId.trim()
+        val normalizedZoneId = if (zoneId == "b_farak") "b_praak" else zoneId
+        if (lockedId.isNotBlank() && normalizedZoneId != lockedId) {
+            val lockedZone = ZoneCatalog.findById(lockedId)
+            _uiState.update {
+                it.copy(
+                    activeZoneId = lockedId,
+                    statusBanner = "Category Lock ON: Only \"${lockedZone.label}\" is allowed. Unlock in Zones to switch."
+                )
+            }
+            return
+        }
+        if (safety.islamicMode && normalizedZoneId != "explore" && !ZoneCatalog.findById(normalizedZoneId).isIslamic) {
+            _uiState.update {
+                it.copy(statusBanner = "Islamic Mode is ON — showing Islamic & Waz categories only.")
+            }
+            return
+        }
+        if (safety.kidsZone && normalizedZoneId != "explore" && !ZoneCatalog.findById(normalizedZoneId).isKidsSafe) {
+            _uiState.update {
+                it.copy(statusBanner = "Kids Safe Zone is ON — showing Kids & Cartoon categories only.")
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeZoneId = normalizedZoneId,
+                activeTab = MainTab.EXPLORE,
+                searchQuery = "",
+                correctedSearchQuery = "",
+                originalSearchQuery = "",
+                searchSuggestions = emptyList(),
+                isSearchActive = false,
+                selectedPlaylistId = null,
+                // Keep playing media alive in mini-player when user switches category/zone to browse
+                isMiniPlayer = if (it.currentMedia != null) true else it.isMiniPlayer
+            )
+        }
+        val topic = customTopicLock.value.trim()
+        if (normalizedZoneId == "explore" && topic.isEmpty()) {
+            val restoredSafety = if (!safety.isLocked && safety.countryFilter != CountryFilter.ALL) {
+                val updated = safety.copy(countryFilter = CountryFilter.ALL)
+                viewModelScope.launch { settingsStore.saveSafetySettings(updated) }
+                updated
+            } else {
+                safety
+            }
+            loadExploreFeed(safetyOverride = restoredSafety)
+        } else {
+            val zone = ZoneCatalog.findById(normalizedZoneId)
+            val combined = listOf(topic, zone.query).filter { it.isNotBlank() }.joinToString(" ")
+            fetchSearchFeed(combined, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true)
+        }
+    }
+
+    fun toggleCategoryLock(zoneId: String) {
+        val safety = safetySettings.value
+        if (safety.isLocked) {
+            _uiState.update { it.copy(statusBanner = "Unlock Parental PIN in Safety tab to change Category Lock.") }
+            return
+        }
+        val normalized = if (zoneId == "b_farak") "b_praak" else zoneId
+        val nextLocked = if (safety.lockedCategoryId == normalized || normalized == "explore") "" else normalized
+        updateSafety { it.copy(lockedCategoryId = nextLocked) }
+        if (nextLocked.isNotBlank()) {
+            _uiState.update { it.copy(activeTab = MainTab.EXPLORE) }
+        } else {
+            _uiState.update { it.copy(statusBanner = "Category Lock removed. All zones unlocked.") }
+            selectZone(_uiState.value.activeZoneId)
+        }
+    }
+
+    fun updateCustomTopicLock(topic: String) {
+        viewModelScope.launch {
+            settingsStore.saveCustomTopicLock(topic)
+        }
+        topicDebounceJob?.cancel()
+        topicDebounceJob = viewModelScope.launch {
+            delay(350L)
+            val effectiveZoneId = safetySettings.value.lockedCategoryId.ifBlank { _uiState.value.activeZoneId }
+            val zone = ZoneCatalog.findById(effectiveZoneId)
+            val combined = listOf(topic.trim(), if (zone.id == "explore") "" else zone.query)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (combined.isBlank()) {
+                loadExploreFeed()
+            } else {
+                fetchSearchFeed(combined, _uiState.value.searchSort, isZoneBrowse = true)
+            }
+        }
+    }
+
+    fun loadExploreFeed(isRefresh: Boolean = false, safetyOverride: SafetySettings? = null) {
+        feedJob?.cancel()
+        loadMoreJob?.cancel()
+        feedJob = viewModelScope.launch {
+            val safety = safetyOverride ?: settingsStore.safetySettingsFlow.first()
+            val topic = settingsStore.customTopicLockFlow.first().trim()
+            val lockedId = safety.lockedCategoryId.trim()
+            if (lockedId.isNotBlank()) {
+                val lockedZone = ZoneCatalog.findById(lockedId)
+                _uiState.update { it.copy(activeZoneId = lockedId) }
+                fetchSearchFeed(
+                    query = listOf(topic, lockedZone.query).filter { it.isNotBlank() }.joinToString(" "),
+                    sortOption = SearchSortOption.MOST_RELEVANT,
+                    isZoneBrowse = true,
+                    safetyOverride = safety,
+                    topicOverride = topic,
+                    isRefresh = isRefresh
+                )
+                return@launch
+            }
+            if (safety.islamicMode) {
+                val islamicZone = ZoneCatalog.findById("islamic_zone")
+                _uiState.update { it.copy(activeZoneId = "islamic_zone") }
+                fetchSearchFeed(
+                    query = listOf(topic, islamicZone.query).filter { it.isNotBlank() }.joinToString(" "),
+                    sortOption = SearchSortOption.MOST_RELEVANT,
+                    isZoneBrowse = true,
+                    safetyOverride = safety,
+                    topicOverride = topic,
+                    isRefresh = isRefresh
+                )
+                return@launch
+            }
+            if (safety.kidsZone) {
+                val kidsZone = ZoneCatalog.findById("cartoon_zone")
+                _uiState.update { it.copy(activeZoneId = "cartoon_zone") }
+                fetchSearchFeed(
+                    query = listOf(topic, kidsZone.query).filter { it.isNotBlank() }.joinToString(" "),
+                    sortOption = SearchSortOption.MOST_RELEVANT,
+                    isZoneBrowse = true,
+                    safetyOverride = safety,
+                    topicOverride = topic,
+                    isRefresh = isRefresh
+                )
+                return@launch
+            }
+            if (topic.isNotEmpty()) {
+                fetchSearchFeed(
+                    query = topic,
+                    sortOption = SearchSortOption.MOST_RELEVANT,
+                    isZoneBrowse = true,
+                    safetyOverride = safety,
+                    topicOverride = topic,
+                    isRefresh = isRefresh
+                )
+                return@launch
+            }
+            if (isRefresh && _uiState.value.rawFeed.isNotEmpty()) {
+                paginationTracker.recordPreviousFeedForRefresh(_uiState.value.rawFeed)
+            }
+            val session = paginationTracker.beginNewSession(
+                isTrending = true,
+                searchHint = null,
+                sortOption = SearchSortOption.MOST_RELEVANT,
+                isZoneBrowse = false,
+                isRefresh = isRefresh
+            )
+            val keepWarmCachedFeed = !isRefresh && _uiState.value.rawFeed.isNotEmpty()
+            _uiState.update {
+                it.copy(
+                    rawFeed = if (keepWarmCachedFeed) it.rawFeed else emptyList(),
+                    correctedSearchQuery = "",
+                    originalSearchQuery = "",
+                    searchSuggestions = emptyList(),
+                    isLoadingFeed = !keepWarmCachedFeed,
+                    isLoadingMoreFeed = false,
+                    feedContinuationToken = "",
+                    feedPage = 0,
+                    feedRefreshSeed = session.refreshSeed,
+                    hasMoreFeed = true,
+                    feedError = null
+                )
+            }
+            val pageResult = runCatching {
+                mediaApi.fetchTrendingPage(
+                    continuationToken = "",
+                    page = 0,
+                    refreshSeed = session.refreshSeed,
+                    hl = safety.appLanguage.code,
+                    countryFilter = safety.countryFilter,
+                    verifiedOnly = safety.verifiedOnly
+                )
+            }.getOrNull()
+            if (!paginationTracker.isSessionActive(session.sessionId)) return@launch
+            val filteredItems = ZoneCatalog.rankAndFilterByAuthenticity(
+                items = pageResult?.items.orEmpty()
+                    .distinctBy { it.id }
+                    .filter { ZoneCatalog.matchesZoneCategory(it, "explore", topic, safety) },
+                verifiedOnly = safety.verifiedOnly,
+                countryFilter = safety.countryFilter
+            )
+            val items = if (isRefresh) paginationTracker.filterFreshForRefresh(filteredItems) else filteredItems
+            val effectiveItems = items.ifEmpty { if (keepWarmCachedFeed) _uiState.value.rawFeed else emptyList() }
+            val nextCont = pageResult?.continuationToken.orEmpty().trim()
+            val hasMore = pageResult?.hasMore ?: effectiveItems.isNotEmpty()
+            val commit = paginationTracker.commitInitialPage(
+                sessionId = session.sessionId,
+                items = effectiveItems,
+                nextContinuation = nextCont,
+                hasMore = hasMore
+            )
+            if (!commit.applied) return@launch
+            _uiState.update {
+                it.copy(
+                    rawFeed = effectiveItems,
+                    isLoadingFeed = false,
+                    feedContinuationToken = commit.continuationToken,
+                    feedPage = commit.page,
+                    hasMoreFeed = commit.hasMore,
+                    feedSourceLabel = pageResult?.source.orEmpty().ifBlank { it.feedSourceLabel },
+                    feedError = if (effectiveItems.isEmpty()) "Could not load trending feed. Tap Fresh Feed or try Search." else null
+                )
+            }
+            if (items.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    writeExploreFeedCache(exploreCacheFile(), items.take(24))
+                }
+                prefetchTopFeedStreamsInBackground(items)
+            }
+        }
+    }
+
+    fun refreshFeed() {
+        val state = _uiState.value
+        val q = state.searchQuery.trim()
+        if (state.isSearchActive && q.isNotEmpty()) {
+            fetchSearchFeed(q, state.searchSort, isZoneBrowse = false, isRefresh = true)
+            return
+        }
+        val safety = safetySettings.value
+        val topic = customTopicLock.value.trim()
+        val effectiveZoneId = safety.lockedCategoryId.trim().ifBlank { state.activeZoneId }
+        if (effectiveZoneId == "explore" && topic.isEmpty() && !safety.islamicMode && !safety.kidsZone) {
+            loadExploreFeed(isRefresh = true)
+        } else {
+            val zone = ZoneCatalog.findById(effectiveZoneId)
+            val combined = listOf(topic, if (zone.id == "explore") "" else zone.query)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (combined.isBlank()) {
+                loadExploreFeed(isRefresh = true)
+            } else {
+                fetchSearchFeed(combined, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true, isRefresh = true)
+            }
+        }
+    }
+
+    fun loadMoreFeed() {
+        val lease = paginationTracker.tryBeginLoadMore(maxPage = 40)
+        if (lease == null) {
+            if (_uiState.value.feedPage >= 40) {
+                _uiState.update { it.copy(hasMoreFeed = false) }
+            }
+            return
+        }
+        val stateSnapshot = _uiState.value
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreFeed = true) }
+            try {
+                val safety = safetySettings.value
+                val topic = customTopicLock.value.trim()
+                val effectiveZoneId = safety.lockedCategoryId.trim().ifBlank { stateSnapshot.activeZoneId }
+                val seenIds = lease.seenIdsSnapshot
+                stateSnapshot.rawFeed.forEach { if (it.id.isNotBlank()) seenIds.add(it.id) }
+                val collected = mutableListOf<MediaItem>()
+                var effectivePage = lease.nextPage
+                var nextCont = lease.continuationToken
+                var lastSource = stateSnapshot.feedSourceLabel
+
+                suspend fun fetchStep(stepPage: Int, stepCont: String): String {
+                    val result = if (lease.isTrending && lease.searchHint.isNullOrBlank()) {
+                        runCatching {
+                            mediaApi.fetchTrendingPage(
+                                continuationToken = stepCont,
+                                page = stepPage,
+                                refreshSeed = lease.refreshSeed,
+                                hl = safety.appLanguage.code,
+                                countryFilter = safety.countryFilter,
+                                verifiedOnly = safety.verifiedOnly
+                            )
+                        }.getOrNull()
+                    } else {
+                        val hint = lease.searchHint.orEmpty().ifBlank {
+                            ZoneCatalog.findById(effectiveZoneId).query.ifBlank { "bangla hindi trending" }
+                        }
+                        runCatching {
+                            mediaApi.searchVideosPage(
+                                query = hint,
+                                sortOption = lease.sortOption,
+                                continuationToken = stepCont,
+                                page = stepPage,
+                                refreshSeed = lease.refreshSeed,
+                                hl = safety.appLanguage.code,
+                                countryFilter = safety.countryFilter,
+                                verifiedOnly = safety.verifiedOnly
+                            )
+                        }.getOrNull()
+                    }
+                    if (!paginationTracker.isSessionActive(lease.sessionId)) return ""
+                    if (result != null) {
+                        lastSource = result.source
+                        result.items
+                            .filter { ZoneCatalog.matchesZoneCategory(it, effectiveZoneId, topic, safety) }
+                            .forEach { item ->
+                                if (item.id.isNotBlank() && seenIds.add(item.id)) {
+                                    collected.add(item)
+                                }
+                            }
+                        return result.continuationToken.trim()
+                    }
+                    return ""
+                }
+
+                val prevCont = nextCont
+                nextCont = fetchStep(effectivePage, prevCont)
+                if (!paginationTracker.isSessionActive(lease.sessionId)) return@launch
+                var continuationBroken = prevCont.isBlank() || nextCont.isBlank() || nextCont == prevCont || collected.isEmpty()
+
+                // If strict custom filtering or an exhausted continuation yielded < 4 unseen items, rotate 1 more page
+                if (collected.size < 4 && effectivePage < 39) {
+                    effectivePage += 1
+                    val rotatedCont = fetchStep(effectivePage, "")
+                    if (!paginationTracker.isSessionActive(lease.sessionId)) return@launch
+                    if (rotatedCont.isNotBlank()) nextCont = rotatedCont
+                    if (collected.size < 4) continuationBroken = true
+                }
+
+                // Zero-stall broken-chain recovery: rotate up to 3 distinct anchor video IDs from the feed
+                // to fetch Related Videos whenever YouTube continuation ends or stalls.
+                if ((continuationBroken || collected.size < 4) && stateSnapshot.rawFeed.isNotEmpty()) {
+                    val anchors = paginationTracker.nextRelatedAnchors(
+                        allIds = stateSnapshot.rawFeed.map { it.id },
+                        count = 3
+                    )
+                    for (anchorId in anchors) {
+                        if (collected.size >= 6) break
+                        val related = runCatching {
+                            mediaApi.fetchRelatedVideos(anchorId, region = safety.countryFilter.gl.ifBlank { "BD" })
+                        }.getOrNull()
+                        if (!paginationTracker.isSessionActive(lease.sessionId)) return@launch
+                        related?.items.orEmpty()
+                            .filter { ZoneCatalog.matchesZoneCategory(it, effectiveZoneId, topic, safety) }
+                            .forEach { item ->
+                                if (item.id.isNotBlank() && seenIds.add(item.id)) {
+                                    collected.add(item)
+                                }
+                            }
+                        if (nextCont.isBlank() && !related?.continuationToken.isNullOrBlank()) {
+                            nextCont = related?.continuationToken.orEmpty().trim()
+                        }
+                    }
+                }
+
+                val rankedCollected = ZoneCatalog.rankAndFilterByAuthenticity(
+                    items = collected,
+                    verifiedOnly = safety.verifiedOnly,
+                    countryFilter = safety.countryFilter,
+                    query = lease.searchHint.orEmpty()
+                )
+                val hasMore = effectivePage < 40 && (rankedCollected.isNotEmpty() || nextCont.isNotBlank() || effectivePage < 30)
+                val commit = paginationTracker.commitLoadMorePage(
+                    sessionId = lease.sessionId,
+                    addedItems = rankedCollected,
+                    nextContinuation = nextCont,
+                    effectivePage = effectivePage,
+                    hasMore = hasMore
+                )
+                if (!commit.applied) return@launch
+
+                _uiState.update { cur ->
+                    val curSeen = cur.rawFeed.map { it.id }.toSet()
+                    val dedupedNew = rankedCollected.filter { it.id !in curSeen }
+                    cur.copy(
+                        rawFeed = if (dedupedNew.isNotEmpty()) cur.rawFeed + dedupedNew else cur.rawFeed,
+                        isLoadingMoreFeed = false,
+                        feedContinuationToken = commit.continuationToken,
+                        feedPage = commit.page,
+                        feedSourceLabel = lastSource,
+                        hasMoreFeed = commit.hasMore
+                    )
+                }
+            } catch (e: CancellationException) {
+                paginationTracker.releaseLoadMore(lease.sessionId)
+                throw e
+            } catch (_: Throwable) {
+                paginationTracker.releaseLoadMore(lease.sessionId)
+                if (paginationTracker.isSessionActive(lease.sessionId)) {
+                    _uiState.update { it.copy(isLoadingMoreFeed = false) }
+                }
+            }
+        }
+    }
+
+    private fun fetchSearchFeed(
+        query: String,
+        sortOption: SearchSortOption,
+        isZoneBrowse: Boolean = false,
+        safetyOverride: SafetySettings? = null,
+        topicOverride: String? = null,
+        isRefresh: Boolean = false,
+        isVoiceQuery: Boolean = false,
+        voiceAlternatives: List<String> = emptyList(),
+        exactOnly: Boolean = false
+    ) {
+        feedJob?.cancel()
+        loadMoreJob?.cancel()
+        feedJob = viewModelScope.launch {
+            val safety = safetyOverride ?: safetySettings.value
+            val effectiveZoneId = safety.lockedCategoryId.trim().ifBlank { _uiState.value.activeZoneId }
+            val topic = (topicOverride ?: customTopicLock.value).trim()
+            val zone = ZoneCatalog.findById(effectiveZoneId)
+            val isDirectYoutubeId = mediaApi.extractDirectVideoId(query) != null
+            val zoneAnchor = if (zone.id != "explore") {
+                zone.keywords.firstOrNull().orEmpty()
+            } else {
+                ""
+            }
+            val safetyHint = if (isDirectYoutubeId) {
+                query
+            } else {
+                buildString {
+                    append(query)
+                    if (topic.isNotEmpty() && !query.contains(topic, ignoreCase = true)) append(" $topic")
+                    if (!isZoneBrowse && zoneAnchor.isNotEmpty() && !query.contains(zoneAnchor, ignoreCase = true)) {
+                        append(" $zoneAnchor")
+                    }
+                    if (safety.kidsZone && !query.contains("kids", ignoreCase = true) && !query.contains("cartoon", ignoreCase = true)) {
+                        append(" kids cartoon")
+                    }
+                    if (safety.islamicMode &&
+                        !query.contains("islamic", ignoreCase = true) &&
+                        !query.contains("waz", ignoreCase = true) &&
+                        !query.contains("dua", ignoreCase = true) &&
+                        !query.contains("quran", ignoreCase = true)
+                    ) {
+                        append(" islamic waz")
+                    }
+                }
+            }
+            val session = paginationTracker.beginNewSession(
+                isTrending = false,
+                searchHint = safetyHint,
+                sortOption = sortOption,
+                isZoneBrowse = isZoneBrowse,
+                isRefresh = isRefresh
+            )
+            _uiState.update {
+                it.copy(
+                    rawFeed = emptyList(),
+                    correctedSearchQuery = if (isZoneBrowse) "" else it.correctedSearchQuery,
+                    originalSearchQuery = if (isZoneBrowse) "" else query,
+                    searchSuggestions = if (isZoneBrowse) emptyList() else it.searchSuggestions,
+                    isLoadingFeed = true,
+                    isLoadingMoreFeed = false,
+                    feedContinuationToken = "",
+                    feedPage = 0,
+                    feedRefreshSeed = session.refreshSeed,
+                    hasMoreFeed = true,
+                    feedError = null
+                )
+            }
+            val pageResult = runCatching {
+                mediaApi.searchVideosPage(
+                    query = safetyHint,
+                    sortOption = sortOption,
+                    continuationToken = "",
+                    page = 0,
+                    refreshSeed = session.refreshSeed,
+                    hl = safety.appLanguage.code,
+                    countryFilter = safety.countryFilter,
+                    verifiedOnly = safety.verifiedOnly,
+                    isVoiceQuery = isVoiceQuery && !isZoneBrowse,
+                    voiceAlternatives = if (isZoneBrowse) emptyList() else voiceAlternatives,
+                    exactOnly = exactOnly || isZoneBrowse
+                )
+            }.getOrNull()
+            if (!paginationTracker.isSessionActive(session.sessionId)) return@launch
+            val items = ZoneCatalog.rankAndFilterByAuthenticity(
+                items = pageResult?.items.orEmpty()
+                    .distinctBy { it.id }
+                    .filter { ZoneCatalog.matchesZoneCategory(it, effectiveZoneId, topic, safety) },
+                verifiedOnly = safety.verifiedOnly,
+                countryFilter = safety.countryFilter,
+                query = if (isZoneBrowse) "" else query
+            )
+            val nextCont = pageResult?.continuationToken.orEmpty().trim()
+            val hasMore = pageResult?.hasMore ?: (items.size >= 4)
+            val commit = paginationTracker.commitInitialPage(
+                sessionId = session.sessionId,
+                items = items,
+                nextContinuation = nextCont,
+                hasMore = hasMore
+            )
+            if (!commit.applied) return@launch
+            val resolvedCorrection = if (!isZoneBrowse) {
+                pageResult?.correctedQuery.orEmpty().trim().takeIf {
+                    it.isNotBlank() && !it.equals(query, ignoreCase = true)
+                }.orEmpty()
+            } else ""
+            val resolvedSuggestions = if (!isZoneBrowse) {
+                pageResult?.suggestions.orEmpty().filterNot {
+                    it.equals(query, ignoreCase = true) ||
+                        it.equals(resolvedCorrection, ignoreCase = true) ||
+                        ZoneCatalog.matchesCrossCountryBleed(it, safety.countryFilter, query)
+                }.take(5)
+            } else emptyList()
+            _uiState.update {
+                it.copy(
+                    rawFeed = items,
+                    correctedSearchQuery = resolvedCorrection,
+                    originalSearchQuery = if (isZoneBrowse) "" else query,
+                    searchSuggestions = resolvedSuggestions,
+                    isLoadingFeed = false,
+                    feedContinuationToken = commit.continuationToken,
+                    feedPage = commit.page,
+                    hasMoreFeed = commit.hasMore,
+                    feedSourceLabel = pageResult?.source.orEmpty(),
+                    feedError = if (items.isEmpty()) {
+                        if (isDirectYoutubeId) {
+                            "That YouTube video was blocked by your active safety/zone rules or unavailable."
+                        } else {
+                            "No videos matched \"$query\"."
+                        }
+                    } else null
+                )
+            }
+        }
+    }
+
+    // Playlist CRUD & Playback
+    fun openPlaylist(playlistId: Long?) {
+        _uiState.update { it.copy(selectedPlaylistId = playlistId) }
+    }
+
+    fun requestAddToPlaylist(item: MediaItem) {
+        _uiState.update { it.copy(addToPlaylistTarget = item) }
+    }
+
+    fun dismissAddToPlaylist() {
+        _uiState.update { it.copy(addToPlaylistTarget = null) }
+    }
+
+    fun createPlaylist(name: String, initialMedia: MediaItem? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val newId = playlistRepo.createPlaylist(clean)
+            if (initialMedia != null) {
+                playlistRepo.addMediaToPlaylist(newId, initialMedia)
+                _uiState.update {
+                    it.copy(
+                        addToPlaylistTarget = null,
+                        statusBanner = "Created \"$clean\" and added ${initialMedia.title.take(28)}."
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(statusBanner = "Created playlist \"$clean\".") }
+            }
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            playlistRepo.renamePlaylist(playlistId, clean)
+            _uiState.update { it.copy(statusBanner = "Renamed playlist to \"$clean\".") }
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            playlistRepo.deletePlaylist(playlistId)
+            _uiState.update { state ->
+                state.copy(
+                    selectedPlaylistId = if (state.selectedPlaylistId == playlistId) null else state.selectedPlaylistId,
+                    statusBanner = "Deleted playlist."
+                )
+            }
+        }
+    }
+
+    fun addMediaToPlaylist(playlistId: Long, playlistName: String, item: MediaItem) {
+        viewModelScope.launch {
+            val added = playlistRepo.addMediaToPlaylist(playlistId, item)
+            _uiState.update {
+                it.copy(
+                    addToPlaylistTarget = null,
+                    statusBanner = if (added) {
+                        "Added to \"$playlistName\"."
+                    } else {
+                        "Already in \"$playlistName\"."
+                    }
+                )
+            }
+        }
+    }
+
+    fun removeItemFromPlaylist(itemId: Long) {
+        viewModelScope.launch {
+            playlistRepo.removePlaylistItem(itemId)
+        }
+    }
+
+    fun movePlaylistItem(playlist: PlaylistWithItems, index: Int, direction: Int) {
+        val ordered = playlist.orderedItems
+        val targetIndex = index + direction
+        if (index !in ordered.indices || targetIndex !in ordered.indices) return
+        viewModelScope.launch {
+            playlistRepo.swapItemsOrder(ordered[index], ordered[targetIndex])
+        }
+    }
+
+    fun playPlaylistSequentially(playlist: PlaylistWithItems, startIndex: Int = 0) {
+        val ordered = playlist.orderedItems.map { it.toMediaItem() }
+        if (ordered.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Playlist \"${playlist.playlist.name}\" is empty.") }
+            return
+        }
+        val safeIdx = startIndex.coerceIn(0, ordered.lastIndex)
+        val first = ordered[safeIdx]
+        val remaining = ordered.drop(safeIdx + 1)
+        val isAudioOnly = first.mimeType?.startsWith("audio/", ignoreCase = true) == true
+        val targetMode = if (isAudioOnly) PlaybackMode.MP3 else _uiState.value.playbackMode
+        recordWatchHistory(first)
+        _uiState.update {
+            it.copy(
+                currentMedia = first,
+                directStreamFailedVideoId = null,
+                playbackMode = targetMode,
+                sponsorSegments = emptyList(),
+                upNextQueue = remaining,
+                isMiniPlayer = false,
+                activeTab = MainTab.EXPLORE,
+                statusBanner = "Playing \"${playlist.playlist.name}\" (${ordered.size} items)"
+            )
+        }
+        if (targetMode == PlaybackMode.MP3) {
+            startMp3BackgroundEngine(first, keepPlayerOpen = true)
+        } else {
+            BackgroundAudioController.stop(getApplication())
+            loadSponsorSegmentsFor(first)
+            val activeLang = _uiState.value.autoDubState.language
+            if (activeLang != DubbingLanguage.OFF) {
+                startAutoDubGeneration(first, activeLang)
+            }
+        }
+    }
+
+    fun playPlaylistShuffled(playlist: PlaylistWithItems) {
+        val shuffled = playlist.orderedItems.map { it.toMediaItem() }.shuffled()
+        if (shuffled.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Playlist \"${playlist.playlist.name}\" is empty.") }
+            return
+        }
+        val first = shuffled.first()
+        val isAudioOnly = first.mimeType?.startsWith("audio/", ignoreCase = true) == true
+        val targetMode = if (isAudioOnly) PlaybackMode.MP3 else _uiState.value.playbackMode
+        recordWatchHistory(first)
+        _uiState.update {
+            it.copy(
+                currentMedia = first,
+                directStreamFailedVideoId = null,
+                playbackMode = targetMode,
+                sponsorSegments = emptyList(),
+                upNextQueue = shuffled.drop(1),
+                isMiniPlayer = false,
+                activeTab = MainTab.EXPLORE,
+                statusBanner = "Shuffling \"${playlist.playlist.name}\" (${shuffled.size} items)"
+            )
+        }
+        if (targetMode == PlaybackMode.MP3) {
+            startMp3BackgroundEngine(first, keepPlayerOpen = true)
+        } else {
+            BackgroundAudioController.stop(getApplication())
+            loadSponsorSegmentsFor(first)
+            val activeLang = _uiState.value.autoDubState.language
+            if (activeLang != DubbingLanguage.OFF) {
+                startAutoDubGeneration(first, activeLang)
+            }
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val current = safetySettings.value.playbackSpeed
+        val next = steps.firstOrNull { it > current + 0.01f } ?: steps.first()
+        updateSafety { it.copy(playbackSpeed = next) }
+        BackgroundAudioController.setSpeed(getApplication(), next)
+        _uiState.update { it.copy(statusBanner = "Playback speed: ${next}x") }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            _uiState.update { it.copy(sleepTimerRemainingSec = null, statusBanner = "Sleep Timer turned off.") }
+            return
+        }
+        val totalSec = minutes * 60
+        _uiState.update {
+            it.copy(
+                sleepTimerRemainingSec = totalSec,
+                statusBanner = "Sleep Timer set for $minutes min."
+            )
+        }
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalSec
+            while (remaining > 0) {
+                kotlinx.coroutines.delay(1000L)
+                remaining--
+                _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
+            }
+            BackgroundAudioController.stop(getApplication())
+            _uiState.update {
+                it.copy(
+                    sleepTimerRemainingSec = null,
+                    currentMedia = null,
+                    isMiniPlayer = false,
+                    statusBanner = "Sleep Timer finished — playback stopped."
+                )
+            }
+        }
+    }
+
+    private fun recordWatchHistory(item: MediaItem) {
+        viewModelScope.launch {
+            runCatching { watchHistoryDao.recordWatch(WatchHistoryEntity.fromMediaItem(item)) }
+        }
+    }
+
+    fun removeHistoryItem(mediaId: String) {
+        viewModelScope.launch {
+            watchHistoryDao.deleteById(mediaId)
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            watchHistoryDao.clearAll()
+            _uiState.update { it.copy(statusBanner = "Watch history cleared.") }
+        }
+    }
+
+    fun playAllOffline(items: List<OfflineMediaEntity>) {
+        if (items.isEmpty()) return
+        val mediaList = items.map { it.toMediaItem() }.let { list ->
+            if (_uiState.value.shuffleOffline) list.shuffled() else list
+        }
+        val first = mediaList.first()
+        val isAudioOnly = first.mimeType?.startsWith("audio/", ignoreCase = true) == true
+        val targetMode = if (isAudioOnly) PlaybackMode.MP3 else _uiState.value.playbackMode
+        recordWatchHistory(first)
+        _uiState.update {
+            it.copy(
+                currentMedia = first,
+                directStreamFailedVideoId = null,
+                playbackMode = targetMode,
+                sponsorSegments = emptyList(),
+                upNextQueue = mediaList.drop(1),
+                isMiniPlayer = false,
+                activeTab = MainTab.EXPLORE,
+                statusBanner = if (it.shuffleOffline) {
+                    "Shuffling ${mediaList.size} offline file(s)"
+                } else {
+                    "Playing ${mediaList.size} offline file(s) sequentially"
+                }
+            )
+        }
+        if (targetMode == PlaybackMode.MP3) {
+            startMp3BackgroundEngine(first, keepPlayerOpen = true)
+        } else {
+            BackgroundAudioController.stop(getApplication())
+            val activeLang = _uiState.value.autoDubState.language
+            if (activeLang != DubbingLanguage.OFF) {
+                startAutoDubGeneration(first, activeLang)
+            }
+        }
+    }
+
+    fun playMedia(item: MediaItem, preferredMode: PlaybackMode? = null) {
+        val isAudioOnly = item.mimeType?.startsWith("audio/", ignoreCase = true) == true
+        val targetMode = preferredMode ?: if (isAudioOnly) PlaybackMode.MP3 else _uiState.value.playbackMode
+        val changedMedia = _uiState.value.currentMedia?.id != item.id
+        if (changedMedia) {
+            summaryJob?.cancel()
+            directStreamJob?.cancel()
+            activeDirectStreamVideoId = null
+        }
+        recordWatchHistory(item)
+        _uiState.update {
+            it.copy(
+                currentMedia = item,
+                directStreamFailedVideoId = null,
+                isDirectStreamLoading = targetMode == PlaybackMode.MP4 && item.source == MediaSource.YOUTUBE,
+                playbackMode = targetMode,
+                sponsorSegments = emptyList(),
+                isMiniPlayer = false,
+                activeTab = MainTab.EXPLORE,
+                mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                videoSummaryState = if (changedMedia) {
+                    val cacheKey = "${item.id}_${safetySettings.value.appLanguage.name}"
+                    videoSummaryCache[cacheKey]?.copy(isExpanded = false, isLoading = false, error = null)
+                        ?: VideoSummaryState()
+                } else {
+                    it.videoSummaryState
+                }
+            )
+        }
+        if (targetMode == PlaybackMode.MP3) {
+            dubJob?.cancel()
+            sponsorJob?.cancel()
+            directStreamJob?.cancel()
+            activeDirectStreamVideoId = null
+            val bg = backgroundPlayback.value
+            if (bg.error == null &&
+                (bg.isActive || bg.isPreparing) &&
+                bg.mediaId == item.id &&
+                item.startPositionMs <= 0L
+            ) {
+                lastBackgroundMedia = item
+                return
+            }
+            startMp3BackgroundEngine(item, keepPlayerOpen = true, startPositionMs = item.startPositionMs)
+        } else {
+            mp3EngineJob?.cancel()
+            BackgroundAudioController.stop(getApplication())
+            loadSponsorSegmentsFor(item)
+            val activeLang = _uiState.value.autoDubState.language
+            if (activeLang != DubbingLanguage.OFF) {
+                startAutoDubGeneration(item, activeLang)
+            }
+            // Silently resolve direct/cloud/mirror stream in background (0ms hit when pre-cached).
+            if (item.source == MediaSource.YOUTUBE) {
+                retryDirectStream(item, silent = true, fastStartup = true)
+            }
+        }
+    }
+
+    fun switchPlaybackMode(mode: PlaybackMode, startPositionMs: Long = 0L) {
+        val current = _uiState.value.currentMedia
+        val resumeMs = startPositionMs.coerceAtLeast(0L)
+        if (current == null) {
+            _uiState.update { it.copy(playbackMode = mode, directStreamFailedVideoId = null, isDirectStreamLoading = false) }
+            return
+        }
+        if (mode == PlaybackMode.MP3) {
+            dubJob?.cancel()
+            sponsorJob?.cancel()
+            directStreamJob?.cancel()
+            activeDirectStreamVideoId = null
+            _uiState.update {
+                it.copy(
+                    playbackMode = mode,
+                    directStreamFailedVideoId = null,
+                    isDirectStreamLoading = false,
+                    mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                    currentMedia = current.copy(startPositionMs = resumeMs)
+                )
+            }
+            startMp3BackgroundEngine(current, keepPlayerOpen = true, startPositionMs = resumeMs)
+        } else {
+            mp3EngineJob?.cancel()
+            val updatedCurrent = current.copy(startPositionMs = resumeMs)
+            _uiState.update {
+                it.copy(
+                    playbackMode = mode,
+                    directStreamFailedVideoId = null,
+                    isDirectStreamLoading = updatedCurrent.source == MediaSource.YOUTUBE,
+                    mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                    currentMedia = updatedCurrent
+                )
+            }
+            BackgroundAudioController.stop(getApplication())
+            loadSponsorSegmentsFor(updatedCurrent)
+            if (updatedCurrent.source == MediaSource.YOUTUBE) {
+                retryDirectStream(updatedCurrent, silent = true, fastStartup = true)
+            }
+        }
+    }
+
+    fun closePlayer(stopBackgroundAudio: Boolean = true) {
+        dubJob?.cancel()
+        summaryJob?.cancel()
+        sponsorJob?.cancel()
+        directStreamJob?.cancel()
+        activeDirectStreamVideoId = null
+        lastKnownPlaybackPositionMs = 0L
+        lastKnownForegroundPlaying = false
+        if (stopBackgroundAudio) {
+            mp3EngineJob?.cancel()
+            lastBackgroundMedia = null
+            BackgroundAudioController.stop(getApplication())
+        }
+        _uiState.update {
+            it.copy(
+                currentMedia = null,
+                directStreamFailedVideoId = null,
+                isDirectStreamLoading = false,
+                sponsorSegments = emptyList(),
+                isMiniPlayer = false,
+                mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                videoSummaryState = VideoSummaryState(),
+                autoDubState = it.autoDubState.copy(
+                    isLoading = false,
+                    muteOriginalAudio = false,
+                    cues = emptyList(),
+                    statusText = null,
+                    errorText = null
+                )
+            )
+        }
+    }
+
+    fun startBackgroundPlay(item: MediaItem, startPositionMs: Long = 0L) {
+        val bgState = backgroundPlayback.value
+        val ui = _uiState.value
+        if (ui.playbackMode == PlaybackMode.MP3 &&
+            bgState.error == null &&
+            (bgState.isActive || bgState.isPreparing) &&
+            bgState.mediaId == item.id
+        ) {
+            lastBackgroundMedia = item
+            closePlayer(stopBackgroundAudio = false)
+            _uiState.update {
+                it.copy(statusBanner = "Bg Play docked — listening continues in background.")
+            }
+            return
+        }
+        startMp3BackgroundEngine(item, keepPlayerOpen = false, startPositionMs = startPositionMs)
+    }
+
+    fun reopenBackgroundPlayer() {
+        val bg = backgroundPlayback.value
+        val target = lastBackgroundMedia
+            ?: _uiState.value.currentMedia
+            ?: bg.mediaId.takeIf { it.isNotBlank() }?.let { id ->
+                MediaItem(
+                    id = id,
+                    title = bg.title.ifBlank { "Background Audio" },
+                    channel = bg.channel.ifBlank { "Background Stream" },
+                    thumbnailUrl = if (UrlSecurity.isValidYouTubeId(id)) {
+                        "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                    } else "",
+                    durationText = MediaApiClient.formatDuration(bg.durationMs / 1000L),
+                    durationSec = bg.durationMs / 1000L,
+                    source = MediaSource.YOUTUBE
+                )
+            }
+            ?: return
+        _uiState.update {
+            it.copy(
+                currentMedia = target,
+                playbackMode = PlaybackMode.MP3,
+                isMiniPlayer = false,
+                activeTab = MainTab.EXPLORE
+            )
+        }
+    }
+
+    private fun startMp3BackgroundEngine(
+        item: MediaItem,
+        keepPlayerOpen: Boolean,
+        startPositionMs: Long = 0L
+    ) {
+        mp3EngineJob?.cancel()
+        lastBackgroundMedia = item
+        val speed = safetySettings.value.playbackSpeed
+        mp3EngineJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (keepPlayerOpen) {
+                        "MP3 Mode (Video OFF • Screen-Off Active): ${item.title.take(30)}…"
+                    } else {
+                        "Starting screen-off background audio for ${item.title.take(30)}…"
+                    }
+                )
+            }
+            if (item.source == MediaSource.OFFLINE_LOCAL && !item.localFilePath.isNullOrBlank()) {
+                if (!keepPlayerOpen) closePlayer(stopBackgroundAudio = false)
+                BackgroundAudioController.start(
+                    context = getApplication(),
+                    title = item.title,
+                    channel = item.channel,
+                    sourceUrlOrPath = item.localFilePath,
+                    mediaId = item.id,
+                    startPositionMs = startPositionMs,
+                    playbackSpeed = speed
+                )
+                _uiState.update {
+                    it.copy(statusBanner = "Background audio active — keeps playing with screen off.")
+                }
+                return@launch
+            }
+            val streams = mediaApi.fetchDirectStreams(
+                videoId = item.id,
+                fastStartup = true,
+                preferAudioOnly = true,
+                onMirrorProbeStatus = { probe ->
+                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                }
+            )
+            // Prioritize high-bitrate M4A/AAC audio candidates, then MP4 video candidates as reliable fallback.
+            // Skip redundant HEAD probing here because BackgroundAudioService's AudioStreamPreloader
+            // already validates & prebuffers 500KB with instant candidate failover.
+            val orderedCandidates = (streams.audioCandidates + streams.videoCandidates).distinctBy { it.url }
+            val primary = orderedCandidates.firstOrNull()
+            if (primary != null) {
+                // Single-audio-engine guard: never launch background audio if user switched back to MP4 or closed player
+                if (keepPlayerOpen && (_uiState.value.playbackMode != PlaybackMode.MP3 || _uiState.value.currentMedia?.id != item.id)) {
+                    return@launch
+                }
+                if (!keepPlayerOpen) closePlayer(stopBackgroundAudio = false)
+                val fallbacks = orderedCandidates.filter { it.url != primary.url }.take(8)
+                BackgroundAudioController.start(
+                    context = getApplication(),
+                    title = item.title,
+                    channel = item.channel,
+                    sourceUrlOrPath = primary.url,
+                    userAgent = primary.userAgent,
+                    mediaId = item.id,
+                    fallbackUrls = fallbacks.map { it.url },
+                    fallbackUserAgents = fallbacks.map { it.userAgent },
+                    startPositionMs = startPositionMs,
+                    playbackSpeed = speed
+                )
+                _uiState.update {
+                    it.copy(
+                        statusBanner = if (keepPlayerOpen) {
+                            "MP3 Audio Mode active — safe to minimize or turn off screen!"
+                        } else {
+                            "Bg Play active — minimize app or lock screen to keep listening."
+                        }
+                    )
+                }
+            } else {
+                BackgroundAudioController.update {
+                    BackgroundPlaybackState(
+                        isActive = false,
+                        isPlaying = false,
+                        isPreparing = false,
+                        mediaId = item.id,
+                        title = item.title,
+                        channel = item.channel,
+                        positionMs = startPositionMs.coerceAtLeast(0L),
+                        durationMs = 0L,
+                        error = "Audio stream unavailable for this video right now. Tap Retry or switch to MP4."
+                    )
+                }
+                _uiState.update { state ->
+                    if (!keepPlayerOpen && item.source == MediaSource.YOUTUBE) {
+                        state.copy(
+                            currentMedia = item,
+                            playbackMode = PlaybackMode.MP3,
+                            isMiniPlayer = false,
+                            activeTab = MainTab.EXPLORE,
+                            statusBanner = "MP3 Audio-Only Mode (Ad-Shielded) active for ${item.title.take(28)}…"
+                        )
+                    } else {
+                        state.copy(
+                            statusBanner = if (item.source == MediaSource.YOUTUBE) {
+                                "Switched to Audio-Only Ad-Shielded MP3 fallback."
+                            } else {
+                                "Audio stream unavailable right now. Tap Retry or switch to MP4."
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleBackgroundPlayPause() {
+        val bg = backgroundPlayback.value
+        if (bg.error != null || (!bg.isActive && !bg.isPreparing)) {
+            val target = lastBackgroundMedia ?: _uiState.value.currentMedia
+            if (target != null) {
+                val keepOpen = _uiState.value.currentMedia != null && _uiState.value.playbackMode == PlaybackMode.MP3
+                startMp3BackgroundEngine(target, keepPlayerOpen = keepOpen, startPositionMs = bg.positionMs)
+                return
+            }
+        }
+        BackgroundAudioController.togglePlayPause(getApplication())
+    }
+
+    fun stopBackgroundPlay() {
+        mp3EngineJob?.cancel()
+        lastBackgroundMedia = null
+        BackgroundAudioController.stop(getApplication())
+    }
+
+    fun cycleFaceBlurMode() {
+        val next = when (safetySettings.value.faceBlurMode) {
+            FaceBlurMode.OFF -> FaceBlurMode.WOMEN_FACES
+            FaceBlurMode.WOMEN_FACES -> FaceBlurMode.MEN_FACES
+            FaceBlurMode.MEN_FACES -> FaceBlurMode.ALL_FACES
+            FaceBlurMode.ALL_FACES -> FaceBlurMode.FULL_BLUR
+            FaceBlurMode.FULL_BLUR -> FaceBlurMode.OFF
+        }
+        applyFaceBlurMode(next)
+    }
+
+    fun toggleWomenFaceBlur() {
+        val cur = safetySettings.value.faceBlurMode
+        // Targeted gender toggles strictly exit FULL_BLUR and never activate full-frame blur
+        val currentMenEnabled = if (cur.isFullFrameBlurEnabled) false else cur.isMenBlurEnabled
+        val nextWomenEnabled = if (cur.isFullFrameBlurEnabled) true else !cur.isWomenBlurEnabled
+        val next = FaceBlurMode.fromGenderTogglesStrict(
+            isWomenBlurEnabled = nextWomenEnabled,
+            isMenBlurEnabled = currentMenEnabled
+        )
+        applyFaceBlurMode(next)
+    }
+
+    fun toggleMenFaceBlur() {
+        val cur = safetySettings.value.faceBlurMode
+        // Targeted gender toggles strictly exit FULL_BLUR and never activate full-frame blur
+        val currentWomenEnabled = if (cur.isFullFrameBlurEnabled) false else cur.isWomenBlurEnabled
+        val nextMenEnabled = if (cur.isFullFrameBlurEnabled) true else !cur.isMenBlurEnabled
+        val next = FaceBlurMode.fromGenderTogglesStrict(
+            isWomenBlurEnabled = currentWomenEnabled,
+            isMenBlurEnabled = nextMenEnabled
+        )
+        applyFaceBlurMode(next)
+    }
+
+    fun applyFaceBlurMode(mode: FaceBlurMode) {
+        updateSafety { it.copy(faceBlurMode = mode) }
+        _uiState.update { it.copy(statusBanner = "Auto Face Blur: ${mode.label}") }
+    }
+
+    fun toggleAutoSponsorSkip() {
+        val next = !safetySettings.value.autoSponsorSkip
+        updateSafety { it.copy(autoSponsorSkip = next) }
+        _uiState.update {
+            it.copy(statusBanner = if (next) "Auto Sponsor Skip enabled." else "Auto Sponsor Skip disabled.")
+        }
+        val media = _uiState.value.currentMedia
+        if (next && media != null) {
+            loadSponsorSegmentsFor(media)
+        }
+    }
+
+    fun toggleBilingualCaptions() {
+        val next = !safetySettings.value.bilingualCaptions
+        updateSafety { it.copy(bilingualCaptions = next) }
+    }
+
+    fun toggleBlockShorts() {
+        val next = !safetySettings.value.blockShorts
+        updateSafety { it.copy(blockShorts = next) }
+    }
+
+    fun togglePriorityChannel(channelName: String) {
+        val clean = channelName.trim()
+        if (clean.isEmpty()) return
+        val current = safetySettings.value.priorityChannels
+        val exists = current.any { it.equals(clean, ignoreCase = true) }
+        val updated = if (exists) {
+            current.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+        } else {
+            current + clean
+        }
+        updateSafety { it.copy(priorityChannels = updated) }
+        _uiState.update {
+            it.copy(
+                statusBanner = if (exists) "Removed \"$clean\" from Priority Feed."
+                else "Pinned \"$clean\" to Priority Feed — their videos load first!"
+            )
+        }
+    }
+
+    private fun loadSponsorSegmentsFor(item: MediaItem) {
+        sponsorJob?.cancel()
+        if (item.source != MediaSource.YOUTUBE || !safetySettings.value.autoSponsorSkip) {
+            _uiState.update { it.copy(sponsorSegments = emptyList()) }
+            return
+        }
+        sponsorJob = viewModelScope.launch {
+            val segments = runCatching { mediaApi.fetchSponsorSegments(item.id) }.getOrDefault(emptyList())
+            if (_uiState.value.currentMedia?.id == item.id) {
+                _uiState.update { it.copy(sponsorSegments = segments) }
+            }
+        }
+    }
+
+    @Volatile
+    private var lastKnownPlaybackPositionMs: Long = 0L
+
+    @Volatile
+    private var lastKnownForegroundPlaying: Boolean = false
+
+    fun reportPlaybackProgress(mediaId: String, positionMs: Long, isPlaying: Boolean) {
+        if (_uiState.value.currentMedia?.id == mediaId) {
+            if (positionMs >= 0L) lastKnownPlaybackPositionMs = positionMs
+            lastKnownForegroundPlaying = isPlaying
+        }
+    }
+
+    fun isCurrentlyPlayingAnyEngine(): Boolean {
+        val ui = _uiState.value
+        if (ui.currentMedia == null) return backgroundPlayback.value.isPlaying
+        return if (ui.playbackMode == PlaybackMode.MP3) {
+            backgroundPlayback.value.isPlaying || backgroundPlayback.value.isPreparing
+        } else {
+            lastKnownForegroundPlaying
+        }
+    }
+
+    /**
+     * Smoothly hands off active MP4/PiP playback to background MP3 audio when the device screen
+     * turns off so only ONE audio engine plays (zero dual audio) with full lock-screen controls.
+     */
+    fun handoffCurrentVideoToMp3ForScreenOff() {
+        val ui = _uiState.value
+        val media = ui.currentMedia ?: return
+        if (ui.playbackMode == PlaybackMode.MP3) {
+            // MP3 mode already runs in BackgroundAudioService with PARTIAL_WAKE_LOCK; nothing to duplicate.
+            return
+        }
+        val resumeMs = lastKnownPlaybackPositionMs.coerceAtLeast(media.startPositionMs)
+        switchPlaybackMode(PlaybackMode.MP3, resumeMs)
+    }
+
+    fun setMiniPlayer(minimized: Boolean) {
+        _uiState.update {
+            if (it.currentMedia == null) it.copy(isMiniPlayer = false)
+            else it.copy(isMiniPlayer = minimized)
+        }
+    }
+
+    fun toggleMiniPlayer() {
+        _uiState.update { it.copy(isMiniPlayer = !it.isMiniPlayer) }
+    }
+
+    fun playNext() {
+        val state = _uiState.value
+        var selectedNext: MediaItem? = null
+        if (state.upNextQueue.isNotEmpty()) {
+            val next = state.upNextQueue.first()
+            selectedNext = next
+            recordWatchHistory(next)
+            _uiState.update {
+                it.copy(
+                    currentMedia = next,
+                    directStreamFailedVideoId = null,
+                    sponsorSegments = emptyList(),
+                    upNextQueue = it.upNextQueue.drop(1)
+                )
+            }
+        } else {
+            val current = state.currentMedia
+            val offlineList = offlineMedia.value
+            if (current?.source == MediaSource.OFFLINE_LOCAL && offlineList.isNotEmpty()) {
+                val currentIdx = offlineList.indexOfFirst { it.id == current.id }
+                val nextIdx = if (state.shuffleOffline) {
+                    offlineList.indices.random()
+                } else {
+                    (currentIdx + 1) % offlineList.size
+                }
+                val nextOffline = offlineList[nextIdx].toMediaItem()
+                selectedNext = nextOffline
+                recordWatchHistory(nextOffline)
+                _uiState.update {
+                    it.copy(
+                        currentMedia = nextOffline,
+                        directStreamFailedVideoId = null,
+                        sponsorSegments = emptyList()
+                    )
+                }
+            } else {
+                val visibleFeed = getFilteredFeed()
+                if (visibleFeed.isNotEmpty()) {
+                    val idx = visibleFeed.indexOfFirst { it.id == current?.id }
+                    val nextItem = visibleFeed[(idx + 1) % visibleFeed.size]
+                    selectedNext = nextItem
+                    recordWatchHistory(nextItem)
+                    _uiState.update {
+                        it.copy(
+                            currentMedia = nextItem,
+                            directStreamFailedVideoId = null,
+                            sponsorSegments = emptyList()
+                        )
+                    }
+                }
+            }
+        }
+
+        if (selectedNext != null) {
+            directStreamJob?.cancel()
+            activeDirectStreamVideoId = null
+            if (_uiState.value.playbackMode == PlaybackMode.MP3) {
+                _uiState.update { it.copy(isDirectStreamLoading = false) }
+                startMp3BackgroundEngine(selectedNext, keepPlayerOpen = true)
+            } else {
+                mp3EngineJob?.cancel()
+                BackgroundAudioController.stop(getApplication())
+                loadSponsorSegmentsFor(selectedNext)
+                val activeLang = _uiState.value.autoDubState.language
+                if (activeLang != DubbingLanguage.OFF) {
+                    startAutoDubGeneration(selectedNext, activeLang)
+                }
+                if (selectedNext.source == MediaSource.YOUTUBE) {
+                    _uiState.update { it.copy(isDirectStreamLoading = true) }
+                    retryDirectStream(selectedNext, silent = true, fastStartup = true)
+                } else {
+                    _uiState.update { it.copy(isDirectStreamLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun onVideoEnded() {
+        val state = _uiState.value
+        val current = state.currentMedia
+        val visibleFeed = getFilteredFeed()
+        if (safetySettings.value.autoQueue && current?.source != MediaSource.OFFLINE_LOCAL && visibleFeed.isNotEmpty()) {
+            val curIdx = visibleFeed.indexOfFirst { it.id == current?.id }
+            var candidate: MediaItem? = null
+            for (step in 1..visibleFeed.size) {
+                val item = visibleFeed[(curIdx + step) % visibleFeed.size]
+                if (item.id != current?.id && state.upNextQueue.none { it.id == item.id }) {
+                    candidate = item
+                    break
+                }
+            }
+            if (candidate != null) {
+                if (state.upNextQueue.isNotEmpty()) {
+                    val nextToPlay = state.upNextQueue.first()
+                    recordWatchHistory(nextToPlay)
+                    _uiState.update {
+                        it.copy(
+                            currentMedia = nextToPlay,
+                            directStreamFailedVideoId = null,
+                            sponsorSegments = emptyList(),
+                            upNextQueue = it.upNextQueue.drop(1) + candidate,
+                            statusBanner = "Auto-Queue added \"${candidate.title}\" to Up Next."
+                        )
+                    }
+                    directStreamJob?.cancel()
+                    activeDirectStreamVideoId = null
+                    if (_uiState.value.playbackMode == PlaybackMode.MP3) {
+                        _uiState.update { it.copy(isDirectStreamLoading = false) }
+                        startMp3BackgroundEngine(nextToPlay, keepPlayerOpen = true)
+                    } else {
+                        mp3EngineJob?.cancel()
+                        BackgroundAudioController.stop(getApplication())
+                        loadSponsorSegmentsFor(nextToPlay)
+                        val activeLang = _uiState.value.autoDubState.language
+                        if (activeLang != DubbingLanguage.OFF) {
+                            startAutoDubGeneration(nextToPlay, activeLang)
+                        }
+                        if (nextToPlay.source == MediaSource.YOUTUBE) {
+                            _uiState.update { it.copy(isDirectStreamLoading = true) }
+                            retryDirectStream(nextToPlay, silent = true, fastStartup = true)
+                        } else {
+                            _uiState.update { it.copy(isDirectStreamLoading = false) }
+                        }
+                    }
+                } else {
+                    val candIdx = visibleFeed.indexOfFirst { it.id == candidate.id }
+                    var followingCandidate: MediaItem? = null
+                    for (step in 1..visibleFeed.size) {
+                        val item = visibleFeed[(candIdx + step) % visibleFeed.size]
+                        if (item.id != candidate.id && item.id != current?.id) {
+                            followingCandidate = item
+                            break
+                        }
+                    }
+                    recordWatchHistory(candidate)
+                    _uiState.update {
+                        it.copy(
+                            currentMedia = candidate,
+                            directStreamFailedVideoId = null,
+                            isDirectStreamLoading = it.playbackMode == PlaybackMode.MP4 && candidate.source == MediaSource.YOUTUBE,
+                            sponsorSegments = emptyList(),
+                            upNextQueue = listOfNotNull(followingCandidate),
+                            statusBanner = if (followingCandidate != null) {
+                                "Auto-Queue playing \"${candidate.title}\" • Next: \"${followingCandidate.title}\""
+                            } else {
+                                "Auto-Queue playing \"${candidate.title}\""
+                            }
+                        )
+                    }
+                    directStreamJob?.cancel()
+                    activeDirectStreamVideoId = null
+                    if (_uiState.value.playbackMode == PlaybackMode.MP3) {
+                        startMp3BackgroundEngine(candidate, keepPlayerOpen = true)
+                    } else {
+                        mp3EngineJob?.cancel()
+                        BackgroundAudioController.stop(getApplication())
+                        loadSponsorSegmentsFor(candidate)
+                        val activeLang = _uiState.value.autoDubState.language
+                        if (activeLang != DubbingLanguage.OFF) {
+                            startAutoDubGeneration(candidate, activeLang)
+                        }
+                        if (candidate.source == MediaSource.YOUTUBE) {
+                            retryDirectStream(candidate, silent = true, fastStartup = true)
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        if (state.upNextQueue.isNotEmpty() || current?.source == MediaSource.OFFLINE_LOCAL) {
+            playNext()
+        }
+    }
+
+    // --- Auto Video Dubbing & Bilingual Captions Engine ---
+    fun setAutoDubLanguage(language: DubbingLanguage) {
+        dubJob?.cancel()
+        if (language == DubbingLanguage.OFF) {
+            _uiState.update {
+                it.copy(
+                    autoDubState = it.autoDubState.copy(
+                        language = DubbingLanguage.OFF,
+                        isLoading = false,
+                        muteOriginalAudio = false,
+                        cues = emptyList(),
+                        statusText = null,
+                        errorText = null
+                    )
+                )
+            }
+            return
+        }
+        val preferredGender = safetySettings.value.dubVoiceGender
+        val media = _uiState.value.currentMedia
+        if (media == null) {
+            _uiState.update {
+                it.copy(
+                    autoDubState = it.autoDubState.copy(
+                        language = language,
+                        voiceGender = preferredGender,
+                        muteOriginalAudio = true
+                    )
+                )
+            }
+            return
+        }
+        startAutoDubGeneration(media, language)
+    }
+
+    fun updateDubVoiceGender(gender: DubVoiceGender) {
+        updateSafety { it.copy(dubVoiceGender = gender) }
+        _uiState.update { state ->
+            val remappedCues = state.autoDubState.cues.mapIndexed { idx, cue ->
+                val resolvedGender = AiAssistantClient.detectCueSpeakerGender(
+                    text = cue.dubbedText.ifBlank { cue.originalText },
+                    index = idx,
+                    preferred = gender
+                )
+                cue.copy(
+                    dubbedText = AiAssistantClient.stripSpeakerGenderTag(cue.dubbedText),
+                    speakerGender = resolvedGender
+                )
+            }
+            state.copy(
+                autoDubState = state.autoDubState.copy(
+                    voiceGender = gender,
+                    cues = remappedCues
+                )
+            )
+        }
+    }
+
+    fun toggleVideoSummaryExpanded() {
+        val current = _uiState.value.currentMedia
+        val existing = _uiState.value.videoSummaryState
+        val willExpand = !existing.isExpanded
+        if (!willExpand) {
+            _uiState.update { state ->
+                state.copy(videoSummaryState = state.videoSummaryState.copy(isExpanded = false))
+            }
+            return
+        }
+        if (current == null) {
+            _uiState.update { state ->
+                state.copy(videoSummaryState = state.videoSummaryState.copy(isExpanded = true))
+            }
+            return
+        }
+        val lang = safetySettings.value.appLanguage
+        val cacheKey = "${current.id}_${lang.name}"
+        val cached = videoSummaryCache[cacheKey]
+        if (cached != null) {
+            _uiState.update { state ->
+                state.copy(videoSummaryState = cached.copy(isExpanded = true, isLoading = false, error = null))
+            }
+            return
+        }
+        val alreadyLoadedForVideo = existing.videoId == current.id && existing.overview.isNotBlank() && existing.error.isNullOrBlank()
+        _uiState.update { state ->
+            state.copy(videoSummaryState = state.videoSummaryState.copy(isExpanded = true))
+        }
+        if (!alreadyLoadedForVideo && !existing.isLoading) {
+            summarizeCurrentVideo(forceRefresh = false)
+        }
+    }
+
+    fun summarizeCurrentVideo(forceRefresh: Boolean = true) {
+        val media = _uiState.value.currentMedia ?: return
+        val lang = safetySettings.value.appLanguage
+        val cacheKey = "${media.id}_${lang.name}"
+        if (!forceRefresh) {
+            val cached = videoSummaryCache[cacheKey]
+            if (cached != null) {
+                _uiState.update {
+                    it.copy(videoSummaryState = cached.copy(isExpanded = true, isLoading = false, error = null))
+                }
+                return
+            }
+        }
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    videoSummaryState = it.videoSummaryState.copy(
+                        videoId = media.id,
+                        isExpanded = true,
+                        isLoading = true,
+                        error = null
+                    )
+                )
+            }
+            try {
+                val captions = if (media.source == MediaSource.YOUTUBE || UrlSecurity.isValidYouTubeId(media.id)) {
+                    runCatching { mediaApi.fetchVideoCaptions(media.id) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val summary = geminiDubService.analyzeVideoSummary(
+                    media = media,
+                    captions = captions,
+                    language = lang,
+                    customAiTrainingNotes = customAiTrainingNotes
+                )
+                videoSummaryCache[cacheKey] = summary
+                if (_uiState.value.currentMedia?.id == media.id) {
+                    _uiState.update {
+                        it.copy(videoSummaryState = summary.copy(isExpanded = true, isLoading = false, error = null))
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("TubeViewModel", "Video summary AI analysis timed out for ${media.id}", e)
+                if (_uiState.value.currentMedia?.id == media.id) {
+                    _uiState.update {
+                        it.copy(
+                            videoSummaryState = it.videoSummaryState.copy(
+                                videoId = media.id,
+                                isExpanded = true,
+                                isLoading = false,
+                                error = "AI analysis timed out. Please tap Retry Analysis."
+                            )
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TubeViewModel", "Video summary AI analysis failed for ${media.id}", e)
+                if (_uiState.value.currentMedia?.id == media.id) {
+                    _uiState.update {
+                        it.copy(
+                            videoSummaryState = it.videoSummaryState.copy(
+                                videoId = media.id,
+                                isExpanded = true,
+                                isLoading = false,
+                                error = e.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: "Could not analyze this video right now. Tap Retry Analysis."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateCountryFilter(country: CountryFilter) {
+        updateSafety { it.copy(countryFilter = country) }
+    }
+
+    fun updateAppLanguage(language: AppLanguage) {
+        updateSafety { it.copy(appLanguage = language) }
+    }
+
+    fun toggleVerifiedOnly() {
+        updateSafety { it.copy(verifiedOnly = !it.verifiedOnly) }
+    }
+
+    fun toggleAutoDubMuteOriginal(mute: Boolean) {
+        _uiState.update {
+            it.copy(autoDubState = it.autoDubState.copy(muteOriginalAudio = mute))
+        }
+    }
+
+    fun toggleAutoDubSubtitles(show: Boolean) {
+        _uiState.update {
+            it.copy(autoDubState = it.autoDubState.copy(showSubtitles = show))
+        }
+    }
+
+    fun toggleAutoDubVoice(enabled: Boolean) {
+        _uiState.update {
+            it.copy(autoDubState = it.autoDubState.copy(voiceEnabled = enabled))
+        }
+    }
+
+    private fun startAutoDubGeneration(media: MediaItem, language: DubbingLanguage) {
+        dubJob?.cancel()
+        val voiceGender = safetySettings.value.dubVoiceGender
+        dubJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    autoDubState = it.autoDubState.copy(
+                        language = language,
+                        voiceGender = voiceGender,
+                        muteOriginalAudio = true,
+                        isLoading = true,
+                        cues = emptyList(),
+                        statusText = "Extracting video captions…",
+                        errorText = null
+                    )
+                )
+            }
+            try {
+                val captions = if (media.source == MediaSource.YOUTUBE) {
+                    mediaApi.fetchVideoCaptions(media.id)
+                } else {
+                    emptyList()
+                }
+                _uiState.update {
+                    it.copy(
+                        autoDubState = it.autoDubState.copy(
+                            statusText = if (captions.isNotEmpty()) {
+                                "Translating ${captions.size} lines to ${language.shortLabel} with TRICK A4IF AI…"
+                            } else {
+                                "Creating ${language.shortLabel} AI voice dubbing script…"
+                            }
+                        )
+                    )
+                }
+                val (isSynced, rawDubbedCues) = geminiDubService.generateDubbedTrack(
+                    videoTitle = media.title,
+                    channelName = media.channel,
+                    durationSec = effectiveDurationSec(media),
+                    targetLanguage = language,
+                    captions = captions
+                )
+                val dubbedCues = rawDubbedCues.mapIndexed { idx, cue ->
+                    val detected = if (voiceGender == DubVoiceGender.AUTO && (cue.speakerGender == "male" || cue.speakerGender == "female")) {
+                        val tagged = AiAssistantClient.detectCueSpeakerGender(cue.dubbedText, idx, DubVoiceGender.AUTO)
+                        if (cue.dubbedText.contains("[Female]", ignoreCase = true) || cue.dubbedText.contains("[Male]", ignoreCase = true)) {
+                            tagged
+                        } else {
+                            cue.speakerGender
+                        }
+                    } else {
+                        AiAssistantClient.detectCueSpeakerGender(cue.dubbedText, idx, voiceGender)
+                    }
+                    cue.copy(
+                        dubbedText = AiAssistantClient.stripSpeakerGenderTag(cue.dubbedText),
+                        speakerGender = detected
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        autoDubState = it.autoDubState.copy(
+                            language = language,
+                            voiceGender = voiceGender,
+                            muteOriginalAudio = true,
+                            isLoading = false,
+                            isSyncedCaptions = isSynced,
+                            cues = dubbedCues,
+                            statusText = if (isSynced) {
+                                "Auto Dub (${language.shortLabel} • ${voiceGender.label}) • ${dubbedCues.size} synced lines"
+                            } else {
+                                "AI Narrated Dub (${language.shortLabel} • ${voiceGender.label}) • ${dubbedCues.size} segments"
+                            },
+                            errorText = null
+                        )
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                _uiState.update {
+                    it.copy(
+                        autoDubState = it.autoDubState.copy(
+                            isLoading = false,
+                            statusText = null,
+                            errorText = "Auto Dubbing timed out. Tap a language to retry."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        autoDubState = it.autoDubState.copy(
+                            isLoading = false,
+                            statusText = null,
+                            errorText = e.localizedMessage ?: "Auto dubbing failed. Try again."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryDirectStream(media: MediaItem, silent: Boolean = false, fastStartup: Boolean = false) {
+        // NEVER self-cancel an already in-flight direct/proxy stream fetch for the same video!
+        if (silent && directStreamJob?.isActive == true && activeDirectStreamVideoId == media.id) {
+            return
+        }
+        directStreamJob?.cancel()
+        activeDirectStreamVideoId = media.id
+        directStreamJob = viewModelScope.launch {
+            try {
+                _uiState.update {
+                    it.copy(
+                        directStreamFailedVideoId = null,
+                        isDirectStreamLoading = true,
+                        statusBanner = if (silent) it.statusBanner else "Loading direct login-free stream…"
+                    )
+                }
+                var streams = runCatching {
+                    mediaApi.fetchDirectStreams(
+                        videoId = media.id,
+                        forceFresh = !fastStartup,
+                        fastStartup = fastStartup,
+                        onMirrorProbeStatus = { probe ->
+                            if (_uiState.value.currentMedia?.id == media.id) {
+                                _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                            }
+                        }
+                    )
+                }.getOrNull() ?: com.example.data.StreamUrlsResult(null, null)
+
+                if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
+                    return@launch
+                }
+
+                // Automatic Stage 2 fresh mirror sweep if fastStartup returned empty AND IP was not already bot-blocked
+                if (
+                    fastStartup &&
+                    !streams.botBlocked &&
+                    streams.streamUrl == null &&
+                    streams.videoCandidates.isEmpty() &&
+                    streams.audioUrl == null
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            mirrorProbeStatus = com.example.data.MirrorProbeStatus(
+                                phase = com.example.data.MirrorProbePhase.FAILOVER,
+                                label = "Switching to deep backup mirrors…",
+                                detail = "Refreshing direct CDN & cloud relays"
+                            )
+                        )
+                    }
+                    streams = runCatching {
+                        mediaApi.fetchDirectStreams(
+                            videoId = media.id,
+                            forceFresh = true,
+                            fastStartup = false,
+                            onMirrorProbeStatus = { probe ->
+                                if (_uiState.value.currentMedia?.id == media.id) {
+                                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                                }
+                            }
+                        )
+                    }.getOrNull() ?: streams
+                    if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
+                        return@launch
+                    }
+                }
+
+                // Trust 5-layer ranked candidates immediately — NativeDspMediaPlayer runs fast parallel 64KB OkHttp
+                // pre-validation and automatically fails over across all candidates in <1.5s if any mirror is slow.
+                val probedVideoPrimary = streams.streamUrl ?: streams.videoCandidates.firstOrNull()?.url
+
+                if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
+                    return@launch
+                }
+
+                if (probedVideoPrimary != null) {
+                    val allUrls = (listOf(probedVideoPrimary) + streams.videoCandidates.map { c -> c.url })
+                        .distinct()
+                    val allUas = allUrls.map { u ->
+                        streams.videoCandidates.firstOrNull { it.url == u }?.userAgent
+                            ?: streams.videoCandidates.firstOrNull()?.userAgent
+                            ?: ""
+                    }
+                    _uiState.update {
+                        it.copy(
+                            currentMedia = media.copy(
+                                source = MediaSource.DIRECT_STREAM,
+                                streamUrl = probedVideoPrimary,
+                                audioUrl = streams.audioUrl,
+                                streamCandidates = allUrls,
+                                streamUserAgents = allUas,
+                                startPositionMs = media.startPositionMs
+                            ),
+                            directStreamFailedVideoId = null,
+                            isDirectStreamLoading = false,
+                            mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                            statusBanner = if (silent) it.statusBanner else "Playing via Direct Login-Free Stream."
+                        )
+                    }
+                    // Pre-warm the next video in queue/feed in the background so tapping Next opens instantly!
+                    val nextWarmCandidate = _uiState.value.upNextQueue.firstOrNull()
+                        ?: _uiState.value.rawFeed.firstOrNull { it.id != media.id && it.source == MediaSource.YOUTUBE }
+                    if (nextWarmCandidate != null && UrlSecurity.isValidYouTubeId(nextWarmCandidate.id)) {
+                        viewModelScope.launch {
+                            delay(2500L)
+                            if (_uiState.value.currentMedia?.id == media.id) {
+                                runCatching {
+                                    mediaApi.fetchDirectStreams(
+                                        videoId = nextWarmCandidate.id,
+                                        fastStartup = true,
+                                        forceFresh = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (streams.audioUrl != null) {
+                    val audioReady = media.copy(
+                        source = MediaSource.DIRECT_STREAM,
+                        audioUrl = streams.audioUrl,
+                        streamCandidates = streams.audioCandidates.map { c -> c.url },
+                        streamUserAgents = streams.audioCandidates.map { c -> c.userAgent },
+                        startPositionMs = media.startPositionMs
+                    )
+                    _uiState.update {
+                        it.copy(
+                            currentMedia = audioReady,
+                            playbackMode = PlaybackMode.MP3,
+                            directStreamFailedVideoId = null,
+                            isDirectStreamLoading = false,
+                            mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                            statusBanner = "Video stream restricted — playing cleanly in MP3 Audio mode (no login needed)."
+                        )
+                    }
+                    startMp3BackgroundEngine(audioReady, keepPlayerOpen = true, startPositionMs = media.startPositionMs)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            directStreamFailedVideoId = media.id,
+                            isDirectStreamLoading = false,
+                            mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                            statusBanner = if (silent) it.statusBanner else "Video stream is busy right now. Tap Retry or MP3 Audio."
+                        )
+                    }
+                }
+            } finally {
+                if (activeDirectStreamVideoId == media.id) {
+                    activeDirectStreamVideoId = null
+                    _uiState.update { it.copy(isDirectStreamLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun addToQueue(item: MediaItem) {
+        _uiState.update {
+            it.copy(
+                upNextQueue = it.upNextQueue + item,
+                statusBanner = "Added to Up Next: ${item.title}"
+            )
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.upNextQueue.indices) state
+            else state.copy(upNextQueue = state.upNextQueue.filterIndexed { i, _ -> i != index })
+        }
+    }
+
+    fun clearQueue() {
+        _uiState.update { it.copy(upNextQueue = emptyList()) }
+    }
+
+    fun toggleShuffleOffline() {
+        _uiState.update { it.copy(shuffleOffline = !it.shuffleOffline) }
+    }
+
+    fun downloadMedia(item: MediaItem, format: String) {
+        viewModelScope.launch {
+            val quality = safetySettings.value.downloadQuality
+            val wantAudio = format.equals("mp3", ignoreCase = true)
+            val label = if (wantAudio) "Audio" else quality.label
+            val shortTitle = item.title.take(30)
+
+            // Reuse already-working stream URLs from the item or active player when downloading the playing video
+            val active = _uiState.value.currentMedia
+            val sources = buildList {
+                add(item)
+                if (active != null && active.id == item.id && active !== item) add(active)
+            }
+            val preResolved = mutableListOf<com.example.data.StreamCandidate>()
+            val seen = HashSet<String>()
+            for (src in sources) {
+                if (wantAudio) {
+                    val audioUrl = src.audioUrl
+                    if (!audioUrl.isNullOrBlank() &&
+                        audioUrl.startsWith("https://") &&
+                        !DownloadFormatResolver.isHlsCandidate(audioUrl, null) &&
+                        DownloadFormatResolver.isAudioCandidate(
+                            audioUrl,
+                            DownloadFormatResolver.inferMimeFromUrl(audioUrl),
+                            true
+                        ) &&
+                        seen.add(audioUrl)
+                    ) {
+                        val inferredMime = DownloadFormatResolver.inferMimeFromUrl(audioUrl)
+                            .takeIf { it.startsWith("audio/") } ?: "audio/mp4"
+                        preResolved.add(
+                            com.example.data.StreamCandidate(
+                                url = audioUrl,
+                                mimeType = inferredMime,
+                                isAudioOnly = true,
+                                qualityLabel = "Audio"
+                            )
+                        )
+                    }
+                    src.streamCandidates.forEachIndexed { idx, candUrl ->
+                        if (candUrl.startsWith("https://") &&
+                            DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
+                            seen.add(candUrl)
+                        ) {
+                            val ua = src.streamUserAgents.getOrNull(idx)
+                            val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
+                                .takeIf { it.startsWith("audio/") } ?: "audio/mp4"
+                            preResolved.add(
+                                com.example.data.StreamCandidate(
+                                    url = candUrl,
+                                    mimeType = inferredMime,
+                                    isAudioOnly = true,
+                                    qualityLabel = "Audio",
+                                    userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val streamUrl = src.streamUrl
+                    if (!streamUrl.isNullOrBlank() &&
+                        streamUrl.startsWith("https://") &&
+                        !DownloadFormatResolver.isAudioCandidate(streamUrl, src.mimeType, false) &&
+                        seen.add(streamUrl)
+                    ) {
+                        val inferredMime = src.mimeType?.takeIf { it.startsWith("video/") }
+                            ?: DownloadFormatResolver.inferMimeFromUrl(streamUrl).takeIf { it.startsWith("video/") }
+                            ?: "video/mp4"
+                        preResolved.add(
+                            com.example.data.StreamCandidate(
+                                url = streamUrl,
+                                mimeType = inferredMime,
+                                isAudioOnly = false,
+                                qualityLabel = quality.label
+                            )
+                        )
+                    }
+                    src.streamCandidates.forEachIndexed { idx, candUrl ->
+                        if (candUrl.startsWith("https://") &&
+                            !DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
+                            seen.add(candUrl)
+                        ) {
+                            val ua = src.streamUserAgents.getOrNull(idx)
+                            val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
+                                .takeIf { it.startsWith("video/") } ?: "video/mp4"
+                            preResolved.add(
+                                com.example.data.StreamCandidate(
+                                    url = candUrl,
+                                    mimeType = inferredMime,
+                                    isAudioOnly = false,
+                                    qualityLabel = quality.label,
+                                    userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isDownloading = true,
+                    lastDownloadedMedia = null,
+                    statusBanner = "Downloading $label — $shortTitle…"
+                )
+            }
+            val result = mediaApi.downloadMedia(
+                context = getApplication(),
+                item = item,
+                format = format,
+                destination = safetySettings.value.downloadDestination,
+                quality = quality,
+                preResolvedCandidates = preResolved,
+                onProgress = { pct ->
+                    _uiState.update { state ->
+                        if (!state.isDownloading) state
+                        else state.copy(statusBanner = "Downloading $label ($pct%) — $shortTitle…")
+                    }
+                },
+                onMirrorProbeStatus = { probe ->
+                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                }
+            )
+            var playableItem: MediaItem? = null
+            if (result.ok && result.offlineEntity != null) {
+                offlineRepo.saveEntity(result.offlineEntity)
+                playableItem = result.offlineEntity.toMediaItem()
+            }
+            _uiState.update {
+                it.copy(
+                    isDownloading = false,
+                    lastDownloadedMedia = playableItem,
+                    statusBanner = result.message
+                )
+            }
+        }
+    }
+
+    fun importLocalFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Importing ${uris.size} local file(s)…") }
+            val count = offlineRepo.importLocalUris(getApplication(), uris)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (count > 0) "Imported $count media file(s) to Offline Library."
+                    else "Could not import selected files."
+                )
+            }
+        }
+    }
+
+    private fun stopPlaybackIfDeleted(deletedIds: Set<String>) {
+        if (deletedIds.isEmpty()) return
+        val current = _uiState.value.currentMedia
+        if (current != null && current.source == MediaSource.OFFLINE_LOCAL && current.id in deletedIds) {
+            closePlayer(stopBackgroundAudio = true)
+        }
+        val bgId = backgroundPlayback.value.mediaId
+        if (bgId != null && bgId in deletedIds) {
+            stopBackgroundPlay()
+        }
+        _uiState.update { state ->
+            val filteredQueue = state.upNextQueue.filterNot {
+                it.source == MediaSource.OFFLINE_LOCAL && it.id in deletedIds
+            }
+            if (filteredQueue.size == state.upNextQueue.size) state
+            else state.copy(upNextQueue = filteredQueue)
+        }
+    }
+
+    fun deleteOfflineItem(entity: OfflineMediaEntity) {
+        viewModelScope.launch {
+            stopPlaybackIfDeleted(setOf(entity.id))
+            offlineRepo.deleteEntity(entity)
+            _uiState.update { it.copy(statusBanner = "Removed ${entity.title} from Offline Library.") }
+        }
+    }
+
+    fun deleteOfflineItems(entities: List<OfflineMediaEntity>) {
+        if (entities.isEmpty()) return
+        viewModelScope.launch {
+            val ids = entities.map { it.id }.toSet()
+            stopPlaybackIfDeleted(ids)
+            val removedCount = offlineRepo.deleteEntities(entities)
+            _uiState.update {
+                it.copy(statusBanner = "Removed $removedCount file(s) from Offline Library.")
+            }
+        }
+    }
+
+    fun exportOfflineItem(entity: OfflineMediaEntity) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Exporting ${entity.title.take(30)} to Downloads…") }
+            val result = offlineRepo.exportEntityToDeviceStorage(getApplication(), entity)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (result.ok) {
+                        "Exported (${MediaApiClient.formatSize(result.totalBytes)}) to ${result.locationLabel}"
+                    } else {
+                        result.error ?: "Could not export file."
+                    }
+                )
+            }
+        }
+    }
+
+    fun exportOfflineLibraryBackup(items: List<OfflineMediaEntity>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Backing up ${items.size} offline file(s) to device storage…") }
+            val result = offlineRepo.exportLibraryBackupToDeviceStorage(getApplication(), items)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (result.ok) {
+                        "Backed up ${result.exportedCount} file(s) (${MediaApiClient.formatSize(result.totalBytes)}) to ${result.locationLabel}"
+                    } else {
+                        result.error ?: "Backup export failed."
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateSafety(transform: (SafetySettings) -> SafetySettings) {
+        val prev = safetySettings.value
+        val updated = transform(prev)
+        viewModelScope.launch {
+            settingsStore.saveSafetySettings(updated)
+        }
+        val islamicTurnedOn = !prev.islamicMode && updated.islamicMode
+        val kidsTurnedOn = !prev.kidsZone && updated.kidsZone
+        val lockChanged = prev.lockedCategoryId != updated.lockedCategoryId
+        val discoveryFilterChanged = prev.countryFilter != updated.countryFilter ||
+            prev.verifiedOnly != updated.verifiedOnly ||
+            prev.appLanguage != updated.appLanguage ||
+            prev.safe18Plus != updated.safe18Plus
+
+        if (lockChanged && updated.lockedCategoryId.isNotBlank()) {
+            val lockedZone = ZoneCatalog.findById(updated.lockedCategoryId)
+            _uiState.update {
+                it.copy(
+                    activeZoneId = lockedZone.id,
+                    isSearchActive = false,
+                    searchQuery = "",
+                    statusBanner = "Category Locked: Only \"${lockedZone.label}\" will be shown."
+                )
+            }
+            fetchSearchFeed(lockedZone.query, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true, safetyOverride = updated)
+        } else if (islamicTurnedOn) {
+            val currentZone = ZoneCatalog.findById(_uiState.value.activeZoneId)
+            val targetZone = if (currentZone.isIslamic) currentZone else ZoneCatalog.findById("islamic_zone")
+            _uiState.update {
+                it.copy(
+                    activeZoneId = targetZone.id,
+                    isSearchActive = false,
+                    searchQuery = "",
+                    statusBanner = "Islamic Mode ON — loading Islamic Waz, Dua Mahfil & Tafsir."
+                )
+            }
+            fetchSearchFeed(targetZone.query, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true, safetyOverride = updated)
+        } else if (kidsTurnedOn) {
+            val currentZone = ZoneCatalog.findById(_uiState.value.activeZoneId)
+            val targetZone = if (currentZone.isKidsSafe && currentZone.id != "explore") currentZone else ZoneCatalog.findById("cartoon_zone")
+            _uiState.update {
+                it.copy(
+                    activeZoneId = targetZone.id,
+                    isSearchActive = false,
+                    searchQuery = "",
+                    statusBanner = "Kids Zone ON — loading Kids Safe cartoons & learning."
+                )
+            }
+            fetchSearchFeed(targetZone.query, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true, safetyOverride = updated)
+        } else if (discoveryFilterChanged) {
+            val state = _uiState.value
+            val q = state.searchQuery.trim()
+            val countryChanged = prev.countryFilter != updated.countryFilter
+            _uiState.update {
+                it.copy(
+                    liveSearchSuggestions = ZoneCatalog.countryTrendingSuggestions(updated.countryFilter, updated),
+                    statusBanner = if (countryChanged) {
+                        "${updated.countryFilter.flag} Switched to ${updated.countryFilter.label} feed & suggestions"
+                    } else {
+                        it.statusBanner
+                    }
+                )
+            }
+            if (state.isSearchActive && q.isNotEmpty()) {
+                fetchSearchFeed(q, state.searchSort, isZoneBrowse = false, safetyOverride = updated)
+            } else {
+                val effectiveZoneId = updated.lockedCategoryId.trim().ifBlank { state.activeZoneId }
+                val topic = customTopicLock.value.trim()
+                if (effectiveZoneId == "explore" && topic.isEmpty() && !updated.islamicMode && !updated.kidsZone) {
+                    loadExploreFeed(isRefresh = true, safetyOverride = updated)
+                } else {
+                    val zone = ZoneCatalog.findById(effectiveZoneId)
+                    val combined = listOf(topic, if (zone.id == "explore") "" else zone.query)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    if (combined.isBlank()) {
+                        loadExploreFeed(isRefresh = true)
+                    } else {
+                        fetchSearchFeed(combined, SearchSortOption.MOST_RELEVANT, isZoneBrowse = true, safetyOverride = updated)
+                    }
+                }
+            }
+        }
+
+        // Whenever targeted gender face blur is enabled (from player bar OR Safety Drawer),
+        // auto-upgrade an active YouTube MP4 embed to Direct MP4 so ML Kit can scan live frames
+        // without ever falling back to full-frame blur.
+        if (prev.faceBlurMode != updated.faceBlurMode &&
+            updated.faceBlurMode.needsFaceDetection &&
+            !updated.faceBlurMode.isFullFrameBlurEnabled
+        ) {
+            val active = _uiState.value.currentMedia
+            if (active != null && active.source == MediaSource.YOUTUBE && _uiState.value.playbackMode == PlaybackMode.MP4) {
+                retryDirectStream(active, silent = true)
+            }
+        }
+    }
+
+    fun handlePinSubmit(pin: String): String? {
+        if (!Regex("^\\d{4}$").matches(pin)) {
+            return "Enter a 4-digit numeric PIN."
+        }
+        val current = safetySettings.value
+        val hash = UrlSecurity.hashPin(pin)
+        return when {
+            !current.hasPin -> {
+                updateSafety { it.copy(pinHash = hash, isLocked = true) }
+                null
+            }
+            current.isLocked -> {
+                if (hash == current.pinHash) {
+                    updateSafety { it.copy(isLocked = false) }
+                    null
+                } else {
+                    "Incorrect PIN."
+                }
+            }
+            else -> {
+                updateSafety { it.copy(pinHash = hash, isLocked = true) }
+                null
+            }
+        }
+    }
+
+    fun updateAiConfig(config: AiConfig) {
+        viewModelScope.launch {
+            settingsStore.saveAiConfig(config)
+        }
+    }
+
+    fun testAiApiKey(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = aiClient.testConnection(aiConfig.value)
+            onResult(res.getOrElse { it.localizedMessage ?: "API key test failed." })
+        }
+    }
+
+    fun sendAiPrompt(promptText: String) {
+        val trimmed = promptText.trim()
+        if (trimmed.isEmpty()) return
+
+        aiJob?.cancel()
+        val userMsg = AiChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            isUser = true,
+            text = trimmed
+        )
+        _uiState.update {
+            it.copy(
+                aiMessages = it.aiMessages + userMsg,
+                isAiLoading = true,
+                aiError = null
+            )
+        }
+
+        aiJob = viewModelScope.launch {
+            try {
+                val safety = safetySettings.value
+                val zone = ZoneCatalog.findById(_uiState.value.activeZoneId)
+                val intent = AiAssistantClient.classifyAiIntent(trimmed)
+
+                val candidates: List<MediaItem> = if (intent == AiIntent.CASUAL_CHAT) {
+                    emptyList()
+                } else {
+                    val searchTarget = AiAssistantClient.extractMediaSearchQuery(trimmed)
+                    val safetyHint = buildString {
+                        append(searchTarget)
+                        if (safety.kidsZone) append(" kids safe")
+                        if (safety.islamicMode) append(" islamic")
+                    }
+                    val rawItems = mediaApi.searchVideosPage(
+                        query = safetyHint,
+                        hl = safety.appLanguage.code,
+                        countryFilter = safety.countryFilter,
+                        verifiedOnly = if (intent == AiIntent.YOUTUBE_VERIFY) false else safety.verifiedOnly
+                    ).items
+                    val safeItems = rawItems.filter {
+                        ZoneCatalog.passesSafetyFilter(
+                            it,
+                            if (intent == AiIntent.YOUTUBE_VERIFY) safety.copy(verifiedOnly = false) else safety
+                        )
+                    }
+                    val ranked = ZoneCatalog.rankAndFilterByAuthenticity(
+                        items = safeItems,
+                        verifiedOnly = if (intent == AiIntent.YOUTUBE_VERIFY) false else safety.verifiedOnly,
+                        countryFilter = safety.countryFilter,
+                        query = searchTarget
+                    )
+                    val cleanItems = ranked.filterNot { ZoneCatalog.isNoiseOrClickbait(it.title) }
+                    (if (cleanItems.isNotEmpty()) cleanItems else ranked).take(6)
+                }
+
+                val reply = aiClient.generateReply(
+                    config = aiConfig.value,
+                    activeZoneLabel = zone.label,
+                    userPrompt = trimmed,
+                    candidates = candidates,
+                    intent = intent,
+                    language = safety.appLanguage,
+                    customAiTrainingNotes = customAiTrainingNotes,
+                    countryFilter = safety.countryFilter
+                )
+
+                val assistantMsg = AiChatMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    isUser = false,
+                    text = reply,
+                    candidates = if (intent == AiIntent.CASUAL_CHAT) emptyList() else candidates
+                )
+                _uiState.update {
+                    it.copy(
+                        aiMessages = it.aiMessages + assistantMsg,
+                        isAiLoading = false
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isAiLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAiLoading = false,
+                        aiError = e.message ?: "AI request failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAiRequest() {
+        aiJob?.cancel()
+        _uiState.update { it.copy(isAiLoading = false) }
+    }
+
+    fun clearAiChat() {
+        aiJob?.cancel()
+        _uiState.update {
+            it.copy(
+                aiMessages = emptyList(),
+                isAiLoading = false,
+                aiError = null
+            )
+        }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(statusBanner = null, lastDownloadedMedia = null) }
+    }
+
+    fun getFilteredFeed(): List<MediaItem> {
+        val state = _uiState.value
+        val safety = safetySettings.value
+        val topic = customTopicLock.value
+
+        val baseList = if (state.isSearchActive && state.searchQuery.isNotBlank()) {
+            ZoneCatalog.filterAndRankSearchResults(
+                items = state.rawFeed,
+                query = state.correctedSearchQuery.ifBlank { state.searchQuery },
+                safety = safety,
+                activeZoneId = state.activeZoneId,
+                customTopicLock = topic
+            )
+        } else {
+            val zoneScoped = state.rawFeed.filter {
+                ZoneCatalog.matchesZoneCategory(it, state.activeZoneId, topic, safety)
+            }
+            if (state.activeZoneId == "explore" && safety.countryFilter != CountryFilter.ALL) {
+                ZoneCatalog.rankAndFilterByAuthenticity(
+                    items = zoneScoped,
+                    verifiedOnly = safety.verifiedOnly,
+                    countryFilter = safety.countryFilter
+                )
+            } else {
+                zoneScoped
+            }
+        }
+
+        // Apply Shorts Blocker (hides Shorts only when user explicitly enables Shorts Blocker)
+        val shortsFiltered = if (safety.blockShorts && state.activeZoneId != "shorts") {
+            baseList.filterNot { item ->
+                val sec = effectiveDurationSec(item)
+                val t = item.title.lowercase()
+                item.isShort || (sec in 1L..60L) || t.contains("#shorts") || t.contains("#short")
+            }
+        } else {
+            baseList
+        }
+
+        // Apply Duration Filter (<5m, 5-20m, >20m)
+        val durationFiltered = when (state.durationFilter) {
+            DurationFilter.ALL -> shortsFiltered
+            DurationFilter.SHORT -> shortsFiltered.filter { item ->
+                val sec = effectiveDurationSec(item)
+                sec in 1L..299L
+            }
+            DurationFilter.MEDIUM -> shortsFiltered.filter { item ->
+                val sec = effectiveDurationSec(item)
+                sec in 300L..1200L
+            }
+            DurationFilter.LONG -> shortsFiltered.filter { item ->
+                val sec = effectiveDurationSec(item)
+                sec > 1200L
+            }
+        }
+
+        // Apply Sort Order
+        val sorted = when (state.searchSort) {
+            SearchSortOption.MOST_RELEVANT -> durationFiltered
+            SearchSortOption.LATEST_UPLOADS -> durationFiltered.sortedByDescending { it.uploadedTimestamp }
+            SearchSortOption.MOST_VIEWED -> durationFiltered.sortedByDescending { it.viewsCount }
+        }
+
+        // Priority Feed System: boost videos from pinned priority channels to the top
+        if (safety.priorityChannels.isEmpty()) return sorted
+        val prioritySet = safety.priorityChannels.map { it.lowercase() }.toSet()
+        val (priorityItems, regularItems) = sorted.partition { it.channel.lowercase() in prioritySet }
+        return priorityItems + regularItems
+    }
+
+    private fun effectiveDurationSec(item: MediaItem): Long {
+        return if (item.durationSec > 0L) item.durationSec
+        else MediaApiClient.parseDurationTextToSec(item.durationText)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        feedJob?.cancel()
+        loadMoreJob?.cancel()
+        topicDebounceJob?.cancel()
+        liveSuggestJob?.cancel()
+        directStreamJob?.cancel()
+        startupWarmupJob?.cancel()
+        feedPrefetchJob?.cancel()
+        aiJob?.cancel()
+        sleepTimerJob?.cancel()
+        dubJob?.cancel()
+        summaryJob?.cancel()
+        sponsorJob?.cancel()
+        updateJob?.cancel()
+        periodicUpdateJob?.cancel()
+        mp3EngineJob?.cancel()
+    }
+
+    companion object {
+        private const val PERIODIC_UPDATE_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        private const val RETRY_BACKOFF_BASE_MS = 5L * 60L * 1000L
+        private const val EXPLORE_CACHE_TTL_MS = 12L * 60L * 60L * 1000L
+
+        internal fun writeExploreFeedCache(file: File, items: List<MediaItem>) {
+            runCatching {
+                val arr = JSONArray()
+                items.take(24).forEach { item ->
+                    if (item.id.isNotBlank() && item.title.isNotBlank()) {
+                        arr.put(
+                            JSONObject().apply {
+                                put("id", item.id)
+                                put("title", item.title)
+                                put("channel", item.channel)
+                                put("thumbnailUrl", item.thumbnailUrl)
+                                put("durationText", item.durationText)
+                                put("durationSec", item.durationSec)
+                                put("viewsText", item.viewsText)
+                                put("viewsCount", item.viewsCount)
+                                put("uploadedTimestamp", item.uploadedTimestamp)
+                                put("isShort", item.isShort)
+                                put("isVerifiedChannel", item.isVerifiedChannel)
+                                put("isOfficialChannel", item.isOfficialChannel)
+                                put("authenticityScore", item.authenticityScore)
+                            }
+                        )
+                    }
+                }
+                val root = JSONObject().apply {
+                    put("savedAtMs", System.currentTimeMillis())
+                    put("items", arr)
+                }
+                file.parentFile?.mkdirs()
+                file.writeText(root.toString())
+            }
+        }
+
+        internal fun readExploreFeedCache(
+            file: File,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<MediaItem> = runCatching {
+            if (!file.exists() || !file.isFile) return emptyList()
+            val root = JSONObject(file.readText())
+            val savedAt = root.optLong("savedAtMs", 0L)
+            if (savedAt <= 0L || nowMs - savedAt > EXPLORE_CACHE_TTL_MS) return emptyList()
+            val arr = root.optJSONArray("items") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val title = obj.optString("title").trim()
+                    if (id.isBlank() || title.isBlank()) continue
+                    add(
+                        MediaItem(
+                            id = id,
+                            title = title,
+                            channel = obj.optString("channel", "YouTube"),
+                            thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                            durationText = obj.optString("durationText", ""),
+                            durationSec = obj.optLong("durationSec", 0L),
+                            viewsText = obj.optString("viewsText", ""),
+                            viewsCount = obj.optLong("viewsCount", 0L),
+                            uploadedTimestamp = obj.optLong("uploadedTimestamp", 0L),
+                            source = MediaSource.YOUTUBE,
+                            isShort = obj.optBoolean("isShort", false),
+                            isVerifiedChannel = obj.optBoolean("isVerifiedChannel", false),
+                            isOfficialChannel = obj.optBoolean("isOfficialChannel", false),
+                            authenticityScore = obj.optInt("authenticityScore", 0)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}

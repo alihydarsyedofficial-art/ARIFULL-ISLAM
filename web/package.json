@@ -1,0 +1,52 @@
+{
+  "name": "trick-a4if-tube-web",
+  "version": "1.0.0",
+  "private": true,
+  "author": "TRICK A4IF",
+  "description": "TRICK A4IF TUBE — Ad-Shielded Streaming, Offline MP4/MP3 Playback, Auto Video Dubbing & AI Studio (Web + Electron Desktop)",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/parity.test.mjs && node --test tests/downloadFlows.test.mjs",
+    "preview": "vite preview",
+    "electron:dev": "electron .",
+    "electron:build": "vite build && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "^2.25.0",
+    "firebase": "^13.4.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.aistudio.tricka4iftube.desktop",
+    "productName": "TRICK A4IF TUBE",
+    "directories": { "output": "release" },
+    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "extraResources": [
+      { "from": "../api/yt.js", "to": "api/yt.js" },
+      { "from": "../api/download.js", "to": "api/download.js" }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "electron/icon.ico"
+    },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

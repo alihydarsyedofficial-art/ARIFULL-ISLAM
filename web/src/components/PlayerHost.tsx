@@ -1,0 +1,1760 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  EyeOff,
+  FastForward,
+  Film,
+  Headphones,
+  Languages,
+  Music,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  Repeat,
+  SkipForward,
+  Sparkles,
+  Subtitles,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  DUBBING_LANGUAGES,
+  type AppLanguage,
+  type AutoDubState,
+  type BackgroundPlaybackState,
+  type DubVoiceGender,
+  type DubbingLangCode,
+  type MediaItem,
+  type PlaybackMode,
+  type SafetySettings,
+  type SponsorSegment,
+  type VideoSummaryResult,
+} from '../types';
+import type { AdminFeatureFlags } from '../utils/firebaseAdmin';
+import {
+  buildStreamProxyUrl,
+  loadCloudflareEdgeConfig,
+  resolveEdgeApiBase,
+  type MirrorProbeStatus,
+} from '../utils/cloudflareEdge';
+import {
+  FaceBlurTracker,
+  getFaceBlurLabel,
+  isMenBlurEnabled,
+  isWomenBlurEnabled,
+  needsAutoFaceDetection,
+} from '../utils/faceBlurEngine';
+import { askAutoRotatingAi } from '../utils/zeroKeyAiClient';
+import {
+  detectCueSpeakerGender,
+  formatSecondsToTimestamp,
+  parseVideoSummaryResponse,
+  pickSpeechVoiceByGender,
+  stripSpeakerGenderTag,
+} from '../utils/aiIntent';
+import { getLanguageNameForPrompt, t } from '../utils/i18n';
+
+interface PlayerHostProps {
+  media: MediaItem;
+  playbackMode: PlaybackMode;
+  bgPlayback: BackgroundPlaybackState;
+  features: AdminFeatureFlags;
+  safety: SafetySettings;
+  language: AppLanguage;
+  apiBase: string;
+  customAiTrainingNotes?: string;
+  sponsorSegments: SponsorSegment[];
+  autoDub: AutoDubState;
+  mirrorProbeStatus?: MirrorProbeStatus;
+  onSwitchPlaybackMode: (mode: PlaybackMode, startSec?: number) => void;
+  onToggleMp3PlayPause: () => void;
+  onSeekMp3: (sec: number) => void;
+  onSelectDubLang: (lang: DubbingLangCode) => void;
+  onSelectDubVoiceGender: (gender: DubVoiceGender) => void;
+  onToggleDubMuteOriginal: (mute: boolean) => void;
+  onToggleDubSubtitles: (show: boolean) => void;
+  onToggleDubVoice: (enabled: boolean) => void;
+  onToggleBilingualCaptions: () => void;
+  onStartBackgroundPlay: (item: MediaItem, startSec?: number) => void;
+  onCycleFaceBlur: () => void;
+  onToggleWomenFaceBlur: () => void;
+  onToggleMenFaceBlur: () => void;
+  onToggleAutoSponsorSkip: () => void;
+  onUpdateAbLoop: (a: number | null, b: number | null) => void;
+  onCycleSpeed: () => void;
+  onNext: () => void;
+  onVideoEnded: () => void;
+  onRetryDirectStream: (item: MediaItem, resumeSec?: number) => void;
+  onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
+  onMinimize: () => void;
+  onClose: () => void;
+}
+
+type YtInstance = {
+  getCurrentTime?: () => number;
+  seekTo?: (sec: number, allowSeekAhead: boolean) => void;
+  setPlaybackRate?: (rate: number) => void;
+  setVolume?: (vol: number) => void;
+  mute?: () => void;
+  unMute?: () => void;
+  playVideo?: () => void;
+  pauseVideo?: () => void;
+  getIframe?: () => HTMLIFrameElement | null;
+  destroy?: () => void;
+};
+
+let ytApiLoadPromise: Promise<void> | null = null;
+
+export function ensureYouTubeIframeApi(): Promise<void> {
+  if (window.YT?.Player) return Promise.resolve();
+  if (ytApiLoadPromise) return ytApiLoadPromise;
+  ytApiLoadPromise = new Promise((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.();
+      resolve();
+    };
+    const existing = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
+    if (!existing) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      document.head.appendChild(script);
+    }
+  });
+  return ytApiLoadPromise;
+}
+
+export function safeDestroyYtPlayer(playerRef: React.MutableRefObject<YtInstance | null>) {
+  const player = playerRef.current;
+  playerRef.current = null;
+  if (!player) return;
+  try {
+    const iframe = typeof player.getIframe === 'function' ? player.getIframe() : null;
+    if (typeof player.destroy === 'function') {
+      if (!iframe || (iframe.parentNode && iframe.parentNode.contains(iframe))) {
+        player.destroy();
+      }
+    }
+  } catch (err) {
+    console.warn('[PlayerHost] Ignored safeDestroyYtPlayer warning:', err);
+  }
+}
+
+export const PlayerHost: React.FC<PlayerHostProps> = ({
+  media,
+  playbackMode,
+  bgPlayback,
+  features,
+  safety,
+  language,
+  apiBase,
+  customAiTrainingNotes,
+  sponsorSegments,
+  autoDub,
+  mirrorProbeStatus,
+  onSwitchPlaybackMode,
+  onToggleMp3PlayPause,
+  onSeekMp3,
+  onSelectDubLang,
+  onSelectDubVoiceGender,
+  onToggleDubMuteOriginal,
+  onToggleDubSubtitles,
+  onToggleDubVoice,
+  onToggleBilingualCaptions,
+  onStartBackgroundPlay,
+  onCycleFaceBlur,
+  onToggleWomenFaceBlur,
+  onToggleMenFaceBlur,
+  onToggleAutoSponsorSkip,
+  onUpdateAbLoop,
+  onCycleSpeed,
+  onNext,
+  onVideoEnded,
+  onRetryDirectStream,
+  onDownload,
+  onMinimize,
+  onClose,
+}) => {
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YtInstance | null>(null);
+  const htmlMediaRef = useRef<HTMLVideoElement | null>(null);
+  const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const faceTrackerRef = useRef<FaceBlurTracker | null>(null);
+  const autoBlurDirectIdsRef = useRef<Set<string>>(new Set());
+  const directDecodeRetryIdsRef = useRef<Set<string>>(new Set());
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const mediaSourceMapRef = useRef<WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>>(
+    new WeakMap(),
+  );
+  const activeSourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const bassFilterRef = useRef<BiquadFilterNode | null>(null);
+  const trebleFilterRef = useRef<BiquadFilterNode | null>(null);
+
+  const [currentSec, setCurrentSec] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isVideoReady, setIsVideoReady] = useState(false);
+  const [needsUserTap, setNeedsUserTap] = useState(false);
+  const [embedError, setEmbedError] = useState<string | null>(null);
+  const [showAbOverlay, setShowAbOverlay] = useState(false);
+  const [showDubPanel, setShowDubPanel] = useState(false);
+  const [showSummarizer, setShowSummarizer] = useState(false);
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const [videoSummary, setVideoSummary] = useState<VideoSummaryResult | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const [sponsorToast, setSponsorToast] = useState<string | null>(null);
+  const [blurredFaceCount, setBlurredFaceCount] = useState(0);
+  const [forceProxyForBlur, setForceProxyForBlur] = useState(false);
+  const [directCandidateIdx, setDirectCandidateIdx] = useState(0);
+  const [startDraft, setStartDraft] = useState(safety.abLoopA?.toString() ?? '');
+  const [endDraft, setEndDraft] = useState(safety.abLoopB?.toString() ?? '');
+  const lastSpokenRef = useRef('');
+  const appliedStartSeekRef = useRef(false);
+  const lastSkippedSponsorEndRef = useRef(-1);
+  const sponsorToastTimerRef = useRef<number | null>(null);
+  const playbackSpeedRef = useRef(safety.playbackSpeed);
+  const autoFallbackIdsRef = useRef<Set<string>>(new Set());
+  const onVideoEndedRef = useRef(onVideoEnded);
+  const onRetryDirectStreamRef = useRef(onRetryDirectStream);
+
+  useEffect(() => {
+    playbackSpeedRef.current = safety.playbackSpeed;
+  }, [safety.playbackSpeed]);
+
+  useEffect(() => {
+    onVideoEndedRef.current = onVideoEnded;
+  }, [onVideoEnded]);
+
+  useEffect(() => {
+    onRetryDirectStreamRef.current = onRetryDirectStream;
+  }, [onRetryDirectStream]);
+
+  useEffect(() => {
+    setStartDraft(safety.abLoopA !== null ? String(safety.abLoopA) : '');
+    setEndDraft(safety.abLoopB !== null ? String(safety.abLoopB) : '');
+  }, [safety.abLoopA, safety.abLoopB]);
+
+  useEffect(() => {
+    lastSkippedSponsorEndRef.current = -1;
+    setSponsorToast(null);
+    if (sponsorToastTimerRef.current !== null) {
+      window.clearTimeout(sponsorToastTimerRef.current);
+      sponsorToastTimerRef.current = null;
+    }
+    setDirectCandidateIdx(0);
+    setForceProxyForBlur(false);
+    appliedStartSeekRef.current = false;
+    summaryAbortRef.current?.abort();
+    setVideoSummary(null);
+    setSummaryError('');
+    setSummaryBusy(false);
+  }, [media.id, media.source, media.streamUrl]);
+
+  useEffect(() => {
+    return () => {
+      summaryAbortRef.current?.abort();
+      if (sponsorToastTimerRef.current !== null) {
+        window.clearTimeout(sponsorToastTimerRef.current);
+        sponsorToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const isMp3Mode = playbackMode === 'MP3';
+  const isYouTube = media.source === 'YOUTUBE' && !isMp3Mode;
+  const directCandidates = useMemo(() => {
+    const list: string[] = [];
+    if (media.blobUrl) list.push(media.blobUrl);
+    if (media.streamUrl && !list.includes(media.streamUrl)) list.push(media.streamUrl);
+    if (Array.isArray(media.streamCandidates)) {
+      for (const c of media.streamCandidates) {
+        if (c?.url && !list.includes(c.url)) list.push(c.url);
+      }
+    }
+    if (media.audioUrl && !list.includes(media.audioUrl)) list.push(media.audioUrl);
+    return list;
+  }, [media.blobUrl, media.streamUrl, media.streamCandidates, media.audioUrl]);
+  const rawDirectSrc = directCandidates[directCandidateIdx] || directCandidates[0] || '';
+  const edgeCfg = useMemo(() => loadCloudflareEdgeConfig(), []);
+  const effectiveApiBase = useMemo(() => resolveEdgeApiBase('', edgeCfg), [edgeCfg]);
+  const isAlreadyCorsSafeSrc = useMemo(() => {
+    const src = rawDirectSrc.trim();
+    if (!src) return false;
+    if (src.startsWith('blob:') || src.startsWith('data:') || src.startsWith('/')) return true;
+    if (src.includes('/api/yt?')) return true;
+    if (edgeCfg.enabled && edgeCfg.workerUrl && src.startsWith(edgeCfg.workerUrl)) return true;
+    try {
+      if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
+        return new URL(src, window.location.href).origin === window.location.origin;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }, [rawDirectSrc, edgeCfg]);
+  const needsProxyForFaceBlur =
+    features.faceBlur &&
+    !isMp3Mode &&
+    !isYouTube &&
+    needsAutoFaceDetection(safety.faceBlurMode) &&
+    Boolean(rawDirectSrc) &&
+    /^https?:\/\//i.test(rawDirectSrc) &&
+    (!isAlreadyCorsSafeSrc || forceProxyForBlur);
+  const directSrc = useMemo(() => {
+    if (!rawDirectSrc) return '';
+    if (needsProxyForFaceBlur && !rawDirectSrc.includes('/api/yt?')) {
+      return buildStreamProxyUrl(rawDirectSrc, effectiveApiBase, 'vr');
+    }
+    return rawDirectSrc;
+  }, [rawDirectSrc, needsProxyForFaceBlur, effectiveApiBase]);
+  const isCorsSafeDirectSrc = isAlreadyCorsSafeSrc || needsProxyForFaceBlur;
+  const isDubActive = autoDub.lang !== 'off';
+  const shouldSpeakDub = isDubActive && autoDub.voiceEnabled;
+  const targetVolumePct = !shouldSpeakDub ? 100 : autoDub.muteOriginal ? 0 : 14;
+
+  useEffect(() => {
+    setEmbedError(null);
+    setCurrentSec(0);
+    setIsVideoReady(false);
+    setNeedsUserTap(false);
+    setIsPlaying(false);
+    lastSpokenRef.current = '';
+
+    if (!isYouTube || isMp3Mode) {
+      safeDestroyYtPlayer(ytPlayerRef);
+      const hostEl = ytHostRef.current;
+      if (hostEl) {
+        while (hostEl.firstChild) {
+          hostEl.removeChild(hostEl.firstChild);
+        }
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let playbackStarted = false;
+    const readyFallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setIsVideoReady(true);
+    }, 1800);
+
+    // Watchdog: detect silent YouTube "Sign in to confirm you're not a bot" / "age-restricted" overlays
+    // where YT.Player never fires onError and never enters playing state.
+    const stallFallbackTimer = window.setTimeout(() => {
+      if (cancelled || playbackStarted) return;
+      const curT = Number(ytPlayerRef.current?.getCurrentTime?.() || 0);
+      if (curT < 0.2 && !autoFallbackIdsRef.current.has(media.id)) {
+        autoFallbackIdsRef.current.add(media.id);
+        setIsVideoReady(false);
+        setEmbedError(null);
+        onRetryDirectStreamRef.current(media, 0);
+      }
+    }, 4500);
+
+    const hostEl = ytHostRef.current;
+    if (hostEl) {
+      safeDestroyYtPlayer(ytPlayerRef);
+      while (hostEl.firstChild) {
+        hostEl.removeChild(hostEl.firstChild);
+      }
+      const safeId = media.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      const origin =
+        typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+          ? `&origin=${encodeURIComponent(window.location.origin)}`
+          : '';
+      const iframe = document.createElement('iframe');
+      iframe.id = 'tricka4if-yt-embed-frame';
+      iframe.src = `https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&fs=1&vq=${
+        safety.hdClarity ? 'hd1080' : 'large'
+      }${origin}`;
+      iframe.title = media.title || 'TRICK A4IF TUBE Player';
+      iframe.allow =
+        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen';
+      iframe.setAttribute('allowfullscreen', 'true');
+      iframe.setAttribute('playsinline', '1');
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      iframe.style.position = 'absolute';
+      iframe.style.inset = '0';
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.border = '0';
+      iframe.style.display = 'block';
+      iframe.onload = () => {
+        if (!cancelled) setIsVideoReady(true);
+      };
+      hostEl.appendChild(iframe);
+
+      ensureYouTubeIframeApi().then(() => {
+        if (cancelled || !window.YT?.Player || !document.getElementById('tricka4if-yt-embed-frame')) {
+          return;
+        }
+        try {
+          ytPlayerRef.current = new window.YT.Player(iframe, {
+            host: 'https://www.youtube-nocookie.com',
+            events: {
+              onReady: (ev: { target: YtInstance }) => {
+                if (cancelled) return;
+                setIsVideoReady(true);
+                try {
+                  ev.target.setPlaybackRate?.(playbackSpeedRef.current);
+                  ev.target.playVideo?.();
+                } catch {
+                  // ignore mobile autoplay gate
+                }
+              },
+              onStateChange: (ev: { data: number }) => {
+                if (cancelled) return;
+                if (ev.data === 1 || ev.data === 2 || ev.data === 3) {
+                  setIsVideoReady(true);
+                }
+                if (ev.data === 1 || ev.data === 3) {
+                  playbackStarted = true;
+                }
+                setIsPlaying(ev.data === 1);
+                if (ev.data === 0) onVideoEndedRef.current();
+              },
+              onError: (ev: { data: number }) => {
+                if (cancelled) return;
+                playbackStarted = true;
+                const code = Number(ev.data || 0);
+                if ([2, 4, 5, 100, 101, 150, 152, 153].includes(code)) {
+                  if (!autoFallbackIdsRef.current.has(media.id)) {
+                    autoFallbackIdsRef.current.add(media.id);
+                    const curT = Number(ytPlayerRef.current?.getCurrentTime?.() || 0);
+                    setIsVideoReady(false);
+                    setEmbedError(null);
+                    onRetryDirectStreamRef.current(media, Math.floor(curT));
+                    return;
+                  }
+                }
+                setEmbedError('Switching player stream — tap Retry Direct Stream or MP3 Audio below.');
+              },
+            },
+          });
+        } catch {
+          setIsVideoReady(true);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(readyFallbackTimer);
+      window.clearTimeout(stallFallbackTimer);
+      safeDestroyYtPlayer(ytPlayerRef);
+    };
+  }, [media.id, isYouTube, isMp3Mode, safety.hdClarity]);
+
+  useEffect(() => {
+    if (isYouTube || isMp3Mode) return;
+    const el = htmlMediaRef.current;
+    if (!el || !directSrc) return;
+    setNeedsUserTap(false);
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        setNeedsUserTap(true);
+      });
+    }
+  }, [isYouTube, isMp3Mode, directSrc, media.id]);
+
+  useEffect(() => {
+    if (!features.faceBlur || isMp3Mode || safety.faceBlurMode === 'OFF') {
+      autoBlurDirectIdsRef.current.delete(media.id);
+      return;
+    }
+    if (isYouTube && !autoBlurDirectIdsRef.current.has(media.id)) {
+      autoBlurDirectIdsRef.current.add(media.id);
+      const curT = Number(ytPlayerRef.current?.getCurrentTime?.() || 0);
+      onRetryDirectStreamRef.current(media, Math.floor(curT));
+    }
+  }, [features.faceBlur, isMp3Mode, isYouTube, safety.faceBlurMode, media.id]);
+
+  useEffect(() => {
+    const mode = safety.faceBlurMode;
+    const canvas = blurCanvasRef.current;
+    if (!features.faceBlur || isMp3Mode || isYouTube || !needsAutoFaceDetection(mode)) {
+      setBlurredFaceCount(0);
+      faceTrackerRef.current?.reset();
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    if (!faceTrackerRef.current) {
+      faceTrackerRef.current = new FaceBlurTracker();
+    } else {
+      faceTrackerRef.current.reset();
+    }
+
+    let cancelled = false;
+    let running = false;
+
+    const tick = async () => {
+      if (cancelled || running) return;
+      const video = htmlMediaRef.current;
+      const overlay = blurCanvasRef.current;
+      const tracker = faceTrackerRef.current;
+      if (!video || !overlay || !tracker) return;
+      if (video.readyState < 2 || video.videoWidth < 16) return;
+      running = true;
+      try {
+        const faces = await tracker.scanVideoFrame(video);
+        if (cancelled) return;
+        if (tracker.isFrameTainted() && !forceProxyForBlur && /^https?:\/\//i.test(rawDirectSrc) && !rawDirectSrc.includes('/api/yt?')) {
+          setForceProxyForBlur(true);
+          return;
+        }
+        const count = tracker.renderOverlay(overlay, video, faces, mode);
+        setBlurredFaceCount(count);
+      } finally {
+        running = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void tick();
+    }, 180);
+    void tick();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [features.faceBlur, isMp3Mode, isYouTube, safety.faceBlurMode, media.id, directSrc]);
+
+  useEffect(() => {
+    try {
+      const yt = ytPlayerRef.current;
+      if (yt) {
+        yt.setPlaybackRate?.(safety.playbackSpeed);
+        if (targetVolumePct <= 0) {
+          yt.mute?.();
+        } else {
+          yt.unMute?.();
+          yt.setVolume?.(targetVolumePct);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const el = htmlMediaRef.current;
+    if (el) {
+      el.playbackRate = safety.playbackSpeed;
+      el.volume = Math.max(0, Math.min(1, targetVolumePct / 100));
+    }
+  }, [safety.playbackSpeed, targetVolumePct]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        activeSourceNodeRef.current?.disconnect();
+      } catch {
+        // ignore
+      }
+      activeSourceNodeRef.current = null;
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (ctx && ctx.state !== 'closed') {
+        void ctx.close().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = htmlMediaRef.current;
+    if (!el || isYouTube || isMp3Mode || !isCorsSafeDirectSrc) return;
+    try {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+
+      let ctx = audioCtxRef.current;
+      if (!ctx || ctx.state === 'closed') {
+        ctx = new Ctx();
+        const bass = ctx.createBiquadFilter();
+        bass.type = 'lowshelf';
+        bass.frequency.value = 180;
+        const treble = ctx.createBiquadFilter();
+        treble.type = 'highshelf';
+        treble.frequency.value = 3400;
+        const gain = ctx.createGain();
+        bass.connect(treble);
+        treble.connect(gain);
+        gain.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        bassFilterRef.current = bass;
+        trebleFilterRef.current = treble;
+        gainNodeRef.current = gain;
+      }
+
+      const bass = bassFilterRef.current;
+      const treble = trebleFilterRef.current;
+      const gain = gainNodeRef.current;
+      if (!bass || !treble || !gain) return;
+
+      let src = mediaSourceMapRef.current.get(el);
+      if (!src) {
+        src = ctx.createMediaElementSource(el);
+        mediaSourceMapRef.current.set(el, src);
+      }
+      if (activeSourceNodeRef.current !== src) {
+        try {
+          activeSourceNodeRef.current?.disconnect();
+        } catch {
+          // ignore
+        }
+        src.connect(bass);
+        activeSourceNodeRef.current = src;
+      }
+
+      const eqMap: Record<SafetySettings['eqPreset'], [number, number]> = {
+        FLAT: [0, 0],
+        CINEMA: [4, 3],
+        VOCAL: [-2, 5],
+        BASS: [7, 0],
+        NIGHT: [-3, -2],
+      };
+      const [bGain, tGain] = eqMap[safety.eqPreset];
+      bass.gain.value = safety.noiseFilter ? bGain - 3 : bGain;
+      treble.gain.value = tGain;
+      gain.gain.value = Math.max(0.5, Math.min(2.0, safety.audioBoost));
+      if (!el.paused && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+    } catch {
+      // ignore cross-origin audio graph limits
+    }
+  }, [
+    isYouTube,
+    isMp3Mode,
+    isCorsSafeDirectSrc,
+    media.id,
+    directSrc,
+    safety.eqPreset,
+    safety.noiseFilter,
+    safety.audioBoost,
+  ]);
+
+  useEffect(() => {
+    if (isMp3Mode || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      let t = 0;
+      if (isYouTube && ytPlayerRef.current?.getCurrentTime) {
+        t = Number(ytPlayerRef.current.getCurrentTime()) || 0;
+      } else if (htmlMediaRef.current) {
+        t = htmlMediaRef.current.currentTime || 0;
+      }
+      const sec = Math.floor(t);
+      setCurrentSec(sec);
+      if (
+        safety.abLoopA !== null &&
+        safety.abLoopB !== null &&
+        safety.abLoopB > safety.abLoopA &&
+        t >= safety.abLoopB
+      ) {
+        seekTo(safety.abLoopA);
+      }
+      if (safety.autoSponsorSkip && sponsorSegments.length > 0) {
+        const hit = sponsorSegments.find(
+          (seg) => seg.endSec > seg.startSec + 2 && t >= seg.startSec && t < seg.endSec - 1,
+        );
+        if (hit) {
+          const targetEnd = Math.floor(hit.endSec);
+          if (targetEnd !== lastSkippedSponsorEndRef.current) {
+            lastSkippedSponsorEndRef.current = targetEnd;
+            seekTo(targetEnd);
+            const secs = Math.max(1, Math.round(hit.endSec - hit.startSec));
+            const label = hit.category.replace(/_/g, ' ');
+            setSponsorToast(`Skipped ${label} (+${secs}s)`);
+            if (sponsorToastTimerRef.current !== null) {
+              window.clearTimeout(sponsorToastTimerRef.current);
+            }
+            sponsorToastTimerRef.current = window.setTimeout(() => {
+              sponsorToastTimerRef.current = null;
+              setSponsorToast(null);
+            }, 3200);
+          }
+        }
+      }
+    }, 350);
+    return () => window.clearInterval(timer);
+  }, [isMp3Mode, isPlaying, isYouTube, safety.abLoopA, safety.abLoopB, safety.autoSponsorSkip, sponsorSegments]);
+
+  const seekTo = (sec: number) => {
+    const safeSec = Math.max(0, Math.floor(sec));
+    if (isYouTube && ytPlayerRef.current?.seekTo) {
+      ytPlayerRef.current.seekTo(safeSec, true);
+    } else if (htmlMediaRef.current) {
+      htmlMediaRef.current.currentTime = safeSec;
+    }
+    setCurrentSec(safeSec);
+  };
+
+  const effectiveIsPlaying = isMp3Mode ? bgPlayback.isPlaying : isPlaying;
+
+  const togglePlayPause = () => {
+    if (isMp3Mode) {
+      onToggleMp3PlayPause();
+      return;
+    }
+    if (isYouTube) {
+      const yt = ytPlayerRef.current;
+      if (!yt) return;
+      if (isPlaying) {
+        yt.pauseVideo?.();
+        setIsPlaying(false);
+      } else {
+        yt.playVideo?.();
+      }
+      return;
+    }
+    const el = htmlMediaRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.play().catch(() => setNeedsUserTap(true));
+    } else {
+      el.pause();
+    }
+  };
+
+  const activeCueInfo = useMemo(() => {
+    if (!isDubActive || !autoDub.cues.length) return null;
+    for (let i = autoDub.cues.length - 1; i >= 0; i--) {
+      const c = autoDub.cues[i];
+      if (currentSec >= c.startSec && currentSec <= c.endSec + 1) {
+        const gender =
+          autoDub.voiceGender === 'male'
+            ? 'male'
+            : autoDub.voiceGender === 'female'
+              ? 'female'
+              : c.speakerGender || detectCueSpeakerGender(c.dubbedText, i, autoDub.voiceGender);
+        return { cue: c, index: i, gender: gender as 'male' | 'female' };
+      }
+    }
+    return null;
+  }, [isDubActive, autoDub.cues, autoDub.voiceGender, currentSec]);
+  const activeCue = activeCueInfo?.cue || null;
+  const activeCueGender = activeCueInfo?.gender || 'male';
+
+  useEffect(() => {
+    if (!('speechSynthesis' in window)) return;
+    if (!shouldSpeakDub || !isPlaying) {
+      window.speechSynthesis.cancel();
+      return;
+    }
+    if (!activeCue) return;
+    const cleanText = stripSpeakerGenderTag(activeCue.dubbedText);
+    if (!cleanText) return;
+    const key = `${activeCue.startSec}_${activeCueGender}_${cleanText}`;
+    if (key === lastSpokenRef.current) return;
+    lastSpokenRef.current = key;
+
+    const langObj = DUBBING_LANGUAGES.find((l) => l.code === autoDub.lang);
+    const utter = new SpeechSynthesisUtterance(cleanText);
+    if (langObj?.bcp47) utter.lang = langObj.bcp47;
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    const matchedVoice = pickSpeechVoiceByGender(
+      voices,
+      langObj?.bcp47 || 'en-US',
+      activeCueGender,
+    );
+    if (matchedVoice) {
+      utter.voice = matchedVoice;
+    }
+    utter.pitch = activeCueGender === 'female' ? 1.14 : 0.88;
+    utter.rate = Math.max(
+      0.75,
+      Math.min(1.8, safety.playbackSpeed * (activeCueGender === 'female' ? 1.05 : 1.01)),
+    );
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }, [
+    activeCue,
+    activeCueGender,
+    shouldSpeakDub,
+    isPlaying,
+    autoDub.lang,
+    safety.playbackSpeed,
+  ]);
+
+  const handleSummarizeVideo = async () => {
+    if (summaryBusy) return;
+    setShowSummarizer(true);
+    setSummaryBusy(true);
+    setSummaryError('');
+    summaryAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    summaryAbortRef.current = ctrl;
+
+    try {
+      let captionLines: string[] = [];
+      if (media.source === 'YOUTUBE') {
+        const capBase = (apiBase || effectiveApiBase || '').replace(/\/+$/, '');
+        const capRes = await fetch(
+          `${capBase}/api/yt?action=captions&v=${encodeURIComponent(media.id)}`,
+          { signal: ctrl.signal },
+        ).catch(() => null);
+        if (capRes && capRes.ok) {
+          const capData = (await capRes.json().catch(() => ({}))) as {
+            cues?: Array<{ startSec?: number; text?: string }>;
+          };
+          if (Array.isArray(capData.cues) && capData.cues.length > 0) {
+            const stride = Math.max(1, Math.floor(capData.cues.length / 80));
+            for (let i = 0; i < capData.cues.length && captionLines.length < 85; i += stride) {
+              const c = capData.cues[i];
+              const txt = String(c?.text || '').replace(/\s+/g, ' ').trim();
+              if (txt) {
+                captionLines.push(`[${formatSecondsToTimestamp(Number(c?.startSec || 0))}] ${txt}`);
+              }
+            }
+          }
+        }
+      }
+
+      const langName = getLanguageNameForPrompt(language);
+      const summaryPrompt = [
+        `Video Title: ${media.title}`,
+        `Channel: ${media.channel}`,
+        `Duration: ${media.durationText || (media.durationSec ? formatSecondsToTimestamp(media.durationSec) : 'Unknown')}`,
+        `Output Language: ${langName}`,
+        captionLines.length > 0
+          ? `Real Video Captions:\n${captionLines.join('\n').slice(0, 9500)}`
+          : 'No timed captions were returned by YouTube; summarize clearly from the title, channel, and duration while noting that captions were unavailable.',
+        '',
+        'Format strictly with these headings:',
+        'Overall Summary:',
+        '<2-4 clear sentences>',
+        'Timestamp Breakdown:',
+        '- MM:SS - <key moment based on captions or timeline>',
+        'Step-by-Step Build / Key Guide:',
+        '1. <concrete technical/build step or main takeaway>',
+      ].join('\n');
+
+      const aiRes = await askAutoRotatingAi({
+        apiBase: apiBase || effectiveApiBase || '',
+        prompt: summaryPrompt,
+        customTrainingNotes: customAiTrainingNotes || '',
+        language,
+        task: 'summarize',
+        signal: ctrl.signal,
+      });
+
+      const parsed = parseVideoSummaryResponse(aiRes.reply, {
+        provider: aiRes.provider,
+        model: aiRes.model,
+      });
+      setVideoSummary(parsed);
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setSummaryError(
+          err instanceof Error ? err.message : 'Could not summarize this video right now.',
+        );
+      }
+    } finally {
+      setSummaryBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    };
+  }, []);
+
+  const isAbActive =
+    safety.abLoopA !== null && safety.abLoopB !== null && safety.abLoopB > safety.abLoopA;
+  const blurLabel = getFaceBlurLabel(safety.faceBlurMode);
+  const womenBlurOn = isWomenBlurEnabled(safety.faceBlurMode);
+  const menBlurOn = isMenBlurEnabled(safety.faceBlurMode);
+  const autoFaceBlurActive = needsAutoFaceDetection(safety.faceBlurMode);
+  const qualityLabel =
+    safety.downloadQuality === 'AUTO'
+      ? 'Best'
+      : safety.downloadQuality === 'HD_720'
+        ? '720p'
+        : '360p';
+
+  const fmtTime = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  };
+
+  return (
+    <section className="player-shell">
+      <div className="player-stage-wrapper">
+        <div className={isMp3Mode ? 'player-stage mp3-mode-stage' : 'player-stage'}>
+          {isMp3Mode ? (
+            <div className="mp3-audio-stage">
+              <span className={`mp3-status-pill ${bgPlayback.error ? 'is-error' : ''}`}>
+                <Music size={12} /> MP3 AUDIO MODE • VIDEO OFF • BACKGROUND ACTIVE
+              </span>
+              <div className="mp3-cover-wrap">
+                {media.thumbnailUrl ? (
+                  <img src={media.thumbnailUrl} alt={media.title} />
+                ) : (
+                  <div
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Headphones size={36} color="var(--secondary)" />
+                  </div>
+                )}
+              </div>
+              <div className="mp3-track-title" title={media.title}>
+                {media.title}
+              </div>
+              <div className={`card-meta mp3-status-text ${bgPlayback.error ? 'is-error' : ''}`}>
+                {bgPlayback.error
+                  ? bgPlayback.error
+                  : bgPlayback.isPreparing
+                    ? 'Connecting MP3 audio stream…'
+                    : bgPlayback.isPlaying
+                      ? bgPlayback.playbackEngine === 'embed'
+                        ? 'Playing audio-only mode (video OFF • continues in background)'
+                        : 'Playing audio in MP3 mode (continues in background)'
+                      : 'Audio paused — tap Play'}
+              </div>
+              {(bgPlayback.durationSec || media.durationSec || 0) > 0 ? (
+                (() => {
+                  const effDur = Math.floor(bgPlayback.durationSec || media.durationSec || 0);
+                  return (
+                    <div className="mp3-seek-row">
+                      <span>{fmtTime(bgPlayback.currentTimeSec || 0)}</span>
+                      <input
+                        type="range"
+                        aria-label="MP3 playback position"
+                        min={0}
+                        max={effDur}
+                        value={Math.min(effDur, Math.floor(bgPlayback.currentTimeSec || 0))}
+                        onChange={(e) => onSeekMp3(Number(e.target.value))}
+                      />
+                      <span>{fmtTime(effDur)}</span>
+                    </div>
+                  );
+                })()
+              ) : null}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button
+                  className="icon-btn primary"
+                  disabled={bgPlayback.isPreparing}
+                  onClick={onToggleMp3PlayPause}
+                >
+                  {bgPlayback.isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                  {bgPlayback.isPreparing
+                    ? 'Connecting…'
+                    : bgPlayback.autoplayBlocked
+                      ? 'Play MP3'
+                      : bgPlayback.error
+                        ? 'Retry MP3'
+                        : bgPlayback.isPlaying
+                          ? 'Pause MP3'
+                          : 'Play MP3'}
+                </button>
+                <button className="icon-btn" onClick={onNext}>
+                  <SkipForward size={15} /> Next
+                </button>
+                {features.mp4Mode && (
+                  <button className="icon-btn" onClick={() => onSwitchPlaybackMode('MP4')}>
+                    <Film size={15} /> Switch to MP4 Video
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {!isVideoReady && !embedError && media.thumbnailUrl && (
+                <div className="player-poster-backdrop" aria-hidden="true">
+                  <img src={media.thumbnailUrl} alt="" />
+                  <div className="player-poster-badge">Loading stream…</div>
+                </div>
+              )}
+
+              <div
+                id="tricka4if-yt-iframe-host"
+                ref={ytHostRef}
+                className={`yt-host ${isYouTube ? 'active-layer' : 'hidden-layer'}`}
+              />
+
+              {!isYouTube && (
+                <video
+                  ref={htmlMediaRef}
+                  key={`${media.id}_${directSrc}_${isCorsSafeDirectSrc ? 'cors' : 'raw'}`}
+                  src={directSrc}
+                  crossOrigin={isCorsSafeDirectSrc ? 'anonymous' : undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="auto"
+                  poster={media.thumbnailUrl || undefined}
+                  className="native-media active-layer"
+                  style={safety.faceBlurMode === 'FULL_BLUR' ? { filter: 'blur(22px)' } : undefined}
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    if (
+                      !appliedStartSeekRef.current &&
+                      (media.startSec || 0) > 1 &&
+                      Number.isFinite(el.duration) &&
+                      (media.startSec || 0) < el.duration - 2
+                    ) {
+                      appliedStartSeekRef.current = true;
+                      el.currentTime = media.startSec || 0;
+                    }
+                  }}
+                  onLoadedData={() => setIsVideoReady(true)}
+                  onCanPlay={() => setIsVideoReady(true)}
+                  onPlay={() => {
+                    setIsVideoReady(true);
+                    setNeedsUserTap(false);
+                    setIsPlaying(true);
+                    if (audioCtxRef.current?.state === 'suspended') {
+                      void audioCtxRef.current.resume().catch(() => undefined);
+                    }
+                  }}
+                  onPause={() => setIsPlaying(false)}
+                  onEnded={() => onVideoEndedRef.current()}
+                  onError={() => {
+                    if (directCandidateIdx + 1 < directCandidates.length) {
+                      setIsVideoReady(false);
+                      setDirectCandidateIdx((idx) => idx + 1);
+                      return;
+                    }
+                    if (!directDecodeRetryIdsRef.current.has(media.id)) {
+                      directDecodeRetryIdsRef.current.add(media.id);
+                      const curT = Math.floor(htmlMediaRef.current?.currentTime || currentSec || 0);
+                      setIsVideoReady(false);
+                      onRetryDirectStreamRef.current(media, curT);
+                      return;
+                    }
+                    setEmbedError(
+                      autoFaceBlurActive
+                        ? 'Direct stream could not be decoded for Face Blur. Try MP3 Mode or Next Video.'
+                        : 'Direct or offline media could not be decoded. Try MP3 Mode or Next Video.',
+                    );
+                  }}
+                />
+              )}
+
+              {features.faceBlur && !isYouTube && !embedError && autoFaceBlurActive && (
+                <canvas ref={blurCanvasRef} className="face-blur-canvas" aria-hidden="true" />
+              )}
+
+              {!isYouTube && needsUserTap && !embedError && (
+                <button
+                  type="button"
+                  className="player-tap-play-overlay"
+                  onClick={() => {
+                    const el = htmlMediaRef.current;
+                    if (el) {
+                      el.play()
+                        .then(() => {
+                          setNeedsUserTap(false);
+                          setIsVideoReady(true);
+                        })
+                        .catch(() => undefined);
+                    }
+                  }}
+                >
+                  <span className="player-tap-play-pill">▶ Tap to Play Video</span>
+                </button>
+              )}
+
+              {features.faceBlur && !embedError && safety.faceBlurMode === 'FULL_BLUR' && (
+                <div className="full-blur-shield" />
+              )}
+
+              {features.faceBlur && !embedError && safety.faceBlurMode !== 'OFF' && (
+                <div className="blur-badge">
+                  <EyeOff size={12} />{' '}
+                  {safety.faceBlurMode === 'FULL_BLUR'
+                    ? 'Full Blur'
+                    : isYouTube
+                      ? `${blurLabel} • Switching to Direct MP4…`
+                      : blurredFaceCount > 0
+                        ? `${blurLabel} • ${blurredFaceCount} masked`
+                        : `${blurLabel} • Scanning`}
+                </div>
+              )}
+            </>
+          )}
+
+          {!embedError && sponsorToast && (
+            <div className="sponsor-skip-toast">
+              <FastForward size={13} /> {sponsorToast}
+            </div>
+          )}
+
+          {isDubActive && autoDub.showSubtitles && activeCue && !embedError && (
+            <div className="dub-subtitle-pill">
+              {safety.bilingualCaptions &&
+                activeCue.originalText &&
+                activeCue.originalText.toLowerCase() !== activeCue.dubbedText.toLowerCase() && (
+                  <div className="bilingual-original-line">{activeCue.originalText}</div>
+                )}
+              <div>
+                <span className={`speaker-gender-badge ${activeCueGender}`}>
+                  {activeCueGender === 'female' ? 'Female' : 'Male'}
+                </span>
+                {stripSpeakerGenderTag(activeCue.dubbedText)}
+              </div>
+            </div>
+          )}
+
+          {showAbOverlay && !embedError && (
+            <div className="ab-overlay">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 13 }}>A-B Loop • Current: {currentSec}s</strong>
+                <button className="mini-btn" onClick={() => setShowAbOverlay(false)}>
+                  <X size={13} /> Close
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <input
+                  type="number"
+                  className="field"
+                  style={{ width: 92 }}
+                  placeholder="Start (s)"
+                  value={startDraft}
+                  onChange={(e) => {
+                    setStartDraft(e.target.value);
+                    const a = e.target.value === '' ? null : Number(e.target.value);
+                    onUpdateAbLoop(Number.isFinite(a) ? a : null, safety.abLoopB);
+                  }}
+                />
+                <button
+                  className="mini-btn play"
+                  onClick={() => {
+                    setStartDraft(String(currentSec));
+                    onUpdateAbLoop(currentSec, safety.abLoopB);
+                  }}
+                >
+                  Set A ({currentSec}s)
+                </button>
+                <input
+                  type="number"
+                  className="field"
+                  style={{ width: 92 }}
+                  placeholder="End (s)"
+                  value={endDraft}
+                  onChange={(e) => {
+                    setEndDraft(e.target.value);
+                    const b = e.target.value === '' ? null : Number(e.target.value);
+                    onUpdateAbLoop(safety.abLoopA, Number.isFinite(b) ? b : null);
+                  }}
+                />
+                <button
+                  className="mini-btn play"
+                  onClick={() => {
+                    setEndDraft(String(currentSec));
+                    onUpdateAbLoop(safety.abLoopA, currentSec);
+                  }}
+                >
+                  Set B ({currentSec}s)
+                </button>
+                <button
+                  className="mini-btn"
+                  onClick={() => {
+                    setStartDraft('');
+                    setEndDraft('');
+                    onUpdateAbLoop(null, null);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          {embedError && (
+            <div className="player-error-overlay">
+              <div style={{ fontSize: 14 }}>{embedError}</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button
+                  className="icon-btn primary"
+                  onClick={() => {
+                    setEmbedError(null);
+                    onNext();
+                  }}
+                >
+                  <SkipForward size={15} /> Play Next Video
+                </button>
+                {media.source !== 'OFFLINE_LOCAL' && (
+                  <button
+                    className="icon-btn"
+                    onClick={() => {
+                      setEmbedError(null);
+                      setDirectCandidateIdx(0);
+                      onRetryDirectStream(media, currentSec);
+                    }}
+                  >
+                    <RefreshCw size={15} /> Retry Stream
+                  </button>
+                )}
+                {features.mp3Mode && (
+                  <button
+                    className="icon-btn"
+                    onClick={() => {
+                      setEmbedError(null);
+                      onSwitchPlaybackMode('MP3', currentSec);
+                    }}
+                  >
+                    <Music size={15} /> Play MP3 Audio
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="player-footer">
+        <div className="player-footer-top">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <button
+              type="button"
+              className="icon-btn icon-only"
+              onClick={onClose}
+              title="Back to Home feed"
+              aria-label="Back to Home feed"
+              style={{ flexShrink: 0 }}
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <div className="player-title-block">
+              <div className="player-title-text">{media.title}</div>
+            <div className="card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <span>
+                {media.channel} •{' '}
+                {isMp3Mode
+                  ? 'MP3 AUDIO MODE (VIDEO OFF)'
+                  : media.source === 'YOUTUBE'
+                    ? 'MP4 AD-SHIELDED'
+                    : media.source === 'OFFLINE_LOCAL'
+                      ? 'OFFLINE PLAYBACK'
+                      : 'MP4 DIRECT STREAM'}
+                {isAbActive && !isMp3Mode ? ` • A-B ${safety.abLoopA}s–${safety.abLoopB}s` : ''}
+              </span>
+              {mirrorProbeStatus && mirrorProbeStatus.phase !== 'idle' && (
+                <span
+                  data-testid="player-mirror-probe-badge"
+                  title={
+                    mirrorProbeStatus.detail ||
+                    mirrorProbeStatus.mirrorHost ||
+                    mirrorProbeStatus.activeMirrorLabel
+                  }
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    letterSpacing: '0.02em',
+                    background:
+                      mirrorProbeStatus.phase === 'probing'
+                        ? 'rgba(56,189,248,0.16)'
+                        : mirrorProbeStatus.phase === 'failover'
+                          ? 'rgba(245,158,11,0.18)'
+                          : mirrorProbeStatus.phase === 'degraded'
+                            ? 'rgba(239,68,68,0.16)'
+                            : mirrorProbeStatus.viaCloudflare
+                              ? 'rgba(34,211,238,0.16)'
+                              : 'rgba(34,197,94,0.15)',
+                    border:
+                      mirrorProbeStatus.phase === 'probing'
+                        ? '1px solid rgba(56,189,248,0.42)'
+                        : mirrorProbeStatus.phase === 'failover'
+                          ? '1px solid rgba(245,158,11,0.45)'
+                          : mirrorProbeStatus.phase === 'degraded'
+                            ? '1px solid rgba(239,68,68,0.42)'
+                            : mirrorProbeStatus.viaCloudflare
+                              ? '1px solid rgba(34,211,238,0.45)'
+                              : '1px solid rgba(34,197,94,0.38)',
+                    color:
+                      mirrorProbeStatus.phase === 'probing'
+                        ? '#7DD3FC'
+                        : mirrorProbeStatus.phase === 'failover'
+                          ? '#FCD34D'
+                          : mirrorProbeStatus.phase === 'degraded'
+                            ? '#FCA5A5'
+                            : mirrorProbeStatus.viaCloudflare
+                              ? '#67E8F9'
+                              : '#86EFAC',
+                  }}
+                >
+                  {mirrorProbeStatus.activeMirrorLabel || mirrorProbeStatus.detail}
+                  {mirrorProbeStatus.latencyMs ? ` • ${mirrorProbeStatus.latencyMs}ms` : ''}
+                  {mirrorProbeStatus.edgeColo ? ` • ${mirrorProbeStatus.edgeColo}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+          </div>
+          <div className="player-controls-row">
+            <div
+              className="player-control-group primary-group"
+              role="group"
+              aria-label="Playback and mode controls"
+            >
+              <button
+                type="button"
+                className="icon-btn primary"
+                disabled={isMp3Mode && bgPlayback.isPreparing}
+                onClick={togglePlayPause}
+                title={effectiveIsPlaying ? 'Pause' : 'Play'}
+                aria-label={effectiveIsPlaying ? 'Pause playback' : 'Play playback'}
+              >
+                {effectiveIsPlaying ? <Pause size={15} /> : <Play size={15} />}
+                <span>
+                  {isMp3Mode && bgPlayback.isPreparing
+                    ? 'Wait…'
+                    : effectiveIsPlaying
+                      ? 'Pause'
+                      : 'Play'}
+                </span>
+              </button>
+
+              {(features.mp4Mode || features.mp3Mode) && (
+                <div className="mode-switcher-pill" role="group" aria-label="Playback mode switcher">
+                  {features.mp4Mode && (
+                    <button
+                      type="button"
+                      className={`mode-switcher-btn ${!isMp3Mode ? 'active-mp4' : ''}`}
+                      onClick={() => onSwitchPlaybackMode('MP4')}
+                      title="Play in MP4 Video Mode"
+                      aria-pressed={!isMp3Mode}
+                    >
+                      <Film size={13} /> MP4
+                    </button>
+                  )}
+                  {features.mp3Mode && (
+                    <button
+                      type="button"
+                      className={`mode-switcher-btn ${isMp3Mode ? 'active-mp3' : ''}`}
+                      onClick={() => onSwitchPlaybackMode('MP3', currentSec)}
+                      title="Turn Video OFF & Play in Audio-Only Mode"
+                      aria-pressed={isMp3Mode}
+                    >
+                      <Music size={13} /> Audio-Only
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {features.backgroundAudio && (
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  onClick={() =>
+                    onStartBackgroundPlay(
+                      media,
+                      isMp3Mode ? Math.floor(bgPlayback.currentTimeSec || 0) : currentSec,
+                    )
+                  }
+                  title={
+                    isMp3Mode
+                      ? 'Minimize to Background Audio Bar'
+                      : 'Switch to Audio-Only Background Play'
+                  }
+                  aria-label={
+                    isMp3Mode
+                      ? 'Minimize to Background Audio Bar'
+                      : 'Switch to Audio-Only Background Play'
+                  }
+                >
+                  <Headphones size={15} />
+                  <span>{isMp3Mode ? 'Bg Bar' : 'Bg Audio'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="icon-btn icon-only"
+                onClick={onNext}
+                title="Next Video"
+                aria-label="Next video"
+              >
+                <SkipForward size={15} />
+              </button>
+            </div>
+
+            <div className="player-control-group" role="group" aria-label="Viewing and safety tools">
+              {media.source === 'YOUTUBE' && !isMp3Mode && (
+                <button
+                  type="button"
+                  className="icon-btn icon-only"
+                  onClick={() => onRetryDirectStream(media, currentSec)}
+                  title="Switch to Direct MP4 Stream"
+                  aria-label="Switch to Direct MP4 Stream"
+                >
+                  <RefreshCw size={15} />
+                </button>
+              )}
+
+              {features.faceBlur && !isMp3Mode && (
+                <>
+                  <button
+                    type="button"
+                    className={`icon-btn icon-only ${womenBlurOn ? 'active' : ''}`}
+                    onClick={onToggleWomenFaceBlur}
+                    title="Auto-Detect & Blur Women Faces"
+                    aria-label="Toggle Women Face Blur"
+                    aria-pressed={womenBlurOn}
+                  >
+                    <EyeOff size={15} />
+                    <span className="icon-btn-tag">W</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn icon-only ${menBlurOn ? 'active' : ''}`}
+                    onClick={onToggleMenFaceBlur}
+                    title="Auto-Detect & Blur Men Faces"
+                    aria-label="Toggle Men Face Blur"
+                    aria-pressed={menBlurOn}
+                  >
+                    <EyeOff size={15} />
+                    <span className="icon-btn-tag">M</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn icon-only ${safety.faceBlurMode !== 'OFF' ? 'active' : ''}`}
+                    onClick={onCycleFaceBlur}
+                    title={`Blur Mode: ${blurLabel} (Tap to cycle Women / Men / All / Full / Off)`}
+                    aria-label={`Cycle blur mode (${blurLabel})`}
+                  >
+                    <EyeOff size={15} />
+                    <span className="icon-btn-tag">ALL</span>
+                  </button>
+                </>
+              )}
+
+              {features.sponsorSkip && !isMp3Mode && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-only ${safety.autoSponsorSkip ? 'active' : ''}`}
+                  onClick={onToggleAutoSponsorSkip}
+                  title={
+                    safety.autoSponsorSkip
+                      ? sponsorSegments.length
+                        ? `Auto Sponsor Skip ON (${sponsorSegments.length} segments)`
+                        : 'Auto Sponsor Skip ON'
+                      : 'Auto Sponsor Skip OFF'
+                  }
+                  aria-label="Toggle Auto Sponsor Skip"
+                  aria-pressed={safety.autoSponsorSkip}
+                >
+                  <FastForward size={15} />
+                  {safety.autoSponsorSkip && sponsorSegments.length > 0 && (
+                    <span className="icon-btn-tag">{sponsorSegments.length}</span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="icon-btn icon-only speed-btn"
+                onClick={onCycleSpeed}
+                title={`Playback Speed (${safety.playbackSpeed}x)`}
+                aria-label={`Cycle playback speed (${safety.playbackSpeed}x)`}
+              >
+                {safety.playbackSpeed}x
+              </button>
+
+              {!isMp3Mode && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-only ${showAbOverlay || isAbActive ? 'active' : ''}`}
+                  onClick={() => setShowAbOverlay((v) => !v)}
+                  title="A-B Loop"
+                  aria-label="Toggle A-B Loop controls"
+                  aria-pressed={showAbOverlay || isAbActive}
+                >
+                  <Repeat size={15} />
+                </button>
+              )}
+
+              {features.autoDub && !isMp3Mode && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-only ${isDubActive || showDubPanel ? 'active' : ''}`}
+                  onClick={() => setShowDubPanel((v) => !v)}
+                  title={
+                    isDubActive
+                      ? `Dub/CC: ${DUBBING_LANGUAGES.find((l) => l.code === autoDub.lang)?.shortLabel}`
+                      : 'Bilingual Captions & Auto Video Dubbing'
+                  }
+                  aria-label="Toggle Bilingual Captions and Dubbing"
+                  aria-pressed={isDubActive || showDubPanel}
+                >
+                  <Languages size={15} />
+                </button>
+              )}
+            </div>
+
+            <div
+              className="player-control-group"
+              role="group"
+              aria-label="Downloads and window controls"
+            >
+              {features.downloads && media.source !== 'OFFLINE_LOCAL' && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn icon-only"
+                    onClick={() => onDownload(media, 'mp4')}
+                    title={`Download MP4 (${qualityLabel})`}
+                    aria-label={`Download MP4 (${qualityLabel})`}
+                  >
+                    <Download size={15} />
+                    <span className="icon-btn-tag">MP4</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn icon-only"
+                    onClick={() => onDownload(media, 'mp3')}
+                    title="Download MP3 Audio"
+                    aria-label="Download MP3 Audio"
+                  >
+                    <Download size={15} />
+                    <span className="icon-btn-tag">MP3</span>
+                  </button>
+                </>
+              )}
+
+              {features.aiAssistant && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-only ${showSummarizer || Boolean(videoSummary) ? 'active' : ''}`}
+                  onClick={() => {
+                    if (!showSummarizer && !videoSummary && !summaryBusy) {
+                      void handleSummarizeVideo();
+                    } else {
+                      setShowSummarizer((v) => !v);
+                    }
+                  }}
+                  title={t(language, 'summarizerTitle')}
+                  aria-label={t(language, 'summarizerTitle')}
+                  aria-pressed={showSummarizer}
+                >
+                  <Sparkles size={15} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="icon-btn icon-only"
+                onClick={onMinimize}
+                title="Mini / Floating Player"
+                aria-label="Minimize to floating player"
+              >
+                <PictureInPicture2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-only"
+                onClick={onClose}
+                title="Close Player"
+                aria-label="Close player"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {showDubPanel && (
+          <div
+            style={{
+              background: 'var(--surface-2)',
+              border: '1px solid var(--border)',
+              borderRadius: 12,
+              padding: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <strong style={{ fontSize: 13, color: 'var(--secondary)' }}>
+                Bilingual Captions &amp; AI Dubbing {autoDub.isLoading ? '(Translating…)' : ''}
+              </strong>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  className={`mini-btn ${safety.bilingualCaptions ? 'play' : ''}`}
+                  onClick={onToggleBilingualCaptions}
+                >
+                  <Languages size={13} /> Bilingual CC
+                </button>
+                <button
+                  className={`mini-btn ${autoDub.voiceEnabled ? 'play' : ''}`}
+                  onClick={() => onToggleDubVoice(!autoDub.voiceEnabled)}
+                >
+                  <Volume2 size={13} /> {autoDub.voiceEnabled ? `${t(language, 'dubVoiceSpeak')}: ON` : 'Captions Only'}
+                </button>
+                <button
+                  className={`mini-btn ${autoDub.muteOriginal ? 'play' : ''}`}
+                  onClick={() => onToggleDubMuteOriginal(!autoDub.muteOriginal)}
+                >
+                  {autoDub.muteOriginal ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                  {autoDub.muteOriginal ? t(language, 'dubMuteOriginal') : 'Duck 14%'}
+                </button>
+                <button
+                  className={`mini-btn ${autoDub.showSubtitles ? 'play' : ''}`}
+                  onClick={() => onToggleDubSubtitles(!autoDub.showSubtitles)}
+                >
+                  <Subtitles size={13} /> {t(language, 'dubSubtitles')}
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="card-meta">{t(language, 'dubVoiceLabel')}:</span>
+              {(
+                [
+                  ['auto', t(language, 'dubVoiceAuto')],
+                  ['male', t(language, 'dubVoiceMale')],
+                  ['female', t(language, 'dubVoiceFemale')],
+                ] as [DubVoiceGender, string][]
+              ).map(([gender, label]) => (
+                <button
+                  key={gender}
+                  type="button"
+                  className={`chip ${autoDub.voiceGender === gender ? 'selected' : ''}`}
+                  onClick={() => onSelectDubVoiceGender(gender)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="chip-row">
+              {DUBBING_LANGUAGES.map((lang) => (
+                <button
+                  key={lang.code}
+                  className={`chip ${autoDub.lang === lang.code ? 'secondary-selected' : ''}`}
+                  onClick={() => onSelectDubLang(lang.code)}
+                >
+                  {lang.label}
+                </button>
+              ))}
+            </div>
+            {(autoDub.errorText || autoDub.statusText) && (
+              <div
+                style={{ fontSize: 12, color: autoDub.errorText ? '#fb7185' : 'var(--muted)' }}
+              >
+                {autoDub.errorText || autoDub.statusText}
+              </div>
+            )}
+          </div>
+        )}
+
+        {features.aiAssistant && (
+          <div className="summarizer-card">
+            <div className="summarizer-header">
+              <button
+                type="button"
+                className="mini-btn"
+                onClick={() => setShowSummarizer((v) => !v)}
+                style={{ border: 'none', background: 'transparent', padding: 0, fontWeight: 700, color: 'var(--secondary)' }}
+              >
+                <Sparkles size={14} /> {t(language, 'summarizerTitle')}
+                {showSummarizer ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              <button
+                type="button"
+                className="mini-btn play"
+                disabled={summaryBusy}
+                onClick={() => void handleSummarizeVideo()}
+              >
+                <Sparkles size={12} />{' '}
+                {summaryBusy ? t(language, 'summarizingButton') : t(language, 'summarizeButton')}
+              </button>
+            </div>
+
+            {showSummarizer && (
+              <>
+                {summaryError && (
+                  <div style={{ fontSize: 12, color: '#fb7185' }}>{summaryError}</div>
+                )}
+                {!videoSummary && !summaryBusy && !summaryError && (
+                  <div className="card-meta">{t(language, 'summaryEmptyHint')}</div>
+                )}
+                {videoSummary && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div>
+                      <div className="summarizer-section-title">
+                        {t(language, 'summaryOverview')}
+                        {videoSummary.provider ? ` • ${videoSummary.provider}` : ''}
+                      </div>
+                      <div className="summarizer-overview">{videoSummary.overview}</div>
+                    </div>
+
+                    {videoSummary.timestamps.length > 0 && (
+                      <div>
+                        <div className="summarizer-section-title">
+                          {t(language, 'summaryTimestamps')}
+                        </div>
+                        <div className="summarizer-timestamps">
+                          {videoSummary.timestamps.map((ts, idx) => (
+                            <div key={`${ts.timeLabel}_${idx}`} className="timestamp-row">
+                              <button
+                                type="button"
+                                className="timestamp-chip"
+                                onClick={() =>
+                                  isMp3Mode ? onSeekMp3(ts.timeSec) : seekTo(ts.timeSec)
+                                }
+                              >
+                                {ts.timeLabel}
+                              </button>
+                              <span>{ts.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {videoSummary.techSteps.length > 0 && (
+                      <div>
+                        <div className="summarizer-section-title">
+                          {t(language, 'summaryTechSteps')}
+                        </div>
+                        <ol className="summarizer-steps">
+                          {videoSummary.techSteps.map((step, idx) => (
+                            <li key={idx}>{step}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

@@ -1,0 +1,17 @@
+{
+  "appName": "TRICK A4IF TUBE",
+  "version": "1.0",
+  "versionCode": 1,
+  "releaseDate": "2026-12-03",
+  "mandatory": false,
+  "releaseNotes": [
+    "Ad-free streaming, Auto Sponsor Skip, and Bilingual Captions",
+    "Multi-engine MP4/MP3 downloads with HD quality selector",
+    "Background Audio Play, PiP, Face Blur Shield, Priority Feed, and Shorts Blocker",
+    "Built-in GitHub version check service for Android APK and Windows EXE installers"
+  ],
+  "apkUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Android.apk",
+  "exeUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe",
+  "exePortableUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe",
+  "releasesPageUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/tag/v1.0"
+}

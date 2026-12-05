@@ -1,0 +1,15 @@
+{
+  "name": "trick-a4if-edge-worker",
+  "version": "2.1.0",
+  "private": true,
+  "description": "TRICK A4IF TUBE Free Cloudflare Worker Edge Relay (5-Layer Stream Extraction, Byte-Range Proxy & Edge Caching)",
+  "main": "worker.js",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}

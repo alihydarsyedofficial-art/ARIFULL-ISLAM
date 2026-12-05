@@ -1,0 +1,320 @@
+name: Deploy Production APK & EXE Release
+
+on:
+  push:
+    tags: [ 'v*.*.*' ]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which release binaries to build'
+        type: choice
+        default: all
+        options:
+          - all
+          - apk
+          - exe
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect-version:
+    name: Read Version Manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      version_code: ${{ steps.manifest.outputs.version_code }}
+      release_tag: ${{ steps.manifest.outputs.release_tag }}
+      release_title: ${{ steps.manifest.outputs.release_title }}
+      release_date: ${{ steps.manifest.outputs.release_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version from manifest, Gradle & web/package.json
+        id: manifest
+        run: |
+          node -e "
+            const fs = require('fs');
+            const manifest = JSON.parse(fs.readFileSync('version-manifest.json', 'utf8'));
+            const webPkg = JSON.parse(fs.readFileSync('web/package.json', 'utf8'));
+            const gradle = fs.readFileSync('app/build.gradle.kts', 'utf8');
+            const gradleVerMatch = gradle.match(/versionName\s*=\s*\"([^\"]+)\"/);
+            const gradleCodeMatch = gradle.match(/versionCode\s*=\s*(\d+)/);
+
+            const parseSemver = (v) => String(v || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+            const cmpSemver = (a, b) => {
+              const pa = parseSemver(a), pb = parseSemver(b);
+              for (let i = 0; i < 3; i++) {
+                if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+              }
+              return 0;
+            };
+
+            const candidates = [
+              String(manifest.version || '1.0.0').trim(),
+              String(webPkg.version || '1.0.0').trim(),
+              gradleVerMatch ? gradleVerMatch[1].trim() : '1.0.0',
+            ];
+            let version = candidates.sort(cmpSemver)[candidates.length - 1];
+            let versionCode = Math.max(
+              Number(manifest.versionCode) || 1,
+              gradleCodeMatch ? Number(gradleCodeMatch[1]) || 1 : 1,
+            );
+            let tag = 'v' + version;
+            if ((process.env.GITHUB_REF || '').startsWith('refs/tags/v')) {
+              tag = process.env.GITHUB_REF_NAME;
+              version = tag.replace(/^v/, '');
+            }
+            const releaseDate = new Date().toISOString().slice(0, 10);
+            const out = [
+              'version=' + version,
+              'version_code=' + versionCode,
+              'release_tag=' + tag,
+              'release_title=TRICK A4IF TUBE ' + tag + ' (APK & EXE)',
+              'release_date=' + releaseDate,
+            ].join('\n') + '\n';
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+          "
+
+  build-and-release-apk:
+    name: Build & Release Production Android APK
+    needs: detect-version
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'apk' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure Android SDK & licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
+      - name: Prepare signing keystores & environment
+        env:
+          UPLOAD_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          UPLOAD_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          UPLOAD_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          if [ -n "$UPLOAD_KEYSTORE_B64" ] && [ -n "$UPLOAD_STORE_PASS" ] && [ -n "$UPLOAD_KEY_PASS" ]; then
+            echo "$UPLOAD_KEYSTORE_B64" | base64 -d > my-upload-key.jks
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$UPLOAD_STORE_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$UPLOAD_KEY_PASS" >> "$GITHUB_ENV"
+          else
+            FALLBACK_PASS="tricka4if-ci-release"
+            keytool -genkeypair -v -keystore my-upload-key.jks \
+              -storepass "$FALLBACK_PASS" -alias upload -keypass "$FALLBACK_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=TRICK A4IF TUBE,O=TRICK A4IF,C=US"
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Run Android unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
+      - name: Assemble Production Android APK
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Publish Production Android APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.detect-version.outputs.version }}
+          RELEASE_TAG: ${{ needs.detect-version.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.detect-version.outputs.release_title }}
+        run: |
+          APK_FILE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_FILE" ]; then
+            echo "No production APK found in app/build/outputs/apk/release"
+            exit 1
+          fi
+          cp "$APK_FILE" TRICK-A4IF-TUBE-Android.apk
+          cp "$APK_FILE" "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
+
+          gh release view latest >/dev/null 2>&1 || gh release create latest \
+            --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
+            --notes "Automated production Android APK and Windows EXE builds (v${VERSION})." \
+            --target "$GITHUB_SHA" || true
+          gh release upload latest TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk" --clobber
+
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
+            --title "$RELEASE_TITLE" \
+            --notes "Production release ${RELEASE_TAG} — Android APK & Windows EXE installers." \
+            --target "$GITHUB_SHA" || true
+          gh release upload "$RELEASE_TAG" TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk" --clobber
+
+  build-and-release-exe:
+    name: Build & Release Windows EXE
+    needs: detect-version
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'exe' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web & Electron dependencies
+        working-directory: web
+        run: npm install
+
+      - name: Type-check web UI
+        working-directory: web
+        run: npx tsc --noEmit
+
+      - name: Build Production Windows Installer & Portable EXE
+        working-directory: web
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run electron:build
+
+      - name: Publish Windows EXE installers to GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.detect-version.outputs.version }}
+          RELEASE_TAG: ${{ needs.detect-version.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.detect-version.outputs.release_title }}
+        run: |
+          shopt -s nullglob
+          EXE_FILES=(web/release/*.exe)
+          if [ ${#EXE_FILES[@]} -eq 0 ]; then
+            echo "No .exe files found in web/release"
+            exit 1
+          fi
+
+          gh release view latest >/dev/null 2>&1 || gh release create latest \
+            --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
+            --notes "Automated production Android APK and Windows EXE builds (v${VERSION})." \
+            --target "$GITHUB_SHA" || true
+
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
+            --title "$RELEASE_TITLE" \
+            --notes "Production release ${RELEASE_TAG} — Android APK & Windows EXE installers." \
+            --target "$GITHUB_SHA" || true
+
+          UPLOAD_FILES=()
+          for f in "${EXE_FILES[@]}"; do
+            UPLOAD_FILES+=("$f")
+            base=$(basename "$f")
+            if [[ "$base" == *"Setup"* ]]; then
+              cp "$f" "web/release/TRICK-A4IF-TUBE-Setup.exe"
+              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Setup.exe")
+            else
+              cp "$f" "web/release/TRICK-A4IF-TUBE-Portable.exe"
+              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Portable.exe")
+            fi
+          done
+
+          for asset in "${UPLOAD_FILES[@]}"; do
+            gh release upload latest "$asset" --clobber
+            gh release upload "$RELEASE_TAG" "$asset" --clobber
+          done
+
+  update-version-manifest:
+    name: Update Version Manifest JSON
+    needs: [ detect-version, build-and-release-apk, build-and-release-exe ]
+    if: ${{ always() && needs.detect-version.result == 'success' && (needs.build-and-release-apk.result == 'success' || needs.build-and-release-exe.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update version-manifest.json & attach to releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.detect-version.outputs.version }}
+          VERSION_CODE: ${{ needs.detect-version.outputs.version_code }}
+          RELEASE_TAG: ${{ needs.detect-version.outputs.release_tag }}
+          RELEASE_DATE: ${{ needs.detect-version.outputs.release_date }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const repo = process.env.REPO;
+            const version = process.env.VERSION;
+            const versionCode = Number.parseInt(process.env.VERSION_CODE || '1', 10) || 1;
+            const releaseTag = process.env.RELEASE_TAG;
+            const releaseDate = process.env.RELEASE_DATE;
+            const manifest = JSON.parse(fs.readFileSync('version-manifest.json', 'utf8'));
+            manifest.version = version;
+            manifest.versionCode = versionCode;
+            manifest.releaseDate = releaseDate;
+            manifest.apkUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Android.apk';
+            manifest.exeUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe';
+            manifest.exePortableUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe';
+            manifest.releasesPageUrl = 'https://github.com/' + repo + '/releases/tag/' + releaseTag;
+            fs.writeFileSync('version-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
+          "
+
+          gh release upload latest version-manifest.json --clobber || true
+          gh release upload "$RELEASE_TAG" version-manifest.json --clobber || true
+
+          if [[ "${GITHUB_REF}" == refs/heads/* ]]; then
+            BRANCH="${GITHUB_REF_NAME}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git diff --quiet version-manifest.json; then
+              git add version-manifest.json
+              git commit -m "chore(release): update version-manifest.json for ${RELEASE_TAG} [skip ci]"
+              git push origin "HEAD:${BRANCH}"
+            fi
+          fi
