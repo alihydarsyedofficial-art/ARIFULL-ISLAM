@@ -177,8 +177,8 @@ jobs:
             echo "No production APK found in app/build/outputs/apk/release"
             exit 1
           fi
-          cp "$APK_FILE" TRICK-A4IF-TUBE-Android.apk
-          cp "$APK_FILE" "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
+          cp -f "$APK_FILE" TRICK-A4IF-TUBE-Android.apk
+          cp -f "$APK_FILE" "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
 
           gh release view latest >/dev/null 2>&1 || gh release create latest \
             --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
@@ -253,11 +253,13 @@ jobs:
             UPLOAD_FILES+=("$f")
             base=$(basename "$f")
             if [[ "$base" == *"Setup"* ]]; then
-              cp "$f" "web/release/TRICK-A4IF-TUBE-Setup.exe"
-              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Setup.exe")
+              target="web/release/TRICK-A4IF-TUBE-Setup.exe"
             else
-              cp "$f" "web/release/TRICK-A4IF-TUBE-Portable.exe"
-              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Portable.exe")
+              target="web/release/TRICK-A4IF-TUBE-Portable.exe"
+            fi
+            if [ "$f" != "$target" ]; then
+              cp -f "$f" "$target"
+              UPLOAD_FILES+=("$target")
             fi
           done
 
