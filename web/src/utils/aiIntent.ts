@@ -9,10 +9,26 @@ const VERIFY_UPLOAD_RE =
   /(is\s+.*\s+(released|uploaded|available|real|fake|official)|real\s+or\s+fake|fake\s+or\s+real|fake\s+thumbnail|clickbait|officially\s+uploaded|youtube\s+e\s+ase\s+kina|youtube\s+এ\s+আছে\s+কিনা|আসল\s+নাকি\s+ফেক|ফেক\s+নাকি\s+আসল|অরিজিনাল\s+কিনা|রিলিজ\s+হয়েছে|रिलीज\s+हुई|असली\s+या\s+नकली|اصلی\s+یا\s+جعلی|verify\s+(video|movie|channel|upload)|check\s+(if|whether)\s+.*(movie|video|song|uploaded|released))/i;
 
 const EXPLICIT_SEARCH_RE =
-  /(?:search\s+(?:for|youtube|video|movie|song)?|(?:\b(?:find|play|show|give|recommend|watch|listen)\b.{0,48}\b(?:videos?|movies?|songs?|natok|waz|clip|trailer|episode|tutorial|music|gaan|drama|cartoon|anime|channels?|links?)\b)|খুঁজে\s*দাও|ভিডিও\s*দাও|মুভি\s*দাও|গান\s*দাও|নাটক\s*দাও|ওয়াজ\s*দাও|সার্চ\s*করো|লিংক\s*দাও|ভিডিও\s*খোঁজো|वीडियो\s*खोजो|मूवी\s*ढूंढो|गाना\s*चलाओ|ویڈیو\s*تلاش|مووی\s*ڈھونڈو)/i;
+  /(?:search\s+(?:for|youtube|video|movie|song)?|(?:\b(?:find|play|show|give|send|recommend|suggest|watch|listen|download)\b.{0,48}\b(?:videos?|movies?|cinema|films?|songs?|natok|telefilm|waz|clip|trailer|episode|series|tutorial|music|gaan|gan|chobi|drama|cartoon|anime|channels?|links?|urls?)\b)|\b(?:full\s*movie|movie\s*link|link\s*dao|er\s*link|bangla\s*movie|hindi\s*movie|south\s*indian|bollywood|dhallywood|hollywood|natok|trailer)\b|খুঁজে\s*দাও|ভিডিও\s*দাও|মুভি|সিনেমা|ছবি|গান\s*দাও|নাটক|ওয়াজ\s*দাও|ওয়াজ\s*দাও|সার্চ\s*করো|লিংক|লিঙ্ক|ভিডিও\s*খোঁজো|দেখতে\s*চাই|वीडियो\s*खोजो|मूवी\s*ढूंढो|गाना\s*चलाओ|ویڈیو\s*تلاش|مووی\s*ڈھونڈو)/i;
 
 const KNOWLEDGE_QUESTION_RE =
   /^(what\s+is|how\s+(does|do|to|can|many|much)|why\s+(does|do|is|are)|when\s+(did|was|will)|explain|tell\s+me\s+about|difference\s+between|help\s+me|can\s+you\s+(explain|help|write|tell|translate)|youtube\s+(algorithm|monetization|cpm|rpm|shorts|policy|copyright|strike|seo|studio)|google\s+(search|seo|adsense|android|gemini|cloud|play|account)|কিভাবে|কেন|কীভাবে|ব্যাখ্যা\s*করো|বলো\s*তো)/i;
+
+const URL_EXTRACT_RE = /(https?:\/\/[\w\-._~:/?#[\]@!$&'()*+,;=%]+)/gi;
+const YT_VIDEO_ID_RE =
+  /(?:youtube\.com\/(?:watch\?[^\s]*?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
+
+export function extractUrlsFromText(text: string): string[] {
+  const matches = text.match(URL_EXTRACT_RE) || [];
+  return Array.from(
+    new Set(matches.map((u) => u.replace(/[.,;)\]>'"]+$/, ''))),
+  );
+}
+
+export function extractYouTubeVideoId(url: string): string | null {
+  const m = url.match(YT_VIDEO_ID_RE);
+  return m ? m[1] : null;
+}
 
 export function classifyAiIntent(rawPrompt: string): AiConversationIntent {
   const clean = rawPrompt.trim();
@@ -27,9 +43,14 @@ export function classifyAiIntent(rawPrompt: string): AiConversationIntent {
 export function extractMediaSearchQueryFromPrompt(rawPrompt: string): string {
   const cleaned = rawPrompt
     .replace(
-      /\b(please|can you|could you|search for|search|find me|find|play me|play|show me|give me|check if|verify if|is|available on youtube|uploaded on youtube|on youtube|real or fake|fake or real|official or fake|youtube e ase kina)\b/gi,
+      /^(?:please\s+)?(?:amake|amar\s+jonno|আমাকে|আমার\s+জন্য)\s+/i,
       ' ',
     )
+    .replace(
+      /\b(please|can you|could you|search for|search|find me|find|play me|play|show me|give me|send me|check if|verify if|is|available on youtube|uploaded on youtube|on youtube|real or fake|fake or real|official or fake|youtube e ase kina|er link dao|link dao|links? dao|er link|link please)\b/gi,
+      ' ',
+    )
+    .replace(/(?:লিংক\s*দাও|লিঙ্ক\s*দাও|লিংক\s*পাঠাও|লিঙ্ক\s*পাঠাও|খুঁজে\s*দাও|দাও\s*তো|দাও|পাঠাও)/gi, ' ')
     .replace(/[?!؟]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -38,22 +59,43 @@ export function extractMediaSearchQueryFromPrompt(rawPrompt: string): string {
 
 export function buildAuthenticityContext(items: MediaItem[], userPrompt: string): string {
   if (!items.length) {
-    return `Live YouTube verification search for "${userPrompt}" returned 0 matching uploads. Advise the user honestly that no verified/official full upload was found right now and warn them to avoid fake clickbait thumbnails.`;
+    return `Live YouTube verification search for "${userPrompt}" returned 0 matching uploads. Advise the user honestly that no verified/official upload was found right now — NEVER fabricate or guess any URL.`;
   }
   const rows = items.slice(0, 6).map((item, idx) => {
     const badges: string[] = [];
     if (item.isVerifiedChannel) badges.push('VERIFIED_BADGE');
     if (item.isOfficialChannel) badges.push('OFFICIAL_LABEL_OR_STUDIO');
     if (item.possibleFakeMismatch) badges.push('POSSIBLE_FAKE_OR_SHORT_CLICKBAIT');
-    if (!badges.length) badges.push('UNVERIFIED_CHANNEL');
+    if (!badges.length) badges.push('PLAYABLE_YOUTUBE');
     const durMin = item.durationSec > 0 ? `${Math.round(item.durationSec / 60)}m` : item.durationText || 'unknown';
-    return `${idx + 1}. "${item.title}" | Channel: ${item.channel} | Status: ${badges.join(', ')} | Duration: ${durMin} | Views: ${item.viewsText || 'N/A'} | AuthScore: ${item.authenticityScore ?? 0}`;
+    return `${idx + 1}. "${item.title}" | Channel: ${item.channel} | Status: ${badges.join(', ')} | Duration: ${durMin} | Views: ${item.viewsText || 'N/A'}\n   Link: https://www.youtube.com/watch?v=${item.id}`;
   });
   return [
-    'Live YouTube search verification evidence (use this real metadata; never invent fake uploads):',
+    'Live Verified YouTube results (ONLY share exact https://www.youtube.com/watch?v=<ID> links from this list; NEVER invent URLs):',
     ...rows,
-    'If the user asked whether a full movie is officially uploaded: a genuine full movie is typically >= 60 minutes on a VERIFIED_BADGE or OFFICIAL_LABEL_OR_STUDIO channel. Short clips (<25m) titled "Full Movie" on unverified channels are usually fake/clickbait re-uploads.',
+    'If the user asked for a movie/video link: include the exact https://www.youtube.com/watch?v=<ID> URLs from above so the user can click and play directly inside the app.',
   ].join('\n');
+}
+
+export function buildVerifiedMediaFallbackReply(
+  items: MediaItem[],
+  userPrompt: string,
+  lang: string = 'en',
+): string {
+  if (!items.length) {
+    return lang === 'bn'
+      ? `দুঃখিত, "${userPrompt}" এর জন্য এখনই কোনো ভেরিফাইড ইউটিউব লিংক পাওয়া যায়নি। মুভির সঠিক নাম বা সাল দিয়ে আবার চেষ্টা করুন।`
+      : `I couldn't find a verified playable YouTube link for "${userPrompt}" right now. Try adding the exact movie name, actor, or release year.`;
+  }
+  const header =
+    lang === 'bn'
+      ? `"${userPrompt}" এর জন্য ভেরিফাইড প্লেয়েবল লিংকগুলো নিচে দেওয়া হলো — যেকোনো লিংক বা কার্ডে ক্লিক করলেই অ্যাপের ভেতরে চলবে:\n\n`
+      : `Here are the verified playable links for "${userPrompt}" — click any link or card below to play right inside the app:\n\n`;
+  const lines = items.slice(0, 5).map((item, idx) => {
+    const dur = item.durationText ? ` (${item.durationText})` : '';
+    return `${idx + 1}. ${item.title} — ${item.channel}${dur}\nhttps://www.youtube.com/watch?v=${item.id}`;
+  });
+  return `${header}${lines.join('\n\n')}`;
 }
 
 export function parseTimestampToSeconds(label: string): number {

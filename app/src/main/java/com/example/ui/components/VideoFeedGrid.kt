@@ -26,9 +26,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.Intent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
@@ -64,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,6 +182,7 @@ fun VideoFeedGrid(
     hasMore: Boolean = true,
     onRefreshFeed: () -> Unit = onRetryFeed,
     onLoadMore: () -> Unit = {},
+    onAskAiAboutVideo: (MediaItem) -> Unit = {},
     topContentSpacerDp: androidx.compose.ui.unit.Dp = 0.dp,
     bottomExtraPaddingDp: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier
@@ -359,6 +364,7 @@ fun VideoFeedGrid(
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
                             onDownloadMp3 = { onDownloadMedia(item, "mp3") },
                             onTogglePriority = { onTogglePriorityChannel(item.channel) },
+                            onAskAi = { onAskAiAboutVideo(item) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -383,7 +389,8 @@ fun VideoFeedGrid(
                             onAddToQueue = { onAddToQueue(item) },
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
-                            onDownloadMp3 = { onDownloadMedia(item, "mp3") }
+                            onDownloadMp3 = { onDownloadMedia(item, "mp3") },
+                            onAskAi = { onAskAiAboutVideo(item) }
                         )
                     }
 
@@ -400,7 +407,8 @@ fun VideoFeedGrid(
                                 onAddToQueue = onAddToQueue,
                                 onAddToPlaylist = onAddToPlaylist,
                                 onDownloadMedia = onDownloadMedia,
-                                onTogglePriorityChannel = onTogglePriorityChannel
+                                onTogglePriorityChannel = onTogglePriorityChannel,
+                                onAskAiAboutVideo = onAskAiAboutVideo
                             )
                         }
                     }
@@ -418,7 +426,8 @@ fun VideoFeedGrid(
                             onAddToQueue = { onAddToQueue(item) },
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
-                            onDownloadMp3 = { onDownloadMedia(item, "mp3") }
+                            onDownloadMp3 = { onDownloadMedia(item, "mp3") },
+                            onAskAi = { onAskAiAboutVideo(item) }
                         )
                     }
 
@@ -435,7 +444,8 @@ fun VideoFeedGrid(
                                 onAddToQueue = onAddToQueue,
                                 onAddToPlaylist = onAddToPlaylist,
                                 onDownloadMedia = onDownloadMedia,
-                                onTogglePriorityChannel = onTogglePriorityChannel
+                                onTogglePriorityChannel = onTogglePriorityChannel,
+                                onAskAiAboutVideo = onAskAiAboutVideo
                             )
                         }
                     }
@@ -453,7 +463,8 @@ fun VideoFeedGrid(
                             onAddToQueue = { onAddToQueue(item) },
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
-                            onDownloadMp3 = { onDownloadMedia(item, "mp3") }
+                            onDownloadMp3 = { onDownloadMedia(item, "mp3") },
+                            onAskAi = { onAskAiAboutVideo(item) }
                         )
                     }
                 }
@@ -599,7 +610,8 @@ private fun YouTubeShortsShelf(
     onAddToQueue: (MediaItem) -> Unit,
     onAddToPlaylist: (MediaItem) -> Unit,
     onDownloadMedia: (MediaItem, String) -> Unit,
-    onTogglePriorityChannel: (String) -> Unit
+    onTogglePriorityChannel: (String) -> Unit,
+    onAskAiAboutVideo: (MediaItem) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -669,6 +681,7 @@ private fun YouTubeShortsShelf(
                     onDownloadMp4 = { onDownloadMedia(shortItem, "mp4") },
                     onDownloadMp3 = { onDownloadMedia(shortItem, "mp3") },
                     onTogglePriority = { onTogglePriorityChannel(shortItem.channel) },
+                    onAskAi = { onAskAiAboutVideo(shortItem) },
                     modifier = Modifier.width(152.dp)
                 )
             }
@@ -691,6 +704,7 @@ private fun YouTubeShortCard(
     onDownloadMp4: () -> Unit,
     onDownloadMp3: () -> Unit,
     onTogglePriority: () -> Unit,
+    onAskAi: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -723,11 +737,19 @@ private fun YouTubeShortCard(
                 )
         )
 
-        // Clean 3-dot advanced actions menu on top-right
-        Box(modifier = Modifier.align(Alignment.TopEnd)) {
+        // High-contrast 3-dot advanced actions menu on top-right for APK clarity
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+        ) {
             IconButton(
                 onClick = { menuExpanded = true },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .testTag("short_menu_${item.id}")
             ) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
@@ -739,6 +761,7 @@ private fun YouTubeShortCard(
             VideoActionDropdownMenu(
                 expanded = menuExpanded,
                 onDismiss = { menuExpanded = false },
+                item = item,
                 features = features,
                 isPriorityChannel = isPriorityChannel,
                 onPlayMp4 = onPlay,
@@ -747,7 +770,8 @@ private fun YouTubeShortCard(
                 onDownloadMp3 = onDownloadMp3,
                 onAddToQueue = onAddToQueue,
                 onAddToPlaylist = onAddToPlaylist,
-                onTogglePriority = onTogglePriority
+                onTogglePriority = onTogglePriority,
+                onAskAi = onAskAi
             )
         }
 
@@ -811,7 +835,8 @@ private fun YouTubeVideoFeedCard(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onDownloadMp4: () -> Unit,
-    onDownloadMp3: () -> Unit
+    onDownloadMp3: () -> Unit,
+    onAskAi: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val thumbShape = RoundedCornerShape(14.dp)
@@ -1014,6 +1039,7 @@ private fun YouTubeVideoFeedCard(
                 VideoActionDropdownMenu(
                     expanded = menuExpanded,
                     onDismiss = { menuExpanded = false },
+                    item = item,
                     features = features,
                     isPriorityChannel = isPriorityChannel,
                     onPlayMp4 = onPlay,
@@ -1022,7 +1048,8 @@ private fun YouTubeVideoFeedCard(
                     onDownloadMp3 = onDownloadMp3,
                     onAddToQueue = onAddToQueue,
                     onAddToPlaylist = onAddToPlaylist,
-                    onTogglePriority = onTogglePriority
+                    onTogglePriority = onTogglePriority,
+                    onAskAi = onAskAi
                 )
             }
         }
@@ -1033,6 +1060,7 @@ private fun YouTubeVideoFeedCard(
 private fun VideoActionDropdownMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
+    item: MediaItem,
     features: AppFeatureFlags,
     isPriorityChannel: Boolean,
     onPlayMp4: () -> Unit,
@@ -1041,8 +1069,10 @@ private fun VideoActionDropdownMenu(
     onDownloadMp3: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onTogglePriority: () -> Unit
+    onTogglePriority: () -> Unit,
+    onAskAi: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss
@@ -1064,6 +1094,22 @@ private fun VideoActionDropdownMenu(
                 onClick = {
                     onDismiss()
                     onPlayMp3()
+                }
+            )
+        }
+        if (features.aiAssistant) {
+            DropdownMenuItem(
+                text = { Text("Ask AI About This Video") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onAskAi()
                 }
             )
         }
@@ -1105,6 +1151,23 @@ private fun VideoActionDropdownMenu(
                 }
             )
         }
+        DropdownMenuItem(
+            text = { Text("Share Video Link") },
+            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                val shareUrl = "https://www.youtube.com/watch?v=${item.id}"
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, item.title)
+                    putExtra(Intent.EXTRA_TEXT, "${item.title}\n$shareUrl")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(sendIntent, "Share Video Link"))
+                }
+            }
+        )
         DropdownMenuItem(
             text = { Text(if (isPriorityChannel) "Unpin Priority Channel" else "Pin Channel to Priority ★") },
             leadingIcon = {

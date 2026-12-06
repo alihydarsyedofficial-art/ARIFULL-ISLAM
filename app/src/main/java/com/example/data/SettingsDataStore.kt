@@ -60,6 +60,7 @@ class SettingsDataStore(private val context: Context) {
         val COUNTRY_FILTER = stringPreferencesKey("country_filter")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val DUB_VOICE_GENDER = stringPreferencesKey("dub_voice_gender")
+        val SHOW_TOP_BAR_LOGO = booleanPreferencesKey("show_top_bar_logo")
 
         val AI_NAME = stringPreferencesKey("ai_name")
         val AI_PROVIDER = stringPreferencesKey("ai_provider")
@@ -118,20 +119,21 @@ class SettingsDataStore(private val context: Context) {
             } ?: AppLanguage.EN,
             dubVoiceGender = prefs[Keys.DUB_VOICE_GENDER]?.let {
                 runCatching { DubVoiceGender.valueOf(it) }.getOrNull()
-            } ?: DubVoiceGender.AUTO
+            } ?: DubVoiceGender.AUTO,
+            showTopBarLogo = prefs[Keys.SHOW_TOP_BAR_LOGO] ?: true
         )
     }
 
     val aiConfigFlow: Flow<AiConfig> = context.tubeDataStore.data.map { prefs ->
         val rawModel = prefs[Keys.AI_MODEL]?.trim().orEmpty()
         val normalizedModel = when {
-            rawModel.isBlank() -> "gemini-2.5-flash"
-            Regex("^gemini-(?:1\\.5|2\\.0|3\\.[0-9])-flash-lite$", RegexOption.IGNORE_CASE).matches(rawModel) ->
-                "gemini-2.5-flash-lite"
-            Regex("^gemini-(?:1\\.5|2\\.0|3\\.[0-9])-flash$", RegexOption.IGNORE_CASE).matches(rawModel) ->
-                "gemini-2.5-flash"
-            Regex("^gemini-(?:1\\.5-pro|4-[a-z0-9-]+)$", RegexOption.IGNORE_CASE).matches(rawModel) ->
-                "gemini-2.5-pro"
+            rawModel.isBlank() -> "gemini-4-hydrogen"
+            Regex("^gemini-(?:1\\.5|2\\.0|2\\.5)-flash-lite$", RegexOption.IGNORE_CASE).matches(rawModel) ->
+                "gemini-3.5-flash-lite"
+            Regex("^gemini-(?:1\\.5|2\\.0|2\\.5)-flash$", RegexOption.IGNORE_CASE).matches(rawModel) ->
+                "gemini-4-hydrogen"
+            Regex("^gemini-(?:1\\.5|2\\.0|2\\.5)-pro$", RegexOption.IGNORE_CASE).matches(rawModel) ->
+                "gemini-3.8-flash"
             else -> rawModel
         }
         AiConfig(
@@ -186,6 +188,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.COUNTRY_FILTER] = settings.countryFilter.name
             prefs[Keys.APP_LANGUAGE] = settings.appLanguage.name
             prefs[Keys.DUB_VOICE_GENDER] = settings.dubVoiceGender.name
+            prefs[Keys.SHOW_TOP_BAR_LOGO] = settings.showTopBarLogo
         }
     }
 

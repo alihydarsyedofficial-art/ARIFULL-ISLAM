@@ -1054,6 +1054,7 @@ export const DEFAULT_SAFETY: SafetySettings = {
   verifiedOnly: false,
   countryFilter: 'ALL',
   dubVoiceGender: 'auto',
+  showTopBarLogo: true,
 };
 
 export const DEFAULT_AI_CONFIG: AiConfig = {

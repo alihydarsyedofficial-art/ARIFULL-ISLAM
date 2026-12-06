@@ -2,6 +2,7 @@ package com.example.firebase
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.AiChatMessageRecord
 import com.example.model.AppLanguage
@@ -64,10 +65,10 @@ enum class GeminiChatModel(
     val label: String,
     val badge: String
 ) {
-    HYDROGEN("gemini-2.5-flash", "A4IF Ultra Search", "General + Web"),
-    CARBON("gemini-2.5-pro", "A4IF Deep Think", "Deep Reasoning"),
-    NEON("gemini-2.5-flash", "A4IF Creative", "Interactive"),
-    FLASH_LITE("gemini-2.5-flash-lite", "A4IF Turbo", "Fast")
+    HYDROGEN("gemini-4-hydrogen", "A4IF Ultra Search", "General + Web"),
+    CARBON("gemini-3.8-flash", "A4IF Deep Think", "Deep Reasoning"),
+    NEON("gemini-4-hydrogen", "A4IF Creative", "Interactive"),
+    FLASH_LITE("gemini-3.5-flash-lite", "A4IF Turbo", "Fast")
 }
 
 enum class LyriaModel(
@@ -97,7 +98,61 @@ class GeminiAiService {
     private val modelCache = mutableMapOf<String, GenerativeModel>()
 
     private val transcribeModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(modelName = "gemini-2.5-flash")
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
+    suspend fun generateMultimodalChatReply(
+        prompt: String,
+        images: List<Bitmap>,
+        systemInstruction: String
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val candidateModels = listOf(
+            "gemini-4-hydrogen" to (ThinkingLevel.LOW to SUMMARY_PRIMARY_TIMEOUT_MS),
+            "gemini-3.5-flash-lite" to (ThinkingLevel.MINIMAL to SUMMARY_FALLBACK_TIMEOUT_MS),
+            "gemini-3.8-flash" to (ThinkingLevel.LOW to SUMMARY_FALLBACK_TIMEOUT_MS)
+        )
+        var lastError: Throwable? = null
+        for ((modelName, spec) in candidateModels) {
+            val (level, timeoutMs) = spec
+            try {
+                val model = Firebase.ai.generativeModel(
+                    modelName = modelName,
+                    generationConfig = generationConfig {
+                        temperature = 0.65f
+                        maxOutputTokens = 2048
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = level
+                        }
+                    },
+                    systemInstruction = content { text(systemInstruction) }
+                )
+                val response = withTimeout(timeoutMs) {
+                    model.generateContent(
+                        content {
+                            images.take(4).forEach { bmp -> image(bmp) }
+                            text(prompt)
+                        }
+                    )
+                }
+                val text = response.text?.trim().orEmpty()
+                if (text.isNotBlank()) {
+                    return@withContext text to "Firebase AI Vision • $modelName"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Multimodal model $modelName failed: ${e.message}")
+            }
+        }
+        throw lastError ?: IllegalStateException("Multimodal AI analysis failed.")
     }
 
     private val dubbingSchema: Schema by lazy {
@@ -518,7 +573,7 @@ class GeminiAiService {
     @OptIn(PublicPreviewAPI::class)
     private val liveModel by lazy {
         Firebase.ai.liveModel(
-            modelName = "gemini-2.5-flash",
+            modelName = "gemini-3.1-flash-live-preview",
             generationConfig = liveGenerationConfig {
                 responseModality = ResponseModality.AUDIO
                 inputAudioTranscription = AudioTranscriptionConfig()

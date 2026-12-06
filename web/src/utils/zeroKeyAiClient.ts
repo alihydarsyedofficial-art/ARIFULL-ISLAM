@@ -24,7 +24,16 @@ interface RouteCooldownState {
   consecutiveFailures: number;
 }
 
-const GOOGLE_FREE_ROTATION_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+export interface InlineImagePart {
+  mimeType: string;
+  dataBase64: string;
+}
+
+const GOOGLE_FREE_ROTATION_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+] as const;
 
 let rotationCursor = 0;
 const routeCooldowns = new Map<string, RouteCooldownState>();
@@ -65,6 +74,7 @@ async function callFirebaseGoogleAi(
   prompt: string,
   history: AiHistoryMessage[],
   signal?: AbortSignal,
+  inlineImages?: InlineImagePart[],
 ): Promise<{ text: string; latencyMs: number }> {
   const started = Date.now();
   if (signal?.aborted) {
@@ -79,8 +89,8 @@ async function callFirebaseGoogleAi(
   });
 
   const historyBlock = history
-    .slice(-6)
-    .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content.slice(0, 800)}`)
+    .slice(-12)
+    .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content.slice(0, 600)}`)
     .join('\n');
   const finalPrompt = historyBlock
     ? `Recent conversation:\n${historyBlock}\n\nUser: ${prompt}`
@@ -101,12 +111,25 @@ async function callFirebaseGoogleAi(
     : null;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error('Google Firebase AI timeout')), 18_000);
+    timeoutId = setTimeout(() => reject(new Error('Google Firebase AI timeout')), 25_000);
   });
+
+  const requestInput =
+    inlineImages && inlineImages.length > 0
+      ? [
+          ...inlineImages.slice(0, 4).map((img) => ({
+            inlineData: {
+              mimeType: img.mimeType || 'image/jpeg',
+              data: img.dataBase64,
+            },
+          })),
+          finalPrompt,
+        ]
+      : finalPrompt;
 
   try {
     const result = await Promise.race([
-      model.generateContent(finalPrompt),
+      model.generateContent(requestInput as Parameters<typeof model.generateContent>[0]),
       timeoutPromise,
       ...(abortPromise ? [abortPromise] : []),
     ]);
@@ -137,12 +160,14 @@ export async function askAutoRotatingAi(params: {
   optionalApiKey?: string;
   task?: string;
   history?: AiHistoryMessage[];
+  inlineImages?: InlineImagePart[];
   signal?: AbortSignal;
 }): Promise<AutoRotatingAiResult> {
   const base = params.apiBase.replace(/\/+$/, '');
   const pref = String(params.preferredProvider || 'auto').trim().toLowerCase();
   const manualKey = String(params.optionalApiKey || '').trim();
   const history = Array.isArray(params.history) ? params.history : [];
+  const hasImages = Array.isArray(params.inlineImages) && params.inlineImages.length > 0;
   const trainingNotes = String(params.customTrainingNotes || '').trim().slice(0, 3000);
   const baseSystemPrompt =
     params.systemPrompt ||
@@ -156,7 +181,7 @@ export async function askAutoRotatingAi(params: {
   const errors: string[] = [];
 
   const runGoogleFirebaseTier = async (): Promise<AutoRotatingAiResult | null> => {
-    const startIdx = cycle % GOOGLE_FREE_ROTATION_MODELS.length;
+    const startIdx = hasImages ? 0 : cycle % GOOGLE_FREE_ROTATION_MODELS.length;
     const orderedModels = [
       ...GOOGLE_FREE_ROTATION_MODELS.slice(startIdx),
       ...GOOGLE_FREE_ROTATION_MODELS.slice(0, startIdx),
@@ -173,6 +198,7 @@ export async function askAutoRotatingAi(params: {
           params.prompt,
           history,
           params.signal,
+          params.inlineImages,
         );
         recordRouteOutcome(routeId, true);
         return {
@@ -258,9 +284,9 @@ export async function askAutoRotatingAi(params: {
     return await runBackendPoolTier();
   }
 
-  // Auto rotation between Google Firebase models and backend free AI pool with failover
+  // Multimodal photo/video frames always route to Google Firebase AI Vision first
   const shouldTryGoogleFirst =
-    pref === 'firebase_google' || (pref === 'auto' && cycle % 2 === 0);
+    hasImages || pref === 'firebase_google' || (pref === 'auto' && cycle % 2 === 0);
   const canTryGoogleFallback =
     pref === 'auto' || pref === 'firebase_google' || pref === 'gemini';
 

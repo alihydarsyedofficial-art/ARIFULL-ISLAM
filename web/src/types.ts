@@ -175,6 +175,7 @@ export interface SafetySettings {
   verifiedOnly: boolean;
   countryFilter: CountryFilter;
   dubVoiceGender: DubVoiceGender;
+  showTopBarLogo?: boolean;
 }
 
 export interface AiConfig {
@@ -190,6 +191,10 @@ export interface AiChatMessage {
   isUser: boolean;
   text: string;
   candidates: MediaItem[];
+  attachmentLabel?: string;
+  attachmentType?: 'photo' | 'video';
+  providerBadge?: string;
+  timestampMs?: number;
 }
 
 export interface AppUpdateManifest {

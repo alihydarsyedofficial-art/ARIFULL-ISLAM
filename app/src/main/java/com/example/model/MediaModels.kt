@@ -108,7 +108,7 @@ enum class DubVoiceGender(val code: String, val label: String) {
 }
 
 enum class AiProvider(val label: String, val defaultModel: String) {
-    GEMINI("Gemini AI (Your Key)", "gemini-2.5-flash"),
+    GEMINI("Gemini AI (Your Key)", "gemini-4-hydrogen"),
     CLAUDE("Anthropic Claude", "claude-3-5-sonnet-latest"),
     OPENAI("OpenAI", "gpt-4o-mini"),
     CUSTOM("Universal Custom API", "gpt-4o-mini")
@@ -234,7 +234,8 @@ data class SafetySettings(
     val verifiedOnly: Boolean = false,
     val countryFilter: CountryFilter = CountryFilter.ALL,
     val appLanguage: AppLanguage = AppLanguage.EN,
-    val dubVoiceGender: DubVoiceGender = DubVoiceGender.AUTO
+    val dubVoiceGender: DubVoiceGender = DubVoiceGender.AUTO,
+    val showTopBarLogo: Boolean = true
 ) {
     val hasPin: Boolean get() = !pinHash.isNullOrBlank()
     val hasCategoryLock: Boolean get() = lockedCategoryId.isNotBlank()
@@ -243,7 +244,7 @@ data class SafetySettings(
 data class AiConfig(
     val name: String = "A4IF Assistant",
     val provider: AiProvider = AiProvider.GEMINI,
-    val model: String = "gemini-2.5-flash",
+    val model: String = "gemini-4-hydrogen",
     val apiKey: String = "",
     val customEndpoint: String = ""
 )
@@ -252,7 +253,11 @@ data class AiChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val candidates: List<MediaItem> = emptyList()
+    val candidates: List<MediaItem> = emptyList(),
+    val attachmentLabel: String? = null,
+    val attachmentType: String? = null,
+    val providerBadge: String? = null,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 enum class DubbingLanguage(

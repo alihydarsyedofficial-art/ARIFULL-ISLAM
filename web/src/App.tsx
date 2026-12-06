@@ -10,6 +10,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Filter,
   FolderOpen,
   HardDrive,
@@ -31,11 +33,13 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   ShieldCheck,
   Shuffle,
   SkipForward,
   Sliders,
   Smartphone,
+  Sparkles,
   Square,
   Star,
   Trash2,
@@ -45,6 +49,8 @@ import {
 } from 'lucide-react';
 import { PlayerHost, ensureYouTubeIframeApi, safeDestroyYtPlayer } from './components/PlayerHost';
 import { SlideDrawer } from './components/SlideDrawer';
+import { FullScreenAiBotModal } from './components/FullScreenAiBotModal';
+import { loadPersistedAiChat, loadUserAiMemory } from './utils/userAiMemory';
 import { AdminAccessPanel } from './components/AdminAccessPanel';
 import {
   AdminBackupsPanel,
@@ -446,6 +452,8 @@ interface VideoCardProps {
   onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
   onAddToPlaylist: (item: MediaItem) => void;
   onAddToQueue: (item: MediaItem) => void;
+  onAskAi?: (item: MediaItem) => void;
+  onShare?: (item: MediaItem) => void;
 }
 
 const VideoActionMenu = React.memo(function VideoActionMenu({
@@ -458,6 +466,8 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
   onDownload,
   onAddToPlaylist,
   onAddToQueue,
+  onAskAi,
+  onShare,
 }: {
   item: MediaItem;
   isPriority: boolean;
@@ -468,6 +478,8 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
   onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
   onAddToPlaylist: (item: MediaItem) => void;
   onAddToQueue: (item: MediaItem) => void;
+  onAskAi?: (item: MediaItem) => void;
+  onShare?: (item: MediaItem) => void;
 }) {
   return (
     <div
@@ -547,6 +559,30 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
           <Plus size={14} /> Save to Playlist
         </button>
       )}
+      {onAskAi && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onAskAi(item);
+          }}
+        >
+          <Sparkles size={14} /> Ask AI About This Video
+        </button>
+      )}
+      {onShare && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          onClick={() => {
+            onClose();
+            onShare(item);
+          }}
+        >
+          <Share2 size={14} /> Share / Copy Link
+        </button>
+      )}
       <button
         type="button"
         className="yt-menu-item"
@@ -574,6 +610,8 @@ const VideoCard = React.memo(function VideoCard({
   onDownload,
   onAddToPlaylist,
   onAddToQueue,
+  onAskAi,
+  onShare,
 }: VideoCardProps) {
   return (
     <article className="video-card yt-clean-card">
@@ -644,6 +682,8 @@ const VideoCard = React.memo(function VideoCard({
               onDownload={onDownload}
               onAddToPlaylist={onAddToPlaylist}
               onAddToQueue={onAddToQueue}
+              onAskAi={onAskAi}
+              onShare={onShare}
             />
           )}
         </div>
@@ -664,6 +704,8 @@ const ShortCard = React.memo(function ShortCard({
   onDownload,
   onAddToPlaylist,
   onAddToQueue,
+  onAskAi,
+  onShare,
 }: VideoCardProps) {
   return (
     <article className="yt-short-card" onClick={() => onPlay(item)}>
@@ -699,6 +741,8 @@ const ShortCard = React.memo(function ShortCard({
               onDownload={onDownload}
               onAddToPlaylist={onAddToPlaylist}
               onAddToQueue={onAddToQueue}
+              onAskAi={onAskAi}
+              onShare={onShare}
             />
           )}
         </div>
@@ -724,6 +768,8 @@ interface VideoGridProps {
   onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
   onAddToPlaylist: (item: MediaItem) => void;
   onAddToQueue: (item: MediaItem) => void;
+  onAskAi?: (item: MediaItem) => void;
+  onShare?: (item: MediaItem) => void;
 }
 
 const VideoGrid = React.memo(function VideoGrid({
@@ -739,6 +785,8 @@ const VideoGrid = React.memo(function VideoGrid({
   onDownload,
   onAddToPlaylist,
   onAddToQueue,
+  onAskAi,
+  onShare,
 }: VideoGridProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const priorityChannelSet = useMemo(
@@ -786,6 +834,8 @@ const VideoGrid = React.memo(function VideoGrid({
             onDownload={onDownload}
             onAddToPlaylist={onAddToPlaylist}
             onAddToQueue={onAddToQueue}
+            onAskAi={onAskAi}
+            onShare={onShare}
           />
         ))}
       </div>
@@ -813,6 +863,8 @@ const VideoGrid = React.memo(function VideoGrid({
               onDownload={onDownload}
               onAddToPlaylist={onAddToPlaylist}
               onAddToQueue={onAddToQueue}
+              onAskAi={onAskAi}
+              onShare={onShare}
             />
           ))}
         </div>
@@ -848,6 +900,8 @@ const VideoGrid = React.memo(function VideoGrid({
                 onDownload={onDownload}
                 onAddToPlaylist={onAddToPlaylist}
                 onAddToQueue={onAddToQueue}
+                onAskAi={onAskAi}
+                onShare={onShare}
               />
             ))}
           </div>
@@ -870,6 +924,8 @@ const VideoGrid = React.memo(function VideoGrid({
               onDownload={onDownload}
               onAddToPlaylist={onAddToPlaylist}
               onAddToQueue={onAddToQueue}
+              onAskAi={onAskAi}
+              onShare={onShare}
             />
           ))}
         </div>
@@ -1075,8 +1131,45 @@ export default function App() {
   const activePlayVideoIdRef = useRef<string>('');
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
+  const topbarMenuRef = useRef<HTMLDivElement | null>(null);
+  const [fullScreenAiOpen, setFullScreenAiOpen] = useState(false);
+  const [fullScreenAiInitialPrompt, setFullScreenAiInitialPrompt] = useState('');
   const [durationFilter, setDurationFilter] = useState<DurationFilter>('ALL');
   const [searchSort, setSearchSort] = useState<SearchSortOption>('MOST_RELEVANT');
+
+  // Pre-login background pre-processing & AI warmup on startup
+  useEffect(() => {
+    try {
+      loadUserAiMemory('guest_local');
+      loadPersistedAiChat('guest_local');
+    } catch {
+      // ignore storage errors
+    }
+    const ctrl = new AbortController();
+    fetchApiWithEdgeFallback('/api/yt?action=ai_providers', { signal: ctrl.signal }).catch(() => {
+      // silent background warmup
+    });
+    return () => ctrl.abort();
+  }, [fetchApiWithEdgeFallback]);
+
+  useEffect(() => {
+    if (!topbarMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (topbarMenuRef.current && !topbarMenuRef.current.contains(ev.target as Node)) {
+        setTopbarMenuOpen(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setTopbarMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [topbarMenuOpen]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -6347,18 +6440,19 @@ export default function App() {
           ) : (
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn slide-menu-dots-btn"
               style={{ position: 'relative' }}
               onClick={() => setDrawerOpen(true)}
-              aria-label={appUpdate.isUpdateAvailable ? 'Open menu (update available)' : 'Open menu'}
+              aria-label={appUpdate.isUpdateAvailable ? 'Open slide menu (update available)' : 'Open slide menu'}
+              title="Slide Menu (⋮)"
             >
-              <Menu size={18} />
+              <MoreVertical size={18} />
               {adminConfig.features.updateChecker && appUpdate.isUpdateAvailable && (
                 <span className="menu-update-dot" aria-hidden="true" />
               )}
             </button>
           )}
-          {activeLogoSrc && (
+          {safety.showTopBarLogo !== false && activeLogoSrc && (
             <img
               src={activeLogoSrc}
               alt={`${adminConfig.appDisplayName} logo`}
@@ -6367,9 +6461,11 @@ export default function App() {
               style={{ cursor: 'pointer' }}
             />
           )}
-          <span className="brand-pill" style={{ color: brandAccentColor }}>
-            {adminConfig.appDisplayName}
-          </span>
+          {safety.showTopBarLogo !== false && (
+            <span className="brand-pill" style={{ color: brandAccentColor }}>
+              {adminConfig.appDisplayName}
+            </span>
+          )}
           {adminConfig.features.search ? (
             <>
               <div className="search-box-wrap" ref={searchBoxWrapRef}>
@@ -6512,20 +6608,6 @@ export default function App() {
                 )}
               </div>
               <button
-                className={`icon-btn ${showFilters ? 'active' : ''}`}
-                style={{ position: 'relative' }}
-                onClick={() => setShowFilters((v) => !v)}
-                title="Search Filters"
-                aria-label="Toggle search filters"
-              >
-                <Filter size={16} />
-                {activeFilterCount > 0 && (
-                  <span className="filter-badge-count" aria-hidden="true">
-                    {activeFilterCount}
-                  </span>
-                )}
-              </button>
-              <button
                 className="icon-btn primary desktop-search-btn"
                 onClick={() => {
                   setSearchBoxFocused(false);
@@ -6539,6 +6621,170 @@ export default function App() {
           ) : (
             <div style={{ flex: 1 }} />
           )}
+          {adminConfig.features.aiAssistant && (
+            <button
+              type="button"
+              className="icon-btn topbar-ai-btn"
+              onClick={() => {
+                setTopbarMenuOpen(false);
+                setFullScreenAiOpen(true);
+              }}
+              title="Full-Screen AI Bot Studio (Photo • Video • Unlimited)"
+              aria-label="Open Full-Screen AI Bot Studio"
+            >
+              <Sparkles size={16} />
+            </button>
+          )}
+          <div className="topbar-overflow-wrap" ref={topbarMenuRef}>
+            <button
+              type="button"
+              className={`icon-btn topbar-dots-btn ${topbarMenuOpen || showFilters ? 'active' : ''}`}
+              style={{ position: 'relative' }}
+              onClick={() => setTopbarMenuOpen((v) => !v)}
+              title="More Controls (⋮)"
+              aria-label="More options menu"
+              aria-expanded={topbarMenuOpen}
+            >
+              <MoreVertical size={18} />
+              {activeFilterCount > 0 && (
+                <span className="filter-badge-count" aria-hidden="true">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+            {topbarMenuOpen && (
+              <div className="topbar-overflow-dropdown" role="menu" aria-label="Advanced Top Bar Menu">
+                {adminConfig.features.aiAssistant && (
+                  <button
+                    type="button"
+                    className="topbar-menu-item highlight"
+                    role="menuitem"
+                    onClick={() => {
+                      setTopbarMenuOpen(false);
+                      setFullScreenAiOpen(true);
+                    }}
+                  >
+                    <Sparkles size={15} />
+                    <span>Full-Screen AI Studio (Unlimited)</span>
+                  </button>
+                )}
+                {adminConfig.features.search && (
+                  <button
+                    type="button"
+                    className="topbar-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setTopbarMenuOpen(false);
+                      setShowFilters((v) => !v);
+                    }}
+                  >
+                    <Filter size={15} />
+                    <span>
+                      {showFilters ? 'Hide Search & Country Filters' : 'Search & Country Filters'}
+                      {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopbarMenuOpen(false);
+                    handleUpdateSafety((s) => ({
+                      ...s,
+                      showTopBarLogo: s.showTopBarLogo === false ? true : false,
+                    }));
+                  }}
+                >
+                  {safety.showTopBarLogo === false ? <Eye size={15} /> : <EyeOff size={15} />}
+                  <span>
+                    {safety.showTopBarLogo === false ? 'Show Top-Bar Logo' : 'Remove Top-Bar Logo'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const order: Array<SafetySettings['themeMode']> = ['OLED', 'AMOLED', 'Cinema'];
+                    const next = order[(order.indexOf(safety.themeMode) + 1) % order.length];
+                    handleUpdateSafety((s) => ({ ...s, themeMode: next }));
+                  }}
+                >
+                  <Palette size={15} />
+                  <span>Theme: {safety.themeMode}</span>
+                </button>
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const order: FaceBlurMode[] = ['OFF', 'WOMEN_FACES', 'MEN_FACES', 'ALL_FACES', 'FULL_BLUR'];
+                    const next = order[(order.indexOf(safety.faceBlurMode) + 1) % order.length];
+                    handleUpdateSafety((s) => ({ ...s, faceBlurMode: next }));
+                  }}
+                >
+                  <ShieldCheck size={15} />
+                  <span>Face Blur: {safety.faceBlurMode}</span>
+                </button>
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopbarMenuOpen(false);
+                    handleUpdateSafety((s) => ({ ...s, islamicMode: !s.islamicMode }));
+                  }}
+                >
+                  <Star size={15} />
+                  <span>Islamic Mode: {safety.islamicMode ? 'ON' : 'OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopbarMenuOpen(false);
+                    handleUpdateSafety((s) => ({ ...s, kidsZone: !s.kidsZone }));
+                  }}
+                >
+                  <ShieldCheck size={15} />
+                  <span>Kids Zone: {safety.kidsZone ? 'ON' : 'OFF'}</span>
+                </button>
+                {adminConfig.features.updateChecker && (
+                  <button
+                    type="button"
+                    className="topbar-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setTopbarMenuOpen(false);
+                      void checkForUpdates(true);
+                    }}
+                  >
+                    <RefreshCw size={15} />
+                    <span>
+                      {appUpdate.isUpdateAvailable
+                        ? `Update Ready (v${appUpdate.manifest?.version || 'new'})`
+                        : 'Check App Updates'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTopbarMenuOpen(false);
+                    setDrawerOpen(true);
+                  }}
+                >
+                  <MoreVertical size={15} />
+                  <span>Open Slide Menu</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {adminConfig.features.search && showFilters && (
@@ -7090,6 +7336,23 @@ export default function App() {
                   onDownload={handleDownloadGridItem}
                   onAddToPlaylist={handleAddToPlaylistGridItem}
                   onAddToQueue={handleAddToQueueGridItem}
+                  onAskAi={(item) => {
+                    setFullScreenAiInitialPrompt(
+                      `Analyze this video and tell me key highlights or similar official recommendations: "${item.title}" by ${item.channel} (https://www.youtube.com/watch?v=${item.id})`,
+                    );
+                    setFullScreenAiOpen(true);
+                  }}
+                  onShare={(item) => {
+                    const url = `https://www.youtube.com/watch?v=${item.id}`;
+                    if (navigator.share) {
+                      navigator.share({ title: item.title, url }).catch(() => {});
+                    } else if (navigator.clipboard) {
+                      navigator.clipboard
+                        .writeText(url)
+                        .then(() => setStatusBanner(`Copied video link: ${url}`))
+                        .catch(() => {});
+                    }
+                  }}
                 />
                 <div
                   key={`sentinel-${feedSessionId}`}
@@ -7679,6 +7942,15 @@ export default function App() {
             <HardDrive size={16} /> {t(language, 'offline')} ({offlineRecords.length})
           </button>
         )}
+        {adminConfig.features.aiAssistant && (
+          <button
+            className={`icon-btn ${fullScreenAiOpen ? 'primary' : ''}`}
+            onClick={() => setFullScreenAiOpen(true)}
+            aria-label="Open Full-Screen AI Studio"
+          >
+            <Sparkles size={16} /> AI Studio
+          </button>
+        )}
       </nav>
 
       <SlideDrawer
@@ -7744,6 +8016,36 @@ export default function App() {
           setControllerStatus('');
           setShowHiddenController(true);
         }}
+        onOpenFullScreenAi={() => setFullScreenAiOpen(true)}
+      />
+
+      <FullScreenAiBotModal
+        open={fullScreenAiOpen}
+        userKey={adminSession?.email || 'guest_local'}
+        initialPrompt={fullScreenAiInitialPrompt}
+        apiBase={apiBase}
+        language={language}
+        safety={safety}
+        aiConfig={aiConfig}
+        adminConfig={adminConfig}
+        onClose={() => setFullScreenAiOpen(false)}
+        onClearInitialPrompt={() => setFullScreenAiInitialPrompt('')}
+        onUpdateAiConfig={(cfg) => setAiConfig(cfg)}
+        onPlayMedia={playMedia}
+        onPlayYouTubeId={(videoId, titleHint) => {
+          playMedia({
+            id: videoId,
+            title: titleHint || `YouTube Video (${videoId})`,
+            channel: 'YouTube Verified',
+            durationSec: 0,
+            durationText: '',
+            viewsText: '',
+            thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            source: 'YOUTUBE',
+          });
+        }}
+        onDownloadMedia={handleDownload}
+        onAddToPlaylist={handleAddToPlaylistGridItem}
       />
 
       {showHiddenController && (

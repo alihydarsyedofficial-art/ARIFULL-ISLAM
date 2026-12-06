@@ -368,4 +368,129 @@ class AllFeaturesVerificationTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `user AI memory store learns preferences from Bangla and English chats and builds training prompt`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = com.example.data.UserAiMemoryStore(app)
+        store.clearMemory("test_user_memory_1")
+        val initial = store.hydrate("test_user_memory_1")
+        assertEquals(0, initial.conversationCount)
+
+        val learned = store.learnFromExchange(
+            userPrompt = "Amar nam Arif, mone rakho ami Bangla action movie ar natok pochondo kori",
+            aiReply = "Sure Arif!",
+            mediaItems = listOf(
+                sampleVideo("abc12345678", "Bangla Action Full Movie 2025").copy(
+                    channel = "Chorki Official",
+                    isVerifiedChannel = true,
+                    isOfficialChannel = true
+                )
+            ),
+            userKey = "test_user_memory_1"
+        )
+        assertEquals("Arif", learned.displayName)
+        assertEquals("banglish", learned.preferredLanguage)
+        assertTrue(learned.favoriteGenres.any { it.contains("Bangla", ignoreCase = true) || it.contains("Action", ignoreCase = true) })
+        assertTrue(learned.favoriteChannels.contains("Chorki Official"))
+        assertTrue(learned.learnedFacts.isNotEmpty())
+        assertEquals(1, learned.conversationCount)
+
+        val customAdded = store.addCustomFact("Always suggest 1080p verified links", "test_user_memory_1")
+        assertTrue(customAdded.learnedFacts.contains("Always suggest 1080p verified links"))
+
+        val sysPrompt = store.buildSystemMemoryPrompt(customAdded)
+        assertTrue(sysPrompt.contains("Arif"))
+        assertTrue(sysPrompt.contains("Always suggest 1080p verified links"))
+
+        // Persisted unlimited chat history round-trip
+        val sampleMsgs = listOf(
+            com.example.model.AiChatMessage(
+                id = "u_1",
+                isUser = true,
+                text = "Bangla movie link dao",
+                attachmentLabel = "Photo • poster.jpg",
+                attachmentType = "photo"
+            ),
+            com.example.model.AiChatMessage(
+                id = "a_1",
+                isUser = false,
+                text = "Here is the verified link: https://www.youtube.com/watch?v=abc12345678",
+                candidates = listOf(sampleVideo("abc12345678", "Bangla Action Full Movie")),
+                providerBadge = "Firebase AI Logic • gemini-4-hydrogen"
+            )
+        )
+        store.saveChatHistory(sampleMsgs, "test_user_memory_1")
+        val restored = store.loadChatHistory("test_user_memory_1")
+        assertEquals(2, restored.size)
+        assertEquals("Photo • poster.jpg", restored[0].attachmentLabel)
+        assertEquals("abc12345678", restored[1].candidates.first().id)
+
+        store.clearMemory("test_user_memory_1")
+        store.clearChatHistory("test_user_memory_1")
+    }
+
+    @Test
+    fun `AI assistant detects Bangla Banglish and English movie link requests and extracts playable YouTube IDs`() {
+        assertEquals(
+            com.example.data.AiIntent.MEDIA_SEARCH,
+            com.example.data.AiAssistantClient.classifyAiIntent("Bangla new movie link dao")
+        )
+        assertEquals(
+            com.example.data.AiIntent.MEDIA_SEARCH,
+            com.example.data.AiAssistantClient.classifyAiIntent("নতুন বাংলা মুভি লিংক দাও")
+        )
+        assertEquals(
+            com.example.data.AiIntent.MEDIA_SEARCH,
+            com.example.data.AiAssistantClient.classifyAiIntent("give me hindi action film full movie")
+        )
+        assertEquals(
+            com.example.data.AiIntent.CASUAL_CHAT,
+            com.example.data.AiAssistantClient.classifyAiIntent("Assalamu Alaikum")
+        )
+
+        val cleanedQuery = com.example.data.AiAssistantClient.extractMediaSearchQuery("Amake Priyotoma Bangla movie er link dao")
+        assertTrue(cleanedQuery.contains("Priyotoma", ignoreCase = true))
+        assertFalse(cleanedQuery.endsWith("dao", ignoreCase = true))
+
+        val sampleReply = "Watch here: https://www.youtube.com/watch?v=dQw4w9WgXcQ and trailer https://youtu.be/M7lc1UVf-VE."
+        val urls = com.example.data.AiAssistantClient.extractUrlsFromText(sampleReply)
+        assertEquals(2, urls.size)
+        assertEquals("dQw4w9WgXcQ", com.example.data.AiAssistantClient.extractYouTubeVideoId(urls[0]))
+        assertEquals("M7lc1UVf-VE", com.example.data.AiAssistantClient.extractYouTubeVideoId(urls[1]))
+
+        // Verify expanded free zero-key AI pool routes include updated Gemini 4/3.5/3.8 + Cloud Origin Relay
+        val client = com.example.data.AiAssistantClient()
+        val schedule = client.scheduleKernelRoutes(
+            preferredProvider = "auto",
+            keys = client.resolveKeyPoolsByPrefix()
+        )
+        assertTrue(schedule.orderedRoutes.contains("firebase_ai"))
+        assertTrue(schedule.orderedRoutes.contains("firebase_ai_lite"))
+        assertTrue(schedule.orderedRoutes.contains("firebase_ai_flash38"))
+        assertTrue(schedule.orderedRoutes.contains("cloud_origin_free_ai"))
+        assertTrue(schedule.orderedRoutes.contains("ovh_gemma3"))
+        assertTrue(schedule.orderedRoutes.contains("pollinations_gemini_search"))
+    }
+
+    @Test
+    fun `viewmodel supports full-screen AI studio state, YouTube URL in-app playback, and APK topbar logo toggle`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = TubeViewModel(app)
+
+        assertFalse(vm.isFullScreenAiOpen.value)
+        vm.openFullScreenAi("Find Bangla thriller movie link")
+        assertTrue(vm.isFullScreenAiOpen.value)
+        assertEquals("Find Bangla thriller movie link", vm.consumeAiPrefillDraft())
+        assertEquals("", vm.aiPrefillDraft.value)
+
+        // Playing a YouTube link from AI Bot closes full-screen AI modal and opens the in-app player
+        vm.playYouTubeUrlOrId("dQw4w9WgXcQ", "Verified Movie Link")
+        assertFalse(vm.isFullScreenAiOpen.value)
+        assertEquals("dQw4w9WgXcQ", vm.uiState.value.currentMedia?.id)
+
+        // Default safetySettings has showTopBarLogo = true
+        assertTrue(vm.safetySettings.value.showTopBarLogo)
+    }
 }
+

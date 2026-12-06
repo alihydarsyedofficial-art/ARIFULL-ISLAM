@@ -71,7 +71,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
@@ -79,24 +82,31 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -159,10 +169,13 @@ import com.example.model.MainTab
 import com.example.model.MediaItem
 import com.example.model.PlaybackMode
 import com.example.model.SearchSortOption
+import com.example.model.ThemeMode
 import com.example.security.AntiTamperGuard
 import com.example.util.AppStrings
 import com.example.ui.components.AddToPlaylistDialog
+import com.example.ui.components.AppBrandLogoBadge
 import com.example.ui.components.CountryRegionFilterDropdown
+import com.example.ui.components.FullScreenAiBotModal
 import com.example.ui.components.HiddenAdminControllerDialog
 import com.example.ui.components.OfflineLibraryPane
 import com.example.ui.components.PersonalAiBotPane
@@ -385,10 +398,30 @@ private fun TrickA4ifTubeApp(
     val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
     val backgroundPlayback by viewModel.backgroundPlayback.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val userAiMemory by viewModel.userAiMemory.collectAsStateWithLifecycle()
+    val isFullScreenAiOpen by viewModel.isFullScreenAiOpen.collectAsStateWithLifecycle()
+    val aiPrefillDraft by viewModel.aiPrefillDraft.collectAsStateWithLifecycle()
     val studioState by cloudAiViewModel.studioState.collectAsStateWithLifecycle()
     val cloudChatState by cloudAiViewModel.chatMessagesState.collectAsStateWithLifecycle()
     val cloudCreationsState by cloudAiViewModel.creationsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    // Sync per-user AI self-training profile seamlessly if the user signs in or switches account
+    DisposableEffect(viewModel) {
+        val auth = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance() }.getOrNull()
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val userKey = firebaseAuth.currentUser?.uid
+                ?: firebaseAuth.currentUser?.email
+                ?: ""
+            if (userKey.isNotBlank()) {
+                viewModel.syncAiMemoryUser(userKey)
+            }
+        }
+        runCatching { auth?.addAuthStateListener(listener) }
+        onDispose {
+            runCatching { auth?.removeAuthStateListener(listener) }
+        }
+    }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showHiddenAdminController by remember { mutableStateOf(false) }
     var announcementDismissed by remember { mutableStateOf(false) }
@@ -799,6 +832,12 @@ private fun TrickA4ifTubeApp(
                                 controllerConfig = controllerConfig,
                                 customLogoVersion = customLogoVersion,
                                 appDisplayName = controllerConfig.appDisplayName,
+                                showTopBarLogo = safety.showTopBarLogo,
+                                aiEnabled = features.aiAssistant,
+                                themeMode = safety.themeMode,
+                                faceBlurLabel = safety.faceBlurMode.label,
+                                islamicMode = safety.islamicMode,
+                                kidsZone = safety.kidsZone,
                                 searchEnabled = features.search,
                                 searchQuery = uiState.searchQuery,
                                 liveSuggestions = uiState.liveSearchSuggestions,
@@ -843,6 +882,21 @@ private fun TrickA4ifTubeApp(
                                 onAppLanguageChange = { viewModel.updateAppLanguage(it) },
                                 onToggleVerifiedOnly = { viewModel.toggleVerifiedOnly() },
                                 onResetFilters = { viewModel.resetSearchFilters() },
+                                onOpenFullScreenAi = { viewModel.openFullScreenAi() },
+                                onToggleShowTopBarLogo = { viewModel.toggleShowTopBarLogo() },
+                                onCycleThemeMode = {
+                                    val modes = ThemeMode.entries
+                                    val next = modes[(modes.indexOf(safety.themeMode) + 1) % modes.size]
+                                    viewModel.updateSafety { it.copy(themeMode = next) }
+                                },
+                                onCycleFaceBlur = { viewModel.cycleFaceBlurMode() },
+                                onToggleIslamicMode = {
+                                    viewModel.updateSafety { it.copy(islamicMode = !it.islamicMode) }
+                                },
+                                onToggleKidsZone = {
+                                    viewModel.updateSafety { it.copy(kidsZone = !it.kidsZone) }
+                                },
+                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                 showBackButton = !drawerState.isOpen && (
                                     uiState.isSearchActive ||
                                         uiState.activeTab != MainTab.EXPLORE ||
@@ -1265,6 +1319,11 @@ private fun TrickA4ifTubeApp(
                                         viewModel.updateSafety { it.copy(abLoopA = a, abLoopB = b) }
                                     },
                                     onCyclePlaybackSpeed = { viewModel.cyclePlaybackSpeed() },
+                                    onAskAiAboutVideo = { item ->
+                                        viewModel.openFullScreenAi(
+                                            "Tell me about \"${item.title}\" by ${item.channel} (https://www.youtube.com/watch?v=${item.id}) and suggest similar verified videos."
+                                        )
+                                    },
                                     welcomeMessageOverride = controllerConfig.welcomeMessage,
                                     topContentSpacerDp = expandedPlayerHeightDp,
                                     bottomExtraPaddingDp = if (uiState.currentMedia != null && isMiniPlayerMode) 76.dp else 0.dp
@@ -1333,7 +1392,14 @@ private fun TrickA4ifTubeApp(
                                         onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
                                         onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
                                         language = safety.appLanguage,
-                                        countryFilter = safety.countryFilter
+                                        countryFilter = safety.countryFilter,
+                                        memoryProfile = userAiMemory,
+                                        onSendPromptWithMedia = { text, att -> viewModel.sendAiPrompt(text, att) },
+                                        onOpenFullScreen = { viewModel.openFullScreenAi() },
+                                        onOpenYouTubeVideoId = { ytId -> viewModel.playYouTubeUrlOrId(ytId) },
+                                        onAddMemoryFact = { viewModel.addAiMemoryFact(it) },
+                                        onRemoveMemoryFact = { viewModel.removeAiMemoryFact(it) },
+                                        onClearMemory = { viewModel.clearAiMemory() }
                                     )
                                 }
                             }
@@ -1465,6 +1531,35 @@ private fun TrickA4ifTubeApp(
                 onCustomLogoChanged = { ver -> customLogoVersion = ver },
                 onBanListChanged = { banCheckTrigger += 1 },
                 onDismiss = { showHiddenAdminController = false }
+            )
+        }
+
+        // Dedicated Full-Screen AI Bot Studio Overlay (Unlimited Chat + Photo/Video Upload + Self-Training Memory)
+        if (isFullScreenAiOpen && features.aiAssistant) {
+            FullScreenAiBotModal(
+                config = aiConfig,
+                messages = uiState.aiMessages,
+                isLoading = uiState.isAiLoading,
+                errorMessage = uiState.aiError,
+                memoryProfile = userAiMemory,
+                initialDraft = aiPrefillDraft,
+                onConsumeDraft = { viewModel.consumeAiPrefillDraft() },
+                onClose = { viewModel.closeFullScreenAi() },
+                onUpdateConfig = { viewModel.updateAiConfig(it) },
+                onTestApiKey = { cb -> viewModel.testAiApiKey(cb) },
+                onSendPromptWithMedia = { text, att -> viewModel.sendAiPrompt(text, att) },
+                onCancelRequest = { viewModel.cancelAiRequest() },
+                onClearChat = { viewModel.clearAiChat() },
+                onPlayMedia = { viewModel.playMedia(it, PlaybackMode.MP4) },
+                onPlayMediaAudio = { triggerPlayMp3Mode(it) },
+                onOpenYouTubeVideoId = { ytId -> viewModel.playYouTubeUrlOrId(ytId) },
+                onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
+                onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
+                onAddMemoryFact = { viewModel.addAiMemoryFact(it) },
+                onRemoveMemoryFact = { viewModel.removeAiMemoryFact(it) },
+                onClearMemory = { viewModel.clearAiMemory() },
+                language = safety.appLanguage,
+                countryFilter = safety.countryFilter
             )
         }
 
@@ -1963,6 +2058,12 @@ private fun TubeTopBar(
     controllerConfig: AppControllerConfig,
     customLogoVersion: Long,
     appDisplayName: String,
+    showTopBarLogo: Boolean = true,
+    aiEnabled: Boolean = true,
+    themeMode: ThemeMode = ThemeMode.OLED,
+    faceBlurLabel: String = "Blur Off",
+    islamicMode: Boolean = false,
+    kidsZone: Boolean = false,
     searchEnabled: Boolean,
     searchQuery: String,
     liveSuggestions: List<String> = emptyList(),
@@ -1989,12 +2090,20 @@ private fun TubeTopBar(
     onAppLanguageChange: (AppLanguage) -> Unit = {},
     onToggleVerifiedOnly: () -> Unit = {},
     onResetFilters: () -> Unit,
+    onOpenFullScreenAi: () -> Unit = {},
+    onToggleShowTopBarLogo: () -> Unit = {},
+    onCycleThemeMode: () -> Unit = {},
+    onCycleFaceBlur: () -> Unit = {},
+    onToggleIslamicMode: () -> Unit = {},
+    onToggleKidsZone: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     showBackButton: Boolean = false,
     onBackClick: () -> Unit = {},
     onOpenDrawer: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
+    var topBarMenuExpanded by remember { mutableStateOf(false) }
 
     val activeFilterCount = (if (durationFilter != DurationFilter.ALL) 1 else 0) +
         (if (searchSort != SearchSortOption.MOST_RELEVANT) 1 else 0) +
@@ -2036,7 +2145,7 @@ private fun TubeTopBar(
                 } else {
                     Box(
                         modifier = Modifier
-                            .width(36.dp)
+                            .width(38.dp)
                             .height(48.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2054,7 +2163,7 @@ private fun TubeTopBar(
                                     stringResource(R.string.cd_open_drawer)
                                 },
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         if (hasUpdateAvailable) {
@@ -2067,6 +2176,22 @@ private fun TubeTopBar(
                                     .background(MaterialTheme.colorScheme.primary)
                             )
                         }
+                    }
+                }
+
+                // APK Mode Brand Logo Badge (toggleable Show/Remove from the Top-Right 3-dot menu)
+                if (showTopBarLogo && !isSearchFocused) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenDrawer() }
+                            .testTag("topbar_brand_logo")
+                    ) {
+                        AppBrandLogoBadge(
+                            config = controllerConfig,
+                            logoVersion = customLogoVersion,
+                            sizeDp = 30
+                        )
                     }
                 }
 
@@ -2083,7 +2208,7 @@ private fun TubeTopBar(
                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                                 RoundedCornerShape(22.dp)
                             )
-                            .padding(start = 14.dp, end = 4.dp),
+                            .padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -2165,7 +2290,7 @@ private fun TubeTopBar(
                                 onSearchSubmit()
                             },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .testTag("submit_search_btn")
@@ -2174,45 +2299,8 @@ private fun TubeTopBar(
                                 imageVector = Icons.Filled.Search,
                                 contentDescription = stringResource(R.string.cd_search),
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
-                        }
-                    }
-
-                    if (isExploreTab) {
-                        Box(
-                            modifier = Modifier
-                                .width(34.dp)
-                                .height(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            IconButton(
-                                onClick = onToggleSearchFilters,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("toggle_search_filters_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "Country and duration filters",
-                                    tint = if (showSearchFilters || activeFilterCount > 0) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            if (activeFilterCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 11.dp, end = 6.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
                         }
                     }
                 } else {
@@ -2223,6 +2311,164 @@ private fun TubeTopBar(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Dedicated Full-Screen AI Bot Studio launcher button (one tap -> Full-Screen AI)
+                if (aiEnabled) {
+                    IconButton(
+                        onClick = {
+                            isSearchFocused = false
+                            focusManager.clearFocus()
+                            onOpenFullScreenAi()
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .testTag("topbar_fullscreen_ai_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "Open Full-Screen AI Bot Studio",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Proper APK Top-Right 3-Dot (⋮) Advanced Overflow Menu visible across ALL tabs
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    IconButton(
+                        onClick = { topBarMenuExpanded = true },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("topbar_more_menu_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More app controls and filters",
+                            tint = if (showSearchFilters || activeFilterCount > 0 || topBarMenuExpanded) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    if (activeFilterCount > 0 || hasUpdateAvailable) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 10.dp, end = 6.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = topBarMenuExpanded,
+                        onDismissRequest = { topBarMenuExpanded = false }
+                    ) {
+                        if (aiEnabled) {
+                            DropdownMenuItem(
+                                text = { Text("Full-Screen AI Studio (Photo/Video)") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    topBarMenuExpanded = false
+                                    onOpenFullScreenAi()
+                                }
+                            )
+                        }
+                        if (isExploreTab && searchEnabled) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (showSearchFilters) "Hide Search & Country Filters"
+                                        else "Search & Country Filters${if (activeFilterCount > 0) " ($activeFilterCount)" else ""}"
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null) },
+                                onClick = {
+                                    topBarMenuExpanded = false
+                                    onToggleSearchFilters()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (showTopBarLogo) "Remove Top-Bar Logo" else "Show Top-Bar Logo") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (showTopBarLogo) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onToggleShowTopBarLogo()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Theme: ${themeMode.label}") },
+                            leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onCycleThemeMode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Face Blur: $faceBlurLabel") },
+                            leadingIcon = { Icon(Icons.Filled.BlurOn, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onCycleFaceBlur()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (islamicMode) "Islamic Safe Mode: ON" else "Islamic Safe Mode: OFF") },
+                            leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onToggleIslamicMode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (kidsZone) "Kids Zone: ON" else "Kids Zone: OFF") },
+                            leadingIcon = { Icon(Icons.Filled.ChildCare, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onToggleKidsZone()
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (hasUpdateAvailable) "App Update Available!" else "Check APK Updates") },
+                            leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onCheckForUpdates()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open All Controls & Zones") },
+                            leadingIcon = { Icon(Icons.Filled.Menu, contentDescription = null) },
+                            onClick = {
+                                topBarMenuExpanded = false
+                                onOpenDrawer()
+                            }
+                        )
+                    }
                 }
             }
 

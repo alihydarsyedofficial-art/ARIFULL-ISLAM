@@ -1,8 +1,13 @@
 package com.example.ui.components
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,66 +18,66 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.example.data.UserAiMemoryProfile
 import com.example.model.AiChatMessage
 import com.example.model.AiConfig
-import com.example.model.AiProvider
 import com.example.model.AppLanguage
 import com.example.model.CountryFilter
 import com.example.model.MediaItem
-import com.example.util.AppStrings
-import com.example.util.UrlSecurity
+import com.example.util.AiAttachmentType
+import com.example.util.AiMediaAttachment
+import com.example.util.AiMediaAttachmentHelper
+import kotlinx.coroutines.launch
 
 @Composable
 fun PersonalAiBotPane(
@@ -90,538 +95,366 @@ fun PersonalAiBotPane(
     onDownloadMedia: (MediaItem, String) -> Unit,
     language: AppLanguage = AppLanguage.EN,
     countryFilter: CountryFilter = CountryFilter.BD,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    memoryProfile: UserAiMemoryProfile = UserAiMemoryProfile(),
+    onSendPromptWithMedia: ((String, AiMediaAttachment?) -> Unit)? = null,
+    onOpenFullScreen: (() -> Unit)? = null,
+    onOpenYouTubeVideoId: ((String) -> Unit)? = null,
+    onAddMemoryFact: (String) -> Unit = {},
+    onRemoveMemoryFact: (String) -> Unit = {},
+    onClearMemory: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
     var showConfig by remember { mutableStateOf(false) }
+    var showMemory by remember { mutableStateOf(false) }
     var revealApiKey by remember { mutableStateOf(false) }
     var keyTestStatus by remember { mutableStateOf<String?>(null) }
     var isTestingKey by remember { mutableStateOf(false) }
     var promptText by remember { mutableStateOf("") }
+    var pendingAttachment by remember { mutableStateOf<AiMediaAttachment?>(null) }
+    var isDecodingAttachment by remember { mutableStateOf(false) }
 
-    val customUrlValidation = remember(config.provider, config.customEndpoint) {
-        if (config.provider == AiProvider.CUSTOM && config.customEndpoint.isNotBlank()) {
-            UrlSecurity.validateStrictHttpsUrl(config.customEndpoint)
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isDecodingAttachment = true
+            scope.launch {
+                val res = AiMediaAttachmentHelper.loadPhotoAttachment(context, uri)
+                isDecodingAttachment = false
+                res.onSuccess { pendingAttachment = it }
+                    .onFailure { err ->
+                        Toast.makeText(context, err.localizedMessage ?: "Could not load photo", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isDecodingAttachment = true
+            scope.launch {
+                val res = AiMediaAttachmentHelper.loadVideoAttachment(context, uri)
+                isDecodingAttachment = false
+                res.onSuccess { pendingAttachment = it }
+                    .onFailure { err ->
+                        Toast.makeText(context, err.localizedMessage ?: "Could not load video", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        }
+    }
+
+    fun dispatchMessage() {
+        val clean = promptText.trim()
+        val att = pendingAttachment
+        if ((clean.isEmpty() && att == null) || isLoading) return
+        promptText = ""
+        pendingAttachment = null
+        if (onSendPromptWithMedia != null) {
+            onSendPromptWithMedia(clean, att)
         } else {
-            null
+            onSendPrompt(clean.ifBlank { "Analyze attached media" })
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        // Dedicated AI Bot Header Card with Full-Screen Launcher
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.SmartToy,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = config.name.ifBlank { "A4IF Assistant" },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (config.apiKey.isBlank()) {
-                            "Built-in AI • ${countryFilter.flag} ${countryFilter.label}"
-                        } else {
-                            "${config.provider.label} • ${countryFilter.flag} ${countryFilter.label}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (messages.isNotEmpty()) {
-                    IconButton(
-                        onClick = onClearChat,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .testTag("ai_clear_chat_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = "Clear AI chat",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { showConfig = !showConfig }
-                        .testTag("ai_config_toggle_btn")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Settings,
-                            contentDescription = stringResource(R.string.cd_ai_config),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text("Settings", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-
-        // Collapsible AI Configuration Panel
-        AnimatedVisibility(visible = showConfig) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = config.name,
-                        onValueChange = { onUpdateConfig(config.copy(name = it)) },
-                        label = { Text("Assistant Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(AiProvider.entries) { provider ->
-                            FilterChip(
-                                selected = config.provider == provider,
-                                onClick = {
-                                    onUpdateConfig(
-                                        config.copy(
-                                            provider = provider,
-                                            model = provider.defaultModel
-                                        )
-                                    )
-                                },
-                                label = { Text(provider.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            )
-                        }
-                    }
-
-                    if (config.provider == AiProvider.CUSTOM) {
-                        OutlinedTextField(
-                            value = config.customEndpoint,
-                            onValueChange = { onUpdateConfig(config.copy(customEndpoint = it)) },
-                            label = { Text("Custom Endpoint (Strict https://)") },
-                            placeholder = { Text("https://api.example.com/v1/chat/completions") },
-                            isError = customUrlValidation?.valid == false,
-                            supportingText = {
-                                if (customUrlValidation?.valid == false) {
-                                    Text(customUrlValidation.reason.orEmpty())
-                                } else {
-                                    Text("Blocks http://, localhost, and private/local IPs.")
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ai_custom_endpoint_input")
-                        )
-                    }
-
-                    if (config.provider == AiProvider.GEMINI) {
-                        val geminiModels = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro")
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(geminiModels) { modelId ->
-                                FilterChip(
-                                    selected = config.model == modelId,
-                                    onClick = { onUpdateConfig(config.copy(model = modelId)) },
-                                    label = { Text(modelId, style = MaterialTheme.typography.labelSmall) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = config.model,
-                        onValueChange = { onUpdateConfig(config.copy(model = it)) },
-                        label = { Text("Model ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = config.apiKey,
-                        onValueChange = {
-                            keyTestStatus = null
-                            onUpdateConfig(config.copy(apiKey = it))
-                        },
-                        label = { Text("Optional Personal API Key") },
-                        placeholder = { Text("Leave blank to use built-in AI") },
-                        visualTransformation = if (revealApiKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { revealApiKey = !revealApiKey }) {
-                                Icon(
-                                    imageVector = if (revealApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (revealApiKey) "Hide API key" else "Show API key"
-                                )
-                            }
-                        },
-                        supportingText = {
-                            Text("Optional: leave blank to use built-in TRICK A4IF AI automatically.")
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ai_api_key_input")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                isTestingKey = true
-                                keyTestStatus = if (config.apiKey.isBlank()) {
-                                    "Testing built-in AI connection…"
-                                } else {
-                                    "Testing API key…"
-                                }
-                                onTestApiKey { msg ->
-                                    isTestingKey = false
-                                    keyTestStatus = msg
-                                }
-                            },
-                            enabled = !isTestingKey,
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                            modifier = Modifier.testTag("ai_test_key_btn")
-                        ) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = when {
-                                    isTestingKey -> "Testing…"
-                                    config.apiKey.isBlank() -> "Test Auto AI"
-                                    else -> "Test API Key"
-                                },
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                        if (!keyTestStatus.isNullOrBlank()) {
-                            Text(
-                                text = keyTestStatus.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (errorMessage != null) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.tertiary
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = config.name.ifBlank { "A4IF AI Studio" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Unlimited • Photo/Video • Trained (${memoryProfile.conversationCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (onOpenFullScreen != null) {
+                        Button(
+                            onClick = onOpenFullScreen,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("open_fullscreen_ai_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInFull,
+                                contentDescription = "Open Full Screen AI Bot",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Full Screen", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            showMemory = !showMemory
+                            if (showMemory) showConfig = false
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = "AI Self-Training Memory",
+                            tint = if (showMemory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            showConfig = !showConfig
+                            if (showConfig) showMemory = false
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "AI Settings",
+                            tint = if (showConfig) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearChat,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "Clear AI Chat",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showMemory) {
+            AiSelfTrainingMemoryCard(
+                profile = memoryProfile,
+                onAddFact = onAddMemoryFact,
+                onRemoveFact = onRemoveMemoryFact,
+                onClearMemory = onClearMemory
+            )
+        }
+
+        AnimatedVisibility(visible = showConfig) {
+            AiEngineSettingsCard(
+                config = config,
+                revealApiKey = revealApiKey,
+                onToggleReveal = { revealApiKey = !revealApiKey },
+                isTestingKey = isTestingKey,
+                keyTestStatus = keyTestStatus,
+                onUpdateConfig = {
+                    onUpdateConfig(it)
+                    keyTestStatus = null
+                },
+                onTestKey = {
+                    isTestingKey = true
+                    keyTestStatus = null
+                    onTestApiKey { result ->
+                        isTestingKey = false
+                        keyTestStatus = result
+                    }
+                }
+            )
+        }
+
+        // Chat Stream
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (messages.isEmpty()) {
+                AiEmptyStudioWelcome(
+                    botName = config.name.ifBlank { "A4IF AI Studio" },
+                    memoryProfile = memoryProfile,
+                    countryFilter = countryFilter,
+                    onQuickPrompt = { promptText = it },
+                    onPickPhoto = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onPickVideo = {
+                        videoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    }
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        RichAiChatBubble(
+                            msg = msg,
+                            botName = config.name.ifBlank { "A4IF AI" },
+                            onPlayMedia = onPlayMedia,
+                            onPlayAudio = onPlayMedia,
+                            onOpenUrl = { url ->
+                                openAiUrlSafely(
+                                    context = context,
+                                    url = url,
+                                    onPlayYouTubeId = { ytId ->
+                                        if (onOpenYouTubeVideoId != null) {
+                                            onOpenYouTubeVideoId(ytId)
+                                        } else {
+                                            onPlayMedia(
+                                                MediaItem(
+                                                    id = ytId,
+                                                    title = "YouTube Video ($ytId)",
+                                                    channel = "Verified Link",
+                                                    thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+                                                )
+                                            )
+                                        }
+                                    }
+                                )
+                            },
+                            onAddToPlaylist = onAddToPlaylist,
+                            onDownloadMedia = onDownloadMedia
+                        )
+                    }
+                    if (isLoading) {
+                        item(key = "pane_ai_loading") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Thinking & verifying links...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Icon(
-                        Icons.Filled.Warning,
+                        imageVector = Icons.Filled.Warning,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                 }
             }
         }
 
-        // Messages List
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 4.dp)
-        ) {
-            if (messages.isEmpty()) {
-                item {
-                    val quickPrompts = remember(countryFilter, language) {
-                        when (countryFilter) {
-                            CountryFilter.IN -> listOf(
-                                "Find verified Bollywood & Hindi songs trending in India",
-                                "Check if a new Hindi movie on YouTube is official or fake clickbait",
-                                "How can I tell if a YouTube movie upload is fake?",
-                                "Explain YouTube Shorts & monetization rules"
-                            )
-                            CountryFilter.ALL -> listOf(
-                                "Find verified trending videos worldwide",
-                                "Check if a newly released movie is officially on YouTube",
-                                "How does YouTube Content ID and copyright work?",
-                                "Best Google Search tips for finding official channels"
-                            )
-                            CountryFilter.BD -> listOf(
-                                "Find verified Bangla Natok & Bangladeshi songs",
-                                "Check if a new Bangla movie on YouTube is official or fake",
-                                "How to spot fake movie thumbnails on YouTube?",
-                                "Best verified Bangladeshi tech & news channels"
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = AppStrings.aiGreeting(language),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                        Text(
-                            text = "${countryFilter.flag} Quick Actions (${countryFilter.label})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        quickPrompts.forEachIndexed { idx, qp ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable(enabled = !isLoading) { onSendPrompt(qp) }
-                                    .testTag("ai_quick_prompt_$idx")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = qp,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            items(messages, key = { it.id }) { msg ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (msg.isUser) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = if (msg.isUser) 28.dp else 0.dp,
-                            end = if (msg.isUser) 0.dp else 12.dp
-                        )
+        AnimatedVisibility(visible = pendingAttachment != null || isDecodingAttachment) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = msg.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (msg.isUser) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-
-                        if (msg.candidates.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                msg.candidates.forEach { item ->
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = item.title,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${item.channel}${if (item.durationText.isNotBlank()) " • ${item.durationText}" else ""}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .widthIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onPlayMedia(item) }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        Icons.Filled.PlayArrow,
-                                                        contentDescription = stringResource(R.string.cd_play),
-                                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .widthIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onAddToPlaylist(item) }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Filled.PlaylistAdd,
-                                                        contentDescription = "Add to playlist",
-                                                        tint = MaterialTheme.colorScheme.secondary,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onDownloadMedia(item, "mp4") }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.Download,
-                                                        contentDescription = stringResource(R.string.cd_download_mp4),
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                    Spacer(Modifier.width(3.dp))
-                                                    Text("MP4", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onDownloadMedia(item, "mp3") }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.MusicNote,
-                                                        contentDescription = stringResource(R.string.cd_download_mp3),
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                    Spacer(Modifier.width(3.dp))
-                                                    Text("MP3", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    if (isDecodingAttachment) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Loading media...", style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        val att = pendingAttachment
+                        if (att != null) {
+                            Image(
+                                bitmap = att.previewBitmap.asImageBitmap(),
+                                contentDescription = att.summaryLabel,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Text(
+                                text = att.summaryLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { pendingAttachment = null },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -629,64 +462,112 @@ fun PersonalAiBotPane(
             }
         }
 
-        // Prompt Input Bar
+        // Photo/Video Upload Bar + Unlimited Composer
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Attach Photo", modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Photo", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+                onClick = {
+                    videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Icon(Icons.Filled.VideoFile, contentDescription = "Attach Video", modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Video", style = MaterialTheme.typography.labelSmall)
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (onOpenFullScreen != null) {
+                Text(
+                    text = "Expand ↗",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onOpenFullScreen() }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedTextField(
                 value = promptText,
                 onValueChange = { promptText = it },
-                placeholder = { Text("Ask AI to find & play…") },
-                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = if (language == AppLanguage.BN) {
+                            "মুভি লিংক, প্রশ্ন, বা ছবি/ভিডিও পাঠান..."
+                        } else {
+                            "Ask AI, request movie links, or attach media..."
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                maxLines = 3,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (promptText.isNotBlank() && !isLoading) {
-                            onSendPrompt(promptText)
-                            promptText = ""
-                        }
-                    }
-                ),
+                keyboardActions = KeyboardActions(onSend = { dispatchMessage() }),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("ai_prompt_input")
             )
-
             if (isLoading) {
                 IconButton(
                     onClick = onCancelRequest,
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.secondary)
-                        .testTag("ai_cancel_btn")
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error)
+                        .testTag("ai_stop_button")
                 ) {
-                    Icon(
-                        Icons.Filled.Stop,
-                        contentDescription = stringResource(R.string.cd_ai_cancel),
-                        tint = MaterialTheme.colorScheme.onSecondary
-                    )
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop AI", tint = MaterialTheme.colorScheme.onError)
                 }
             } else {
                 IconButton(
-                    onClick = {
-                        if (promptText.isNotBlank()) {
-                            onSendPrompt(promptText)
-                            promptText = ""
-                        }
-                    },
+                    onClick = { dispatchMessage() },
+                    enabled = promptText.isNotBlank() || pendingAttachment != null,
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                        .testTag("ai_send_btn")
+                        .clip(CircleShape)
+                        .background(
+                            if (promptText.isNotBlank() || pendingAttachment != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        )
+                        .testTag("ai_send_button")
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.cd_ai_send),
-                        tint = MaterialTheme.colorScheme.onPrimary
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send prompt",
+                        tint = if (promptText.isNotBlank() || pendingAttachment != null) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
             }

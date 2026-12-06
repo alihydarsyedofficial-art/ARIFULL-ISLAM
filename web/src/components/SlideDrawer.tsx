@@ -18,6 +18,7 @@ import {
   Shuffle,
   Sliders,
   Smartphone,
+  Sparkles,
   Trash2,
   Unlock,
   X,
@@ -99,6 +100,7 @@ interface SlideDrawerProps {
   onDownloadUpdateUrl: (url: string) => void;
   onOpenUpdateDetails: () => void;
   onOpenHiddenController: () => void;
+  onOpenFullScreenAi?: () => void;
 }
 
 export const SlideDrawer: React.FC<SlideDrawerProps> = ({
@@ -130,6 +132,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   onDownloadUpdateUrl,
   onOpenUpdateDetails,
   onOpenHiddenController,
+  onOpenFullScreenAi,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('ZONES');
   const [pinDraft, setPinDraft] = useState('');
@@ -1271,6 +1274,19 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 </button>
               )}
             </div>
+            {onOpenFullScreenAi && (
+              <button
+                type="button"
+                className="icon-btn primary"
+                style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
+                onClick={() => {
+                  onClose();
+                  onOpenFullScreenAi();
+                }}
+              >
+                <Sparkles size={15} /> Open Full-Screen AI Studio (Photo • Video • Memory)
+              </button>
+            )}
             <details
               style={{
                 borderRadius: 10,

@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.graphics.Bitmap
+import com.example.model.AiChatMessage
 import com.example.model.AiConfig
 import com.example.model.AiProvider
 import com.example.model.AppLanguage
@@ -224,6 +226,10 @@ class AiAssistantClient(
             if (out.size >= maxCount) break
         }
         return out.toList()
+    }
+
+    suspend fun warmUpZeroKeyModels() = withContext(Dispatchers.IO) {
+        runCatching { discoverZeroKeyModelsIfStale(force = false) }
     }
 
     private fun discoverZeroKeyModelsIfStale(force: Boolean = false, nowMs: Long = System.currentTimeMillis()) {
@@ -661,7 +667,7 @@ class AiAssistantClient(
         val rotationIndex = kernelRotationCursor.getAndIncrement() and 0x7fffffff
         val pref = preferredProvider.trim().lowercase()
 
-        val googleZeroKey = listOf("firebase_ai", "firebase_ai_lite")
+        val googleZeroKey = listOf("firebase_ai", "firebase_ai_lite", "firebase_ai_flash38")
         val keyBacked = buildList {
             if (keys.groq.isNotEmpty()) {
                 add("groq")
@@ -687,8 +693,10 @@ class AiAssistantClient(
             }
         }
         val googlePublicZeroKey = listOf(
+            "cloud_origin_free_ai",
             "pollinations_gemini",
-            "pollinations_gemini_fast"
+            "pollinations_gemini_fast",
+            "pollinations_gemini_search"
         )
         val dynamicOvhRoutes = discoveredOvhModels.get().indices.map { "ovh_auto_${it + 1}" }
         val dynamicPollRoutes = discoveredPollinationsModels.get().indices.map { "pollinations_auto_${it + 1}" }
@@ -697,7 +705,8 @@ class AiAssistantClient(
             "ovh_llama",
             "ovh_mistral",
             "ovh_qwen",
-            "ovh_deepseek"
+            "ovh_deepseek",
+            "ovh_gemma3"
         ) + dynamicOvhRoutes
         val openAiSourceZeroKey = listOf(
             "pollinations_gen_openai",
@@ -708,16 +717,18 @@ class AiAssistantClient(
             "pollinations_searchgpt",
             "pollinations_llama",
             "pollinations_deepseek",
-            "pollinations_qwen"
+            "pollinations_qwen",
+            "pollinations_claude_hybrid"
         ) + dynamicPollRoutes
         val hfSpacesZeroKey = listOf(
             "hf_space_qwen72b",
             "hf_space_qwen_coder",
-            "hf_space_gemma2"
+            "hf_space_gemma2",
+            "hf_space_llama3"
         )
 
         // Interleave across all 4 zero-key public ecosystems so consecutive requests
-        // automatically rotate across Google, OVH Open-Source, OpenAI-Source, and HuggingFace Spaces.
+        // automatically rotate across Google/Cloud Relay, OVH Open-Source, OpenAI-Source, and HuggingFace Spaces.
         val publicZeroKey = interleaveLists(
             listOf(googlePublicZeroKey, ovhZeroKey, openAiSourceZeroKey, hfSpacesZeroKey)
         )
@@ -817,6 +828,24 @@ class AiAssistantClient(
                             text = text,
                             provider = "Firebase AI Logic",
                             model = FAST_GEMINI_MODEL,
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
+                    "firebase_ai_flash38" -> {
+                        val text = callFirebaseAiLogic(FLASH38_GEMINI_MODEL, systemPrompt, cleanPrompt)
+                        FreeAiReply(
+                            text = text,
+                            provider = "Firebase AI Logic",
+                            model = FLASH38_GEMINI_MODEL,
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
+                    "cloud_origin_free_ai" -> {
+                        val text = callCloudOriginFreeAi(systemPrompt, cleanPrompt)
+                        FreeAiReply(
+                            text = text,
+                            provider = "Cloud Free AI Relay",
+                            model = "multi-model-free",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
                     }
@@ -1090,6 +1119,21 @@ class AiAssistantClient(
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
                     }
+                    "pollinations_gemini_search" -> {
+                        val text = callKeylessOpenAiCompatible(
+                            endpoint = "https://gen.pollinations.ai/v1/chat/completions",
+                            model = "gemini-search",
+                            systemPrompt = systemPrompt,
+                            userContent = cleanPrompt,
+                            includePrivateFlag = false
+                        )
+                        FreeAiReply(
+                            text = text,
+                            provider = "Gemini Search Free",
+                            model = "gemini-search",
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
                     "ovh_llama" -> {
                         val text = callKeylessOpenAiCompatible(
                             endpoint = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
@@ -1150,6 +1194,21 @@ class AiAssistantClient(
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
                     }
+                    "ovh_gemma3" -> {
+                        val text = callKeylessOpenAiCompatible(
+                            endpoint = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+                            model = "gemma-3-27b-it",
+                            systemPrompt = systemPrompt,
+                            userContent = cleanPrompt,
+                            includePrivateFlag = false
+                        )
+                        FreeAiReply(
+                            text = text,
+                            provider = "Open-Source LLM Pool",
+                            model = "gemma-3-27b-it",
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
                     "hf_space_qwen72b" -> {
                         val text = callHuggingFacePublicSpace(
                             spaceBaseUrl = "https://qwen-qwen2-5-72b-instruct.hf.space",
@@ -1192,6 +1251,21 @@ class AiAssistantClient(
                             text = text,
                             provider = "HuggingFace Spaces",
                             model = "google/gemma-2-9b-it",
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
+                    "hf_space_llama3" -> {
+                        val text = callHuggingFacePublicSpace(
+                            spaceBaseUrl = "https://huggingface-projects-llama-3-2-3b-instruct.hf.space",
+                            apiName = "chat",
+                            historySystemMode = false,
+                            systemPrompt = systemPrompt,
+                            userContent = cleanPrompt
+                        )
+                        FreeAiReply(
+                            text = text,
+                            provider = "HuggingFace Spaces",
+                            model = "meta-llama/Llama-3.2-3B",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
                     }
@@ -1284,6 +1358,15 @@ class AiAssistantClient(
                             text = text,
                             provider = "Multi-Model AI Pool",
                             model = "qwen-coder",
+                            latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
+                        )
+                    }
+                    "pollinations_claude_hybrid" -> {
+                        val text = callPollinationsZeroKey("claude-hybridspace", systemPrompt, cleanPrompt)
+                        FreeAiReply(
+                            text = text,
+                            provider = "Multi-Model AI Pool",
+                            model = "claude-hybridspace",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
                     }
@@ -1397,6 +1480,85 @@ class AiAssistantClient(
         val text = response.text?.trim().orEmpty()
         if (text.isEmpty()) throw IllegalStateException("Firebase AI returned empty response.")
         return text
+    }
+
+    private suspend fun callFirebaseAiLogicMultimodal(
+        systemPrompt: String,
+        userPrompt: String,
+        frames: List<Bitmap>
+    ): Pair<String, String> {
+        val models = listOf(
+            PRIMARY_GEMINI_MODEL to (ThinkingLevel.LOW to 25_000L),
+            FAST_GEMINI_MODEL to (ThinkingLevel.MINIMAL to 35_000L),
+            FLASH38_GEMINI_MODEL to (ThinkingLevel.LOW to 35_000L)
+        )
+        var lastError: Throwable? = null
+        for ((modelName, spec) in models) {
+            val (level, timeoutMs) = spec
+            try {
+                val model = Firebase.ai.generativeModel(
+                    modelName = modelName,
+                    generationConfig = generationConfig {
+                        temperature = 0.65f
+                        maxOutputTokens = 2048
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = level
+                        }
+                    },
+                    systemInstruction = content { text(systemPrompt) }
+                )
+                val response = withTimeout(timeoutMs) {
+                    model.generateContent(
+                        content {
+                            frames.take(4).forEach { bmp -> image(bmp) }
+                            text(userPrompt)
+                        }
+                    )
+                }
+                val text = response.text?.trim().orEmpty()
+                if (text.isNotBlank()) {
+                    return text to "Firebase AI Vision • $modelName"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Multimodal AI failed.")
+    }
+
+    private fun callCloudOriginFreeAi(
+        systemPrompt: String,
+        userContent: String
+    ): String {
+        val payload = JSONObject().apply {
+            put("prompt", userContent)
+            put("systemPrompt", systemPrompt)
+            put("preferredProvider", "auto")
+        }
+        val req = Request.Builder()
+            .url("https://trick-a4if.vercel.app/api/yt?action=ai_chat")
+            .header("Accept", "application/json")
+            .header("User-Agent", "TrickA4ifTube-Android/2.6")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            val bodyStr = res.body?.string().orEmpty().trim()
+            if (!res.isSuccessful) {
+                throw AiHttpStatusException(res.code, "Cloud AI Relay HTTP ${res.code}")
+            }
+            val parsed = runCatching {
+                val json = JSONObject(bodyStr)
+                json.optString("reply")
+                    .ifBlank { json.optString("text") }
+                    .ifBlank { json.optString("answer") }
+                    .ifBlank { json.optString("message") }
+                    .trim()
+            }.getOrNull()
+            return parsed?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Cloud AI Relay returned empty content")
+        }
     }
 
     private fun callKeylessOpenAiCompatible(
@@ -1572,7 +1734,29 @@ class AiAssistantClient(
     companion object {
         const val PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
         const val FAST_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val FLASH38_GEMINI_MODEL = "gemini-3.8-flash"
         private const val MODEL_DISCOVERY_TTL_MS = 15L * 60L * 1000L
+
+        private val URL_EXTRACT_REGEX = Regex(
+            "(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val YT_VIDEO_ID_EXTRACT_REGEX = Regex(
+            "(?:youtube\\.com/(?:watch\\?[^\\s]*?v=|shorts/|embed/|live/)|youtu\\.be/)([a-zA-Z0-9_-]{11})",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun extractUrlsFromText(text: String): List<String> {
+            return URL_EXTRACT_REGEX.findAll(text)
+                .map { it.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'') }
+                .distinct()
+                .toList()
+        }
+
+        fun extractYouTubeVideoId(url: String): String? {
+            return YT_VIDEO_ID_EXTRACT_REGEX.find(url)?.groupValues?.getOrNull(1)
+        }
 
         private val GREETING_ONLY_REGEX = Regex(
             "^\\s*(hi+|hello+|hey+|yo+|salam|assalamu\\s*alaikum|as-salamu\\s*alaikum|namaste|namaskar|hola|good\\s*(morning|afternoon|evening|night)|how\\s*are\\s*you|what's\\s*up|whats\\s*up|sup|thanks|thank\\s*you|ok|okay|bye|goodbye|হাই|হ্যালো|সালাম|কেমন\\s*আছো|কেমন\\s*আছেন|ধন্যবাদ|नमस्ते|हेलो|سلام|ہیلو)[!?.\\s]*$",
@@ -1585,7 +1769,7 @@ class AiAssistantClient(
         )
 
         private val SEARCH_INTENT_REGEX = Regex(
-            "(\\b(find|search|play|watch|show\\s*me|suggest|recommend|give\\s*me|link|listen\\s*to|songs?\\s*of|movies?\\s*of|natok\\s*of|waz\\s*of|trailer\\s*of|latest\\s*songs?|full\\s*movie|music\\s*video|official\\s*video|cartoon|anime|episode)\\b|খুঁজে\\s*দাও|দেখাও|চালাও|প্লে\\s*করো|গান\\s*দাও|মুভি\\s*দাও|নাটক\\s*দাও|ওয়াজ\\s*দাও|সার্চ\\s*করো|লিংক\\s*দাও)",
+            "(\\b(find|search|play|watch|show\\s*me|suggest|recommend|give\\s*me|link|links|url|listen\\s*to|movie|movies|cinema|film|films|natok|telefilm|trailer|songs?|gaan|gan|chobi|waz|full\\s*movie|music\\s*video|official\\s*video|cartoon|anime|episode|series|bollywood|hollywood|dhallywood|south\\s*indian|bangla\\s*movie|hindi\\s*movie|download\\s*link|watch\\s*online)\\b|খুঁজে\\s*দাও|দেখাও|চালাও|প্লে\\s*করো|গান|মুভি|সিনেমা|ছবি|নাটক|ওয়াজ|ওয়াজ|ভিডিও|সার্চ\\s*করো|লিংক|লিঙ্ক|দেখতে\\s*চাই|দাও|পাঠাও)",
             RegexOption.IGNORE_CASE
         )
 
@@ -1620,18 +1804,19 @@ class AiAssistantClient(
             return prompt.trim()
                 .replace(
                     Regex(
-                        "^(please\\s+)?(find|search|play|watch|show\\s+me|give\\s+me|recommend|suggest|check\\s+if|verify\\s+if|is)\\s+",
+                        "^(please\\s+)?(find|search|play|watch|show\\s+me|give\\s+me|send\\s+me|recommend|suggest|check\\s+if|verify\\s+if|is|amake|amar\\s+jonno|আমাকে|আমার\\s+জন্য)\\s+",
                         RegexOption.IGNORE_CASE
                     ),
                     ""
                 )
                 .replace(
                     Regex(
-                        "\\s+(on\\s+youtube|uploaded\\s+on\\s+youtube|available\\s+on\\s+youtube|real\\s+or\\s+fake|is\\s+fake|please)\\??$",
+                        "\\s*(er\\s+link\\s*dao|link\\s*dao|links?\\s*dao|er\\s+link|link\\s+please|links?\\s+please|on\\s+youtube|uploaded\\s+on\\s+youtube|available\\s+on\\s+youtube|real\\s+or\\s+fake|is\\s+fake|please|লিংক\\s*দাও|লিঙ্ক\\s*দাও|লিংক\\s*পাঠাও|লিঙ্ক\\s*পাঠাও|দাও\\s*তো|দাও|পাঠাও|খুঁজে\\s*দাও)\\??$",
                         RegexOption.IGNORE_CASE
                     ),
                     ""
                 )
+                .replace(Regex("\\s+"), " ")
                 .trim()
                 .ifBlank { prompt.trim() }
                 .take(120)
@@ -1639,25 +1824,53 @@ class AiAssistantClient(
 
         fun buildAuthenticityContext(items: List<MediaItem>, prompt: String): String {
             if (items.isEmpty()) {
-                return "Live YouTube search for \"$prompt\" returned 0 matching uploads right now."
+                return "Live YouTube search for \"$prompt\" returned 0 matching uploads right now. Be transparent and suggest a clearer title, actor, or year — NEVER invent or fabricate any URL."
             }
             val verifiedCount = items.count { it.isVerifiedChannel || it.isOfficialChannel }
             val fakeCount = items.count { it.possibleFakeMismatch }
             return buildString {
-                append("Live YouTube check for \"$prompt\": ${items.size} candidates found ")
+                append("Live Verified YouTube Results for \"$prompt\": ${items.size} real playable matches found ")
                 append("($verifiedCount verified/official, $fakeCount flagged possible clickbait/short-fake).\n")
+                append("IMPORTANT: Only share exact https://www.youtube.com/watch?v=<ID> links from the list below. NEVER invent fake URLs or external pirated links.\n")
                 items.take(6).forEachIndexed { idx, item ->
                     val badge = when {
                         item.possibleFakeMismatch -> "CAUTION_FAKE_MISMATCH"
                         item.isVerifiedChannel && item.isOfficialChannel -> "VERIFIED_OFFICIAL"
                         item.isVerifiedChannel -> "VERIFIED_CHANNEL"
                         item.isOfficialChannel -> "OFFICIAL_LABEL"
-                        else -> "UNVERIFIED"
+                        else -> "PLAYABLE_YOUTUBE"
                     }
                     val dur = item.durationText.ifBlank { if (item.durationSec > 0L) "${item.durationSec}s" else "unknown" }
-                    append("${idx + 1}. [${item.id}] \"${item.title}\" — ${item.channel} [$badge, score=${item.authenticityScore}, duration=$dur]\n")
+                    append("${idx + 1}. \"${item.title}\" — ${item.channel} [$badge, duration=$dur]\n")
+                    append("   Link: https://www.youtube.com/watch?v=${item.id}\n")
                 }
             }
+        }
+
+        fun buildVerifiedMediaFallbackReply(
+            candidates: List<MediaItem>,
+            userPrompt: String,
+            language: AppLanguage = AppLanguage.EN
+        ): String {
+            if (candidates.isEmpty()) {
+                return if (language == AppLanguage.BN) {
+                    "দুঃখিত, \"$userPrompt\" এর জন্য এখনই কোনো ভেরিফাইড ইউটিউব লিংক পাওয়া যায়নি। মুভির সঠিক নাম, অভিনেতা বা সাল লিখে আবার চেষ্টা করুন।"
+                } else {
+                    "I couldn't find a verified playable YouTube match for \"$userPrompt\" right now. Try adding the exact movie name, actor, or release year."
+                }
+            }
+            return buildString {
+                if (language == AppLanguage.BN) {
+                    append("\"$userPrompt\" এর জন্য ভেরিফাইড প্লেয়েবল লিংকগুলো নিচে দেওয়া হলো — যেকোনো লিংক বা কার্ডে ট্যাপ করলেই অ্যাপের ভেতরে স্মুথলি চলবে:\n\n")
+                } else {
+                    append("Here are the verified playable links for \"$userPrompt\" — tap any link or movie card below to play directly inside the app:\n\n")
+                }
+                candidates.take(5).forEachIndexed { idx, item ->
+                    val dur = item.durationText.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    append("${idx + 1}. ${item.title} — ${item.channel}$dur\n")
+                    append("https://www.youtube.com/watch?v=${item.id}\n\n")
+                }
+            }.trim()
         }
 
         fun detectCueSpeakerGender(
@@ -1904,9 +2117,36 @@ class AiAssistantClient(
         language: AppLanguage = AppLanguage.EN,
         customAiTrainingNotes: String = "",
         countryFilter: CountryFilter = CountryFilter.BD
-    ): String = withContext(Dispatchers.IO) {
+    ): String {
+        return generateRichReply(
+            config = config,
+            activeZoneLabel = activeZoneLabel,
+            userPrompt = userPrompt,
+            candidates = candidates,
+            intent = intent,
+            language = language,
+            customAiTrainingNotes = customAiTrainingNotes,
+            countryFilter = countryFilter
+        ).first
+    }
+
+    suspend fun generateRichReply(
+        config: AiConfig,
+        activeZoneLabel: String,
+        userPrompt: String,
+        candidates: List<MediaItem>,
+        intent: AiIntent = classifyAiIntent(userPrompt),
+        language: AppLanguage = AppLanguage.EN,
+        customAiTrainingNotes: String = "",
+        countryFilter: CountryFilter = CountryFilter.BD,
+        conversationHistory: List<AiChatMessage> = emptyList(),
+        userMemoryPrompt: String = "",
+        attachedFrames: List<Bitmap> = emptyList(),
+        attachmentDescription: String? = null
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
         val validIds = candidates.map { it.id }.toSet()
         val trainingBlock = customAiTrainingNotes.trim().take(3000)
+        val memoryBlock = userMemoryPrompt.trim().take(2400)
 
         val regionDirective = when (countryFilter) {
             CountryFilter.IN ->
@@ -1918,26 +2158,29 @@ class AiAssistantClient(
         }
 
         val systemPrompt = buildString {
-            append("You are ${config.name}, an intelligent, friendly conversational assistant inside TRICK A4IF TUBE (by TRICK A4IF). ")
-            append("You have deep knowledge of YouTube (official channels, verified badges, release windows, Shorts, thumbnails, fake/clickbait re-upload detection) and Google services/search. ")
+            append("You are ${config.name}, an advanced, unlimited-chat, self-learning AI companion inside TRICK A4IF TUBE (by TRICK A4IF). ")
+            append("You support text, photo, and video understanding, have deep knowledge of YouTube (official channels, verified badges, movies, natoks, music, fake/clickbait re-upload detection), and continuously learn from the user's preferences. ")
             append("Active media zone: $activeZoneLabel. ")
             append(regionDirective).append(" ")
             append(language.aiInstruction).append(" ")
             when (intent) {
                 AiIntent.CASUAL_CHAT -> {
-                    append("The user is having a normal conversation or asking a general question. ")
-                    append("Respond naturally, warmly, and directly. NEVER dump random YouTube video or song links when the user only greeted you or asked a general question.")
+                    append("The user is having a natural conversation, asking a general question, or sharing a photo/video. ")
+                    append("Respond warmly, thoroughly, and directly in the user's language. NEVER dump random YouTube links unless asked.")
                 }
                 AiIntent.YOUTUBE_VERIFY -> {
                     append("The user wants to verify whether a movie, song, or video is legitimately uploaded on YouTube or if results are fake/clickbait. ")
-                    append("Inspect the live YouTube search evidence honestly: distinguish Verified/Official studios from unverified short clickbait re-uploads (such as <25-minute 'Full Movie' fakes). ")
-                    append("Only cite URLs from the verified candidate list using exact https://www.youtube.com/watch?v=<ID> links.")
+                    append("Inspect the live YouTube search evidence honestly: distinguish Verified/Official studios from short clickbait re-uploads. ")
+                    append("ONLY share exact https://www.youtube.com/watch?v=<ID> links from the verified list below — NEVER invent or modify URLs.")
                 }
                 AiIntent.MEDIA_SEARCH -> {
-                    append("The user explicitly asked to find or recommend media. ")
-                    append("Prioritize Verified and Official channels from the provided candidate list and avoid flagged clickbait fakes. ")
-                    append("Only cite URLs from the provided candidate list using exact https://www.youtube.com/watch?v=<ID> links.")
+                    append("The user wants to find, watch, or get direct links to movies, videos, natoks, or songs. ")
+                    append("Prioritize Verified and Official channels from the live candidate list below, avoid flagged clickbait fakes, and ALWAYS include the exact playable https://www.youtube.com/watch?v=<ID> URLs from the list so the user can tap and play immediately. ")
+                    append("NEVER fabricate, guess, or alter any URL.")
                 }
+            }
+            if (memoryBlock.isNotEmpty()) {
+                append("\n\n").append(memoryBlock)
             }
             if (trainingBlock.isNotEmpty()) {
                 append("\n\nAdmin Custom Knowledge & Training Instructions (follow strictly unless unsafe):\n")
@@ -1945,30 +2188,106 @@ class AiAssistantClient(
             }
         }
 
-        val userContent = when (intent) {
-            AiIntent.CASUAL_CHAT -> userPrompt
-            AiIntent.YOUTUBE_VERIFY -> "$userPrompt\n\n${buildAuthenticityContext(candidates, userPrompt)}"
-            AiIntent.MEDIA_SEARCH -> {
-                val candidateSummary = buildAuthenticityContext(candidates, userPrompt)
-                "$userPrompt\n\n$candidateSummary"
+        val historyWindow = conversationHistory
+            .filter { it.text.isNotBlank() }
+            .takeLast(12)
+            .joinToString("\n") { msg ->
+                val who = if (msg.isUser) "User" else config.name
+                val att = msg.attachmentLabel?.let { " [Attached: $it]" } ?: ""
+                "$who$att: ${msg.text.replace(Regex("\\s+"), " ").take(360)}"
+            }
+
+        val userContent = buildString {
+            if (historyWindow.isNotBlank()) {
+                append("Recent Conversation Context (continue seamlessly):\n")
+                append(historyWindow)
+                append("\n\nCurrent User Message:\n")
+            }
+            if (!attachmentDescription.isNullOrBlank()) {
+                append("[User attached $attachmentDescription]\n")
+            }
+            append(userPrompt.ifBlank { "Please analyze the attached media in detail." })
+            if (intent == AiIntent.YOUTUBE_VERIFY || intent == AiIntent.MEDIA_SEARCH) {
+                append("\n\n")
+                append(buildAuthenticityContext(candidates, userPrompt))
             }
         }
 
-        val (rawReply, _) = executeWithAutoFailover(
-            config = config,
-            systemPrompt = systemPrompt,
-            userContent = userContent
-        )
-
-        if (intent == AiIntent.CASUAL_CHAT) {
-            return@withContext rawReply.trim()
+        val (rawReply, providerBadge) = try {
+            if (attachedFrames.isNotEmpty()) {
+                callFirebaseAiLogicMultimodal(
+                    systemPrompt = systemPrompt,
+                    userPrompt = userContent,
+                    frames = attachedFrames
+                )
+            } else {
+                executeWithAutoFailover(
+                    config = config,
+                    systemPrompt = systemPrompt,
+                    userContent = userContent
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (candidates.isNotEmpty()) {
+                return@withContext buildVerifiedMediaFallbackReply(candidates, userPrompt, language) to "Verified YouTube Search"
+            }
+            if (attachedFrames.isNotEmpty()) {
+                // Retry text-only pool if multimodal vision had a transient error
+                val textOnlyFallback = runCatching {
+                    executeWithAutoFailover(
+                        config = config,
+                        systemPrompt = systemPrompt,
+                        userContent = "$userContent\n(Note: Image frames could not be decoded upstream; answer helpfully based on the attachment metadata and user prompt.)"
+                    )
+                }.getOrNull()
+                if (textOnlyFallback != null) {
+                    return@withContext textOnlyFallback.first.trim() to textOnlyFallback.second
+                }
+            }
+            throw e
         }
 
-        // Verify all YouTube URLs against returned candidate IDs
-        ytWatchUrlRegex.replace(rawReply) { match ->
+        val trimmedReply = rawReply.trim()
+        if (intent == AiIntent.CASUAL_CHAT && candidates.isEmpty()) {
+            return@withContext trimmedReply to providerBadge
+        }
+
+        // Replace any hallucinated YouTube URLs with valid candidate links so links ALWAYS work!
+        val fallbackQueue = ArrayDeque(candidates.map { "https://www.youtube.com/watch?v=${it.id}" })
+        var hasAtLeastOneValidLink = false
+        val sanitized = ytWatchUrlRegex.replace(trimmedReply) { match ->
             val id = match.groupValues[1]
-            if (validIds.contains(id)) match.value else "[unverified-link-removed]"
+            if (validIds.contains(id)) {
+                hasAtLeastOneValidLink = true
+                "https://www.youtube.com/watch?v=$id"
+            } else {
+                val replacement = fallbackQueue.removeFirstOrNull()
+                if (replacement != null) {
+                    hasAtLeastOneValidLink = true
+                    replacement
+                } else {
+                    ""
+                }
+            }
+        }.trim()
+
+        // If the user asked for movie/video links and we have real candidates, guarantee working links appear in the reply
+        val finalReply = if (!hasAtLeastOneValidLink && candidates.isNotEmpty() && intent != AiIntent.CASUAL_CHAT) {
+            buildString {
+                append(sanitized)
+                append("\n\n")
+                append(if (language == AppLanguage.BN) "ভেরিফাইড প্লেয়েবল লিংক:\n" else "Verified Playable Links:\n")
+                candidates.take(3).forEachIndexed { idx, item ->
+                    append("${idx + 1}. ${item.title} — https://www.youtube.com/watch?v=${item.id}\n")
+                }
+            }.trim()
+        } else {
+            sanitized
         }
+
+        finalReply to providerBadge
     }
 
     suspend fun summarizeVideo(

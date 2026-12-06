@@ -15,6 +15,8 @@ import com.example.data.OfflineMediaRepository
 import com.example.data.PlaylistRepository
 import com.example.data.PlaylistWithItems
 import com.example.data.SettingsDataStore
+import com.example.data.UserAiMemoryProfile
+import com.example.data.UserAiMemoryStore
 import com.example.data.WatchHistoryEntity
 import com.example.firebase.GeminiAiService
 import com.example.data.AiIntent
@@ -40,12 +42,16 @@ import com.example.model.SponsorSegment
 import com.example.model.VideoSummaryState
 import com.example.service.BackgroundAudioController
 import com.example.service.BackgroundAudioEvent
+import com.example.util.AiAttachmentType
+import com.example.util.AiMediaAttachment
 import com.example.util.DownloadFormatResolver
 import com.example.util.UrlSecurity
 import com.example.util.ZoneCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -321,10 +327,23 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val aiClient = AiAssistantClient()
     private val geminiDubService = GeminiAiService()
     private val appUpdateService = AppUpdateService()
+    private val userAiMemoryStore = UserAiMemoryStore(application)
     private val videoSummaryCache = ConcurrentHashMap<String, VideoSummaryState>()
 
     val mediaApiClient: MediaApiClient get() = mediaApi
     val freeAiClient: AiAssistantClient get() = aiClient
+
+    private val _userAiMemory = MutableStateFlow(UserAiMemoryProfile())
+    val userAiMemory: StateFlow<UserAiMemoryProfile> = _userAiMemory.asStateFlow()
+
+    private val _preLoginWarmupReady = MutableStateFlow(false)
+    val preLoginWarmupReady: StateFlow<Boolean> = _preLoginWarmupReady.asStateFlow()
+
+    private val _isFullScreenAiOpen = MutableStateFlow(false)
+    val isFullScreenAiOpen: StateFlow<Boolean> = _isFullScreenAiOpen.asStateFlow()
+
+    private val _aiPrefillDraft = MutableStateFlow("")
+    val aiPrefillDraft: StateFlow<String> = _aiPrefillDraft.asStateFlow()
 
     fun configureCloudflareEdge(
         url: String,
@@ -431,12 +450,110 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Heavy pre-login background processing: runs immediately at app startup BEFORE the user logs in,
+     * warming up streaming mirrors, discovering free zero-key AI providers, hydrating per-user AI memory
+     * and unlimited chat history so the app opens and responds smoothly without lag.
+     */
     private fun startBackgroundStartupPrewarm() {
         startupWarmupJob?.cancel()
         startupWarmupJob = viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                mediaApi.warmUpStartupNetwork()
+            coroutineScope {
+                val memoryTask = async {
+                    runCatching {
+                        val profile = userAiMemoryStore.hydrate()
+                        _userAiMemory.value = profile
+                        val restoredChat = userAiMemoryStore.loadChatHistory()
+                        if (restoredChat.isNotEmpty() && _uiState.value.aiMessages.isEmpty()) {
+                            _uiState.update { state ->
+                                if (state.aiMessages.isEmpty()) state.copy(aiMessages = restoredChat)
+                                else state
+                            }
+                        }
+                    }
+                }
+                val networkTask = async {
+                    runCatching { mediaApi.warmUpStartupNetwork() }
+                }
+                val aiPoolTask = async {
+                    runCatching { aiClient.warmUpZeroKeyModels() }
+                }
+                memoryTask.await()
+                networkTask.await()
+                aiPoolTask.await()
             }
+            _preLoginWarmupReady.value = true
+        }
+    }
+
+    fun syncAiMemoryUser(userKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cleanKey = userKey.trim().ifBlank { UserAiMemoryProfile.DEFAULT_USER_KEY }
+            val profile = userAiMemoryStore.hydrate(cleanKey)
+            _userAiMemory.value = profile
+            val restoredChat = userAiMemoryStore.loadChatHistory(cleanKey)
+            if (restoredChat.isNotEmpty() && _uiState.value.aiMessages.isEmpty()) {
+                _uiState.update { state ->
+                    if (state.aiMessages.isEmpty()) state.copy(aiMessages = restoredChat) else state
+                }
+            }
+        }
+    }
+
+    fun toggleShowTopBarLogo() {
+        updateSafety { it.copy(showTopBarLogo = !it.showTopBarLogo) }
+    }
+
+    fun openFullScreenAi(prefillPrompt: String? = null) {
+        if (!prefillPrompt.isNullOrBlank()) {
+            _aiPrefillDraft.value = prefillPrompt.trim()
+        }
+        _isFullScreenAiOpen.value = true
+    }
+
+    fun closeFullScreenAi() {
+        _isFullScreenAiOpen.value = false
+    }
+
+    fun consumeAiPrefillDraft(): String {
+        val current = _aiPrefillDraft.value
+        if (current.isNotEmpty()) _aiPrefillDraft.value = ""
+        return current
+    }
+
+    fun playYouTubeUrlOrId(videoId: String, titleHint: String = "") {
+        val cleanId = videoId.trim()
+        if (cleanId.length !in 6..16) return
+        val existing = _uiState.value.rawFeed.firstOrNull { it.id == cleanId }
+            ?: _uiState.value.aiMessages.asReversed().firstNotNullOfOrNull { msg ->
+                msg.candidates.firstOrNull { it.id == cleanId }
+            }
+        val media = existing ?: MediaItem(
+            id = cleanId,
+            title = titleHint.ifBlank { "YouTube Video ($cleanId)" },
+            channel = "TRICK A4IF Verified Link",
+            thumbnailUrl = "https://i.ytimg.com/vi/$cleanId/hqdefault.jpg",
+            source = MediaSource.YOUTUBE
+        )
+        _isFullScreenAiOpen.value = false
+        playMedia(media, PlaybackMode.MP4)
+    }
+
+    fun addAiMemoryFact(fact: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _userAiMemory.value = userAiMemoryStore.addCustomFact(fact)
+        }
+    }
+
+    fun removeAiMemoryFact(fact: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _userAiMemory.value = userAiMemoryStore.removeFact(fact)
+        }
+    }
+
+    fun clearAiMemory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _userAiMemory.value = userAiMemoryStore.clearMemory()
         }
     }
 
@@ -3158,15 +3275,26 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendAiPrompt(promptText: String) {
+    fun sendAiPrompt(promptText: String, attachment: AiMediaAttachment? = null) {
         val trimmed = promptText.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachment == null) return
+
+        val effectivePrompt = trimmed.ifBlank {
+            when (attachment?.type) {
+                AiAttachmentType.VIDEO -> "Analyze this video and explain what is happening in detail."
+                AiAttachmentType.PHOTO -> "Analyze this photo and explain everything you see in detail."
+                null -> return
+            }
+        }
 
         aiJob?.cancel()
+        val priorHistory = _uiState.value.aiMessages
         val userMsg = AiChatMessage(
             id = "u_${System.currentTimeMillis()}",
             isUser = true,
-            text = trimmed
+            text = effectivePrompt,
+            attachmentLabel = attachment?.summaryLabel,
+            attachmentType = attachment?.type?.name?.lowercase()
         )
         _uiState.update {
             it.copy(
@@ -3180,32 +3308,47 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val safety = safetySettings.value
                 val zone = ZoneCatalog.findById(_uiState.value.activeZoneId)
-                val intent = AiAssistantClient.classifyAiIntent(trimmed)
+                val intent = if (attachment != null && AiAssistantClient.classifyAiIntent(effectivePrompt) == AiIntent.CASUAL_CHAT) {
+                    AiIntent.CASUAL_CHAT
+                } else {
+                    AiAssistantClient.classifyAiIntent(effectivePrompt)
+                }
 
                 val candidates: List<MediaItem> = if (intent == AiIntent.CASUAL_CHAT) {
                     emptyList()
                 } else {
-                    val searchTarget = AiAssistantClient.extractMediaSearchQuery(trimmed)
+                    val searchTarget = AiAssistantClient.extractMediaSearchQuery(effectivePrompt)
                     val safetyHint = buildString {
                         append(searchTarget)
                         if (safety.kidsZone) append(" kids safe")
                         if (safety.islamicMode) append(" islamic")
                     }
-                    val rawItems = mediaApi.searchVideosPage(
-                        query = safetyHint,
-                        hl = safety.appLanguage.code,
-                        countryFilter = safety.countryFilter,
-                        verifiedOnly = if (intent == AiIntent.YOUTUBE_VERIFY) false else safety.verifiedOnly
-                    ).items
-                    val safeItems = rawItems.filter {
-                        ZoneCatalog.passesSafetyFilter(
-                            it,
-                            if (intent == AiIntent.YOUTUBE_VERIFY) safety.copy(verifiedOnly = false) else safety
-                        )
+                    var rawItems = runCatching {
+                        mediaApi.searchVideosPage(
+                            query = safetyHint,
+                            hl = safety.appLanguage.code,
+                            countryFilter = safety.countryFilter,
+                            verifiedOnly = false
+                        ).items
+                    }.getOrDefault(emptyList())
+
+                    // Smart second-pass search if country/strict filter returned empty
+                    if (rawItems.isEmpty() && searchTarget.isNotBlank()) {
+                        rawItems = runCatching {
+                            mediaApi.searchVideosPage(
+                                query = searchTarget,
+                                hl = "en",
+                                countryFilter = CountryFilter.ALL,
+                                verifiedOnly = false
+                            ).items
+                        }.getOrDefault(emptyList())
                     }
+
+                    val relaxedSafety = safety.copy(verifiedOnly = false)
+                    val safeItems = rawItems.filter { ZoneCatalog.passesSafetyFilter(it, relaxedSafety) }
                     val ranked = ZoneCatalog.rankAndFilterByAuthenticity(
-                        items = safeItems,
-                        verifiedOnly = if (intent == AiIntent.YOUTUBE_VERIFY) false else safety.verifiedOnly,
+                        items = safeItems.ifEmpty { rawItems },
+                        verifiedOnly = false,
                         countryFilter = safety.countryFilter,
                         query = searchTarget
                     )
@@ -3213,28 +3356,46 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     (if (cleanItems.isNotEmpty()) cleanItems else ranked).take(6)
                 }
 
-                val reply = aiClient.generateReply(
+                val memoryPrompt = userAiMemoryStore.buildSystemMemoryPrompt(_userAiMemory.value)
+                val (reply, providerBadge) = aiClient.generateRichReply(
                     config = aiConfig.value,
                     activeZoneLabel = zone.label,
-                    userPrompt = trimmed,
+                    userPrompt = effectivePrompt,
                     candidates = candidates,
                     intent = intent,
                     language = safety.appLanguage,
                     customAiTrainingNotes = customAiTrainingNotes,
-                    countryFilter = safety.countryFilter
+                    countryFilter = safety.countryFilter,
+                    conversationHistory = priorHistory,
+                    userMemoryPrompt = memoryPrompt,
+                    attachedFrames = attachment?.frames.orEmpty(),
+                    attachmentDescription = attachment?.summaryLabel
                 )
 
                 val assistantMsg = AiChatMessage(
                     id = "a_${System.currentTimeMillis()}",
                     isUser = false,
                     text = reply,
-                    candidates = if (intent == AiIntent.CASUAL_CHAT) emptyList() else candidates
+                    candidates = if (intent == AiIntent.CASUAL_CHAT) emptyList() else candidates,
+                    providerBadge = providerBadge
                 )
+                val nextMessages = _uiState.value.aiMessages + assistantMsg
                 _uiState.update {
                     it.copy(
-                        aiMessages = it.aiMessages + assistantMsg,
+                        aiMessages = nextMessages,
                         isAiLoading = false
                     )
+                }
+
+                // Continuously train per-user AI memory & persist unlimited chat history in background
+                viewModelScope.launch(Dispatchers.IO) {
+                    val updatedProfile = userAiMemoryStore.learnFromExchange(
+                        userPrompt = effectivePrompt,
+                        aiReply = reply,
+                        mediaItems = candidates
+                    )
+                    _userAiMemory.value = updatedProfile
+                    userAiMemoryStore.saveChatHistory(nextMessages)
                 }
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(isAiLoading = false) }
@@ -3242,7 +3403,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isAiLoading = false,
-                        aiError = e.message ?: "AI request failed."
+                        aiError = e.message ?: "AI request failed. Please try again."
                     )
                 }
             }
@@ -3262,6 +3423,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 isAiLoading = false,
                 aiError = null
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            userAiMemoryStore.clearChatHistory()
         }
     }
 
