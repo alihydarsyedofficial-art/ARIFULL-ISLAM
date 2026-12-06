@@ -66,7 +66,7 @@ interface FullScreenAiBotModalProps {
 }
 
 interface PendingAttachment {
-  kind: 'image' | 'video';
+  kind: 'photo' | 'video';
   label: string;
   previewUrl: string;
   frames: InlineImagePart[];
@@ -96,7 +96,7 @@ async function resizeImageFileToPart(file: File): Promise<PendingAttachment> {
     const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     const dataBase64 = dataUrl.split(',')[1] || '';
     return {
-      kind: 'image',
+      kind: 'photo',
       label: file.name || 'Photo',
       previewUrl: dataUrl,
       frames: [{ mimeType: 'image/jpeg', dataBase64 }],
@@ -381,12 +381,12 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             apiBase,
             prompt: effectivePrompt,
             systemPrompt: systemParts.join('\n\n'),
-            customTrainingNotes: adminConfig.aiSupport?.customTrainingNotes,
+            customTrainingNotes: adminConfig.customAiTrainingNotes,
             language: langName,
             countryFilter: safety.countryFilter || 'ALL',
             preferredProvider: aiConfig.apiKey
               ? aiConfig.provider.toLowerCase()
-              : adminConfig.aiSupport?.preferredProvider || 'auto',
+              : 'auto',
             optionalApiKey: aiConfig.apiKey || undefined,
             task: intent === 'casual_chat' ? 'chat' : 'media_search',
             history: recentHistory,
@@ -451,8 +451,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
       }
     },
     [
-      adminConfig.aiSupport?.customTrainingNotes,
-      adminConfig.aiSupport?.preferredProvider,
+      adminConfig.customAiTrainingNotes,
       aiConfig.apiKey,
       aiConfig.name,
       aiConfig.provider,

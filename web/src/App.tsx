@@ -8040,6 +8040,8 @@ export default function App() {
             durationSec: 0,
             durationText: '',
             viewsText: '',
+            viewsCount: 0,
+            uploadedTimestamp: 0,
             thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
             source: 'YOUTUBE',
           });
