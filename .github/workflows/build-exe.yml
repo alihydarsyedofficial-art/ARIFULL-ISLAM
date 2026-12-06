@@ -28,7 +28,7 @@ jobs:
 
       - name: Install web & Electron dependencies
         working-directory: web
-        run: npm install
+        run: npm ci
 
       - name: Type-check web UI
         working-directory: web
@@ -40,29 +40,38 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run electron:build
 
-      - name: Publish Windows EXE to GitHub Release (No Artifact Quota Limit)
+      - name: Publish Windows EXE to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
+
           EXE_FILES=(web/release/*.exe)
           if [ ${#EXE_FILES[@]} -eq 0 ]; then
             echo "No .exe files found in web/release"
             exit 1
           fi
-          gh release view latest >/dev/null 2>&1 || gh release create latest \
-            --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
-            --notes "Automated Android APK and Windows EXE builds." \
-            --target "$GITHUB_REF_NAME" || true
+
+          RELEASE_TAG="latest"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "TRICK A4IF TUBE Latest Builds" \
+              --notes "Automated Windows Installer and Portable EXE builds." \
+              --target "${GITHUB_REF_NAME:-main}"
+          fi
+
           for f in "${EXE_FILES[@]}"; do
-            gh release upload latest "$f" --clobber
             base=$(basename "$f")
             if [[ "$base" == *"Setup"* ]]; then
-              cp "$f" "web/release/TRICK-A4IF-TUBE-Setup.exe"
-              gh release upload latest "web/release/TRICK-A4IF-TUBE-Setup.exe" --clobber
+              target="web/release/TRICK-A4IF-TUBE-Setup.exe"
             else
-              cp "$f" "web/release/TRICK-A4IF-TUBE-Portable.exe"
-              gh release upload latest "web/release/TRICK-A4IF-TUBE-Portable.exe" --clobber
+              target="web/release/TRICK-A4IF-TUBE-Portable.exe"
             fi
+
+            if [ "$f" != "$target" ]; then
+              cp -f "$f" "$target"
+            fi
+            gh release upload "$RELEASE_TAG" "$target" --clobber
           done
