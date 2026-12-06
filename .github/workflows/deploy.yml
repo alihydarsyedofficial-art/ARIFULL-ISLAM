@@ -287,23 +287,29 @@ jobs:
           RELEASE_TAG: ${{ needs.detect-version.outputs.release_tag }}
           RELEASE_DATE: ${{ needs.detect-version.outputs.release_date }}
         run: |
-          node -e "
-            const fs = require('fs');
-            const repo = process.env.REPO;
-            const version = process.env.VERSION;
-            const versionCode = Number.parseInt(process.env.VERSION_CODE || '1', 10) || 1;
-            const releaseTag = process.env.RELEASE_TAG;
-            const releaseDate = process.env.RELEASE_DATE;
-            const manifest = JSON.parse(fs.readFileSync('version-manifest.json', 'utf8'));
-            manifest.version = version;
-            manifest.versionCode = versionCode;
-            manifest.releaseDate = releaseDate;
-            manifest.apkUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Android.apk';
-            manifest.exeUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe';
-            manifest.exePortableUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe';
-            manifest.releasesPageUrl = 'https://github.com/' + repo + '/releases/tag/' + releaseTag;
-            fs.writeFileSync('version-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
-          "
+          set -euo pipefail
+
+          update_manifest_json() {
+            node -e "
+              const fs = require('fs');
+              const repo = process.env.REPO;
+              const version = process.env.VERSION;
+              const versionCode = Number.parseInt(process.env.VERSION_CODE || '1', 10) || 1;
+              const releaseTag = process.env.RELEASE_TAG;
+              const releaseDate = process.env.RELEASE_DATE;
+              const manifest = JSON.parse(fs.readFileSync('version-manifest.json', 'utf8'));
+              manifest.version = version;
+              manifest.versionCode = versionCode;
+              manifest.releaseDate = releaseDate;
+              manifest.apkUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Android.apk';
+              manifest.exeUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe';
+              manifest.exePortableUrl = 'https://github.com/' + repo + '/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe';
+              manifest.releasesPageUrl = 'https://github.com/' + repo + '/releases/tag/' + releaseTag;
+              fs.writeFileSync('version-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
+            "
+          }
+
+          update_manifest_json
 
           gh release upload latest version-manifest.json --clobber || true
           gh release upload "$RELEASE_TAG" version-manifest.json --clobber || true
@@ -312,9 +318,40 @@ jobs:
             BRANCH="${GITHUB_REF_NAME}"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
             if ! git diff --quiet version-manifest.json; then
               git add version-manifest.json
               git commit -m "chore(release): update version-manifest.json for ${RELEASE_TAG} [skip ci]"
-              git push origin "HEAD:${BRANCH}"
+            fi
+
+            PUSHED=0
+            for attempt in 1 2 3 4; do
+              git fetch origin "$BRANCH" --prune
+              if ! git pull --rebase --autostash origin "$BRANCH"; then
+                git rebase --abort || true
+                git reset --hard "origin/${BRANCH}"
+                update_manifest_json
+                if ! git diff --quiet version-manifest.json; then
+                  git add version-manifest.json
+                  git commit -m "chore(release): update version-manifest.json for ${RELEASE_TAG} [skip ci]"
+                fi
+              fi
+
+              if [ -z "$(git log "origin/${BRANCH}..HEAD" --oneline)" ]; then
+                PUSHED=1
+                break
+              fi
+
+              if git push origin "HEAD:${BRANCH}"; then
+                PUSHED=1
+                break
+              fi
+              echo "Push attempt $attempt rejected, retrying..."
+              sleep 2
+            done
+
+            if [ "$PUSHED" -ne 1 ]; then
+              echo "Failed to push version-manifest.json to ${BRANCH} after 4 attempts"
+              exit 1
             fi
           fi
