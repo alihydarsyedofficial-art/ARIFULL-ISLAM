@@ -1,11 +1,13 @@
 const PIPED_INSTANCES = [
+  'https://api.piped.private.coffee',
+  'https://pipedapi.adminforge.de',
   'https://pipedapi.kavin.rocks',
+  'https://pipedapi.leptons.xyz',
+  'https://pipedapi.nosebs.ru',
   'https://pipedapi-libre.kavin.rocks',
   'https://piped-api.privacy.com.de',
   'https://api.piped.yt',
-  'https://pipedapi.adminforge.de',
   'https://pipedapi.ducks.party',
-  'https://pipedapi.leptons.xyz',
   'https://pipedapi.darkness.services',
   'https://pipedapi.drgns.space',
   'https://pipedapi.owo.si',
@@ -17,12 +19,12 @@ const PIPED_INSTANCES = [
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
-  'https://inv.perditum.com',
   'https://invidious.nerdvpn.de',
-  'https://invidious.privacyredirect.com',
   'https://invidious.tiekoetter.com',
-  'https://yt.chocolatemoo53.com',
+  'https://inv.perditum.com',
+  'https://invidious.privacyredirect.com',
   'https://yewtu.be',
+  'https://yt.chocolatemoo53.com',
   'https://iv.melmac.space',
   'https://inv.tux.pizza',
   'https://invidious.protokolla.fi',
@@ -39,7 +41,7 @@ const COBALT_INSTANCES = [
 ];
 
 const PROXY_UA_MAP = {
-  vr: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L) gzip',
+  vr: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
   testsuite: 'com.google.android.youtube/1.9 (Linux; U; Android 11) gzip',
   ios: 'com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
   kids: 'com.google.android.apps.youtube.kids/10.10.2 (Linux; U; Android 14) gzip',
@@ -2090,16 +2092,17 @@ async function postInnerTubePlayer(
     if (configuredYtCookie) {
       headers.Cookie = configuredYtCookie;
     }
+    const effectiveVisitorData = isNativeMobile ? '' : visitorData;
     if (clientHeaderId) headers['X-YouTube-Client-Name'] = clientHeaderId;
     if (clientVersion) headers['X-YouTube-Client-Version'] = clientVersion;
-    if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+    if (effectiveVisitorData) headers['X-Goog-Visitor-Id'] = effectiveVisitorData;
 
     const clientObj = {
       clientName,
       clientVersion,
       hl: 'en',
       gl: 'US',
-      ...(visitorData ? { visitorData } : {}),
+      ...(effectiveVisitorData ? { visitorData: effectiveVisitorData } : {}),
     };
     if (clientName === 'ANDROID_VR') {
       clientObj.androidSdkVersion = 32;
@@ -2513,31 +2516,16 @@ async function resolveDirectStreams(videoId, forceFresh = false, mode = 'all') {
           new Promise((resolve) => setTimeout(() => resolve(cachedVisitorData || ''), 350)),
         ]);
 
-  // Tier 1 (2 clean native requests only — avoids self-inflicted LOGIN_REQUIRED bot bursts)
-  const tier1Clients = [
-    ['ANDROID_VR', '1.60.19', PROXY_UA_MAP.vr, '28', 'vr'],
+  // Parallel Tier 1 + Tier 2 InnerTube race (single 3.0s round-trip instead of 9s sequential!)
+  const parallelInnerTubeClients = [
+    ['ANDROID_VR', '1.71.26', PROXY_UA_MAP.vr, '28', 'vr'],
     ['ANDROID', '20.10.38', PROXY_UA_MAP.android, '3', 'android'],
+    ['IOS', '20.11.6', PROXY_UA_MAP.ios, '5', 'ios'],
+    ['TVHTML5_SIMPLY_EMBEDDED_PLAYER', '2.0', PROXY_UA_MAP.tv_embedded, '85', 'tv_embedded'],
+    ['WEB_EMBEDDED_PLAYER', '1.20260401.01.00', PROXY_UA_MAP.web_embedded, '56', 'web_embedded'],
+    ['ANDROID_TESTSUITE', '1.9', PROXY_UA_MAP.android, '30', 'android'],
   ];
-  await runInnerTubeTier(tier1Clients, visitorData, 3000);
-
-  // Tier 2A: IOS + TVHTML5_SIMPLY_EMBEDDED_PLAYER (avoids ANDROID_KIDS false 18+/age restriction blocks on normal videos)
-  if (!hasProgressiveVideo() || !audioCandidates.length) {
-    const tier2VisitorData = sawLoginRequired ? '' : visitorData;
-    const tier2Clients = [
-      ['IOS', '20.11.6', PROXY_UA_MAP.ios, '5', 'ios'],
-      ['TVHTML5_SIMPLY_EMBEDDED_PLAYER', '2.0', PROXY_UA_MAP.tv_embedded, '85', 'tv_embedded'],
-    ];
-    await runInnerTubeTier(tier2Clients, tier2VisitorData, 3000);
-  }
-
-  // Tier 2B: WEB_EMBEDDED_PLAYER + ANDROID_TESTSUITE (unblocks embed-disabled & login-gated videos without false kids blocks)
-  if (!hasProgressiveVideo() || !audioCandidates.length) {
-    const tier2BClients = [
-      ['WEB_EMBEDDED_PLAYER', '1.20260401.01.00', PROXY_UA_MAP.web_embedded, '56', 'web_embedded'],
-      ['ANDROID_TESTSUITE', '1.9', PROXY_UA_MAP.android, '30', 'android'],
-    ];
-    await runInnerTubeTier(tier2BClients, '', 2800);
-  }
+  await runInnerTubeTier(parallelInnerTubeClients, visitorData, 3000);
 
   // Tier 3: Health-monitored mirrors (Wave 1 + automatic Wave 2 failover on HTTP 429 or stream error)
   if (!hasProgressiveVideo() || !audioCandidates.length) {
@@ -5474,8 +5462,11 @@ async function handler(req, res) {
       try {
         const reqRange = req.headers?.range ? String(req.headers.range) : '';
         let effectiveRange = reqRange;
+        const isServerlessRuntime = Boolean(
+          process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION,
+        );
         const openEndedMatch = reqRange.match(/^bytes=(\d+)-\s*$/i);
-        if (openEndedMatch && !filename) {
+        if (openEndedMatch && !filename && isServerlessRuntime) {
           const startByte = Number.parseInt(openEndedMatch[1], 10);
           if (Number.isFinite(startByte) && startByte >= 0) {
             effectiveRange = `bytes=${startByte}-${startByte + 1572863}`;

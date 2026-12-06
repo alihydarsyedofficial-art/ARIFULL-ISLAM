@@ -298,4 +298,74 @@ class AllFeaturesVerificationTest {
         assertFalse(vm.uiState.value.videoSummaryState.isExpanded)
         assertEquals("", vm.uiState.value.videoSummaryState.overview)
     }
+
+    @Test
+    fun `prebuffered video data source uses multi-window LRU cache without thrashing interleaved offsets`() {
+        assertEquals(1536 * 1024, com.example.service.AudioStreamPreloader.VIDEO_WINDOW_CHUNK_BYTES)
+        assertEquals(128 * 1024, com.example.service.AudioStreamPreloader.VIDEO_PRELOAD_BUFFER_BYTES)
+
+        val totalSize = 1024 * 1024 // 1 MB test payload
+        val payload = ByteArray(totalSize) { idx -> (idx % 251).toByte() }
+        val rangeFetches = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress("127.0.0.1", 0),
+            0
+        )
+        server.createContext("/video") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range").orEmpty()
+            val match = Regex("bytes=(\\d+)-(\\d+)").find(range)
+            val start = match?.groupValues?.get(1)?.toInt() ?: 0
+            val end = minOf(totalSize - 1, match?.groupValues?.get(2)?.toInt() ?: (totalSize - 1))
+            val slice = payload.copyOfRange(start, end + 1)
+            rangeFetches.incrementAndGet()
+            exchange.responseHeaders.add("Content-Type", "video/mp4")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            exchange.responseHeaders.add("Content-Range", "bytes $start-$end/$totalSize")
+            exchange.sendResponseHeaders(206, slice.size.toLong())
+            exchange.responseBody.use { it.write(slice) }
+        }
+        server.start()
+
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/video"
+            val headBytes = payload.copyOfRange(0, 32 * 1024)
+            val ds = com.example.service.PrebufferedHttpMediaDataSource(
+                client = com.example.service.AudioStreamPreloader.createDefaultClient(),
+                url = url,
+                userAgent = "TestAgent/1.0",
+                headBytes = headBytes,
+                totalLength = totalSize.toLong(),
+                windowBytes = 64 * 1024,
+                mediaId = "lruTestVid1"
+            )
+            try {
+                val bufA = ByteArray(4096)
+                val bufB = ByteArray(4096)
+                val offsetA = 128 * 1024L
+                val offsetB = 512 * 1024L
+
+                // First reads at two distant tracks (video track + audio track)
+                assertEquals(4096, ds.readAt(offsetA, bufA, 0, 4096))
+                assertEquals(4096, ds.readAt(offsetB, bufB, 0, 4096))
+                val fetchesAfterInitial = rangeFetches.get()
+
+                // Interleaved reads back and forth must hit the multi-window LRU cache in RAM
+                for (i in 0 until 6) {
+                    assertEquals(4096, ds.readAt(offsetA + i * 512L, bufA, 0, 4096))
+                    assertEquals(payload[(offsetA + i * 512L).toInt()], bufA[0])
+                    assertEquals(4096, ds.readAt(offsetB + i * 512L, bufB, 0, 4096))
+                    assertEquals(payload[(offsetB + i * 512L).toInt()], bufB[0])
+                }
+                assertTrue(
+                    "Interleaved reads across cached windows should not thrash HTTP Range requests",
+                    rangeFetches.get() <= fetchesAfterInitial + 2
+                )
+            } finally {
+                ds.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
 }

@@ -5462,8 +5462,11 @@ async function handler(req, res) {
       try {
         const reqRange = req.headers?.range ? String(req.headers.range) : '';
         let effectiveRange = reqRange;
+        const isServerlessRuntime = Boolean(
+          process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION,
+        );
         const openEndedMatch = reqRange.match(/^bytes=(\d+)-\s*$/i);
-        if (openEndedMatch && !filename) {
+        if (openEndedMatch && !filename && isServerlessRuntime) {
           const startByte = Number.parseInt(openEndedMatch[1], 10);
           if (Number.isFinite(startByte) && startByte >= 0) {
             effectiveRange = `bytes=${startByte}-${startByte + 1572863}`;

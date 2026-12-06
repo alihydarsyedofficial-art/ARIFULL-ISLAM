@@ -52,6 +52,7 @@ export interface HeadProbeOutcome {
   viaCloudflare: boolean;
   edgeColo: string;
   rateLimited: boolean;
+  upstreamReportedMirror?: boolean;
   resolvedProxyUrl: string;
   contentType: string;
   error: string;
@@ -474,6 +475,7 @@ export class StreamMirrorHealthMonitor {
         const latencyMs = Math.max(1, Date.now() - t0);
         const contentType = res.headers.get('x-resolved-media-mime') || res.headers.get('content-type') || '';
         const edgeColo = res.headers.get('x-edge-colo') || '';
+        const upstreamReportedMirror = Boolean(res.headers.get('x-mirror-host'));
         const rateLimited = res.status === 429 || res.headers.get('x-rate-limited') === '1';
         const isMediaContent =
           !contentType ||
@@ -490,6 +492,7 @@ export class StreamMirrorHealthMonitor {
           viaCloudflare,
           edgeColo,
           rateLimited,
+          upstreamReportedMirror,
           resolvedProxyUrl,
           contentType,
           error: ok ? '' : rateLimited ? 'HTTP 429 rate-limited' : `HTTP ${res.status}`,
@@ -507,6 +510,7 @@ export class StreamMirrorHealthMonitor {
           viaCloudflare,
           edgeColo: '',
           rateLimited: false,
+          upstreamReportedMirror: false,
           resolvedProxyUrl,
           contentType: '',
           error: message,
@@ -517,11 +521,11 @@ export class StreamMirrorHealthMonitor {
     };
 
     const primaryOutcome = await runHeadOnBase(edgeChoice.base, edgeChoice.viaCloudflare);
-    if (
-      edgeChoice.viaCloudflare &&
-      !primaryOutcome.ok &&
-      (primaryOutcome.statusCode === 0 || primaryOutcome.statusCode === 429 || primaryOutcome.statusCode >= 500)
-    ) {
+    const workerItselfFailed =
+      primaryOutcome.statusCode === 0 ||
+      primaryOutcome.statusCode >= 500 ||
+      (primaryOutcome.statusCode === 429 && !primaryOutcome.upstreamReportedMirror);
+    if (edgeChoice.viaCloudflare && !primaryOutcome.ok && workerItselfFailed) {
       this.reportWorkerOutcome(edgeChoice.base, false, primaryOutcome.statusCode, primaryOutcome.latencyMs);
       const nextHealthy = this.getHealthyWorkerPool(config).find(
         (u) => u.toLowerCase() !== edgeChoice.base.toLowerCase(),
@@ -533,7 +537,7 @@ export class StreamMirrorHealthMonitor {
       }
       return runHeadOnBase(String(defaultApiBase || '').replace(/\/+$/, ''), false);
     }
-    if (edgeChoice.viaCloudflare && primaryOutcome.ok) {
+    if (edgeChoice.viaCloudflare && (primaryOutcome.ok || primaryOutcome.upstreamReportedMirror)) {
       this.reportWorkerOutcome(edgeChoice.base, true, primaryOutcome.statusCode, primaryOutcome.latencyMs);
     }
     return primaryOutcome;

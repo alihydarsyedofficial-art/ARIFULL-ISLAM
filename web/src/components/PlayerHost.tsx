@@ -462,7 +462,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         setNeedsUserTap(true);
       });
     }
-  }, [isYouTube, isMp3Mode, directSrc, media.id]);
+    // Load timeout watchdog: if a direct mirror hangs before metadata/frames arrive, rotate cleanly to next mirror
+    const loadWatchdog = window.setTimeout(() => {
+      const currentEl = htmlMediaRef.current;
+      if (!currentEl || currentEl.readyState >= 2) return;
+      if (directCandidateIdx + 1 < directCandidates.length) {
+        setIsVideoReady(false);
+        setDirectCandidateIdx((idx) => idx + 1);
+      }
+    }, 8500);
+    return () => window.clearTimeout(loadWatchdog);
+  }, [isYouTube, isMp3Mode, directSrc, media.id, directCandidateIdx, directCandidates.length]);
 
   useEffect(() => {
     if (!features.faceBlur || isMp3Mode || safety.faceBlurMode === 'OFF') {
@@ -798,7 +808,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
     try {
       let captionLines: string[] = [];
-      if (media.source === 'YOUTUBE') {
+      if (media.source !== 'OFFLINE_LOCAL' && /^[a-zA-Z0-9_-]{11}$/.test(media.id)) {
         const capBase = (apiBase || effectiveApiBase || '').replace(/\/+$/, '');
         const capRes = await fetch(
           `${capBase}/api/yt?action=captions&v=${encodeURIComponent(media.id)}`,
@@ -1250,60 +1260,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                       : 'MP4 DIRECT STREAM'}
                 {isAbActive && !isMp3Mode ? ` • A-B ${safety.abLoopA}s–${safety.abLoopB}s` : ''}
               </span>
-              {mirrorProbeStatus && mirrorProbeStatus.phase !== 'idle' && (
-                <span
-                  data-testid="player-mirror-probe-badge"
-                  title={
-                    mirrorProbeStatus.detail ||
-                    mirrorProbeStatus.mirrorHost ||
-                    mirrorProbeStatus.activeMirrorLabel
-                  }
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    letterSpacing: '0.02em',
-                    background:
-                      mirrorProbeStatus.phase === 'probing'
-                        ? 'rgba(56,189,248,0.16)'
-                        : mirrorProbeStatus.phase === 'failover'
-                          ? 'rgba(245,158,11,0.18)'
-                          : mirrorProbeStatus.phase === 'degraded'
-                            ? 'rgba(239,68,68,0.16)'
-                            : mirrorProbeStatus.viaCloudflare
-                              ? 'rgba(34,211,238,0.16)'
-                              : 'rgba(34,197,94,0.15)',
-                    border:
-                      mirrorProbeStatus.phase === 'probing'
-                        ? '1px solid rgba(56,189,248,0.42)'
-                        : mirrorProbeStatus.phase === 'failover'
-                          ? '1px solid rgba(245,158,11,0.45)'
-                          : mirrorProbeStatus.phase === 'degraded'
-                            ? '1px solid rgba(239,68,68,0.42)'
-                            : mirrorProbeStatus.viaCloudflare
-                              ? '1px solid rgba(34,211,238,0.45)'
-                              : '1px solid rgba(34,197,94,0.38)',
-                    color:
-                      mirrorProbeStatus.phase === 'probing'
-                        ? '#7DD3FC'
-                        : mirrorProbeStatus.phase === 'failover'
-                          ? '#FCD34D'
-                          : mirrorProbeStatus.phase === 'degraded'
-                            ? '#FCA5A5'
-                            : mirrorProbeStatus.viaCloudflare
-                              ? '#67E8F9'
-                              : '#86EFAC',
-                  }}
-                >
-                  {mirrorProbeStatus.activeMirrorLabel || mirrorProbeStatus.detail}
-                  {mirrorProbeStatus.latencyMs ? ` • ${mirrorProbeStatus.latencyMs}ms` : ''}
-                  {mirrorProbeStatus.edgeColo ? ` • ${mirrorProbeStatus.edgeColo}` : ''}
-                </span>
-              )}
             </div>
           </div>
           </div>
@@ -1677,7 +1633,13 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               <button
                 type="button"
                 className="mini-btn"
-                onClick={() => setShowSummarizer((v) => !v)}
+                onClick={() => {
+                  if (!showSummarizer && !videoSummary && !summaryBusy) {
+                    void handleSummarizeVideo();
+                  } else {
+                    setShowSummarizer((v) => !v);
+                  }
+                }}
                 style={{ border: 'none', background: 'transparent', padding: 0, fontWeight: 700, color: 'var(--secondary)' }}
               >
                 <Sparkles size={14} /> {t(language, 'summarizerTitle')}

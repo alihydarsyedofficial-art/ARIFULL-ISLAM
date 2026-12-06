@@ -4340,6 +4340,23 @@ private fun NativeDspMediaPlayer(
         }
     }
 
+    val preloadHttpClient = remember { AudioStreamPreloader.createFastVideoPreloadClient() }
+    val streamingHttpClient = remember { AudioStreamPreloader.createStreamingClient() }
+    var activePrebufferedSource by remember(media.id, dataSource) {
+        mutableStateOf<PrebufferedHttpMediaDataSource?>(null)
+    }
+    val attemptedCandidateIndices = remember(media.id, candidateEntries) { mutableSetOf<Int>() }
+
+    fun advanceToNextUntestedCandidate(fallbackError: String) {
+        val nextIdx = candidateEntries.indices.firstOrNull { it > candidateIdx && it !in attemptedCandidateIndices }
+            ?: candidateEntries.indices.firstOrNull { it !in attemptedCandidateIndices }
+        if (nextIdx != null) {
+            candidateIdx = nextIdx
+        } else {
+            latestOnError(fallbackError)
+        }
+    }
+
     LaunchedEffect(player, isPrepared, isPlaying, safety.abLoopA, safety.abLoopB) {
         if (!isPrepared || !isPlaying) return@LaunchedEffect
         var lastObservedPosMs = -1
@@ -4358,16 +4375,21 @@ private fun NativeDspMediaPlayer(
                     durationMs = dur
                     sliderProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
-                // Mid-playback stall watchdog: if position stays frozen for ~9.5s while playing, auto-failover!
-                if (lastObservedPosMs >= 0 && pos == lastObservedPosMs && (dur <= 0 || pos < dur - 1500)) {
+                // Mid-playback stall watchdog: only trigger when genuinely stalled while actively playing (not buffering/paused)
+                val actuallyPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+                if (actuallyPlaying && !isBuffering && lastObservedPosMs >= 0 && pos == lastObservedPosMs && (dur <= 0 || pos < dur - 1500)) {
                     stalledTicks += 1
-                    if (stalledTicks >= 27 && candidateIdx + 1 < candidateEntries.size) {
+                    if (stalledTicks >= 34) {
                         stalledTicks = 0
-                        isBuffering = false
-                        isPrepared = false
-                        isPlaying = false
-                        candidateIdx += 1
-                        return@LaunchedEffect
+                        val nextUntested = candidateEntries.indices.firstOrNull { it > candidateIdx && it !in attemptedCandidateIndices }
+                            ?: candidateEntries.indices.firstOrNull { it !in attemptedCandidateIndices }
+                        if (nextUntested != null) {
+                            isBuffering = false
+                            isPrepared = false
+                            isPlaying = false
+                            candidateIdx = nextUntested
+                            return@LaunchedEffect
+                        }
                     }
                 } else {
                     stalledTicks = 0
@@ -4389,28 +4411,7 @@ private fun NativeDspMediaPlayer(
         delay(9500L)
         if (!isPrepared) {
             latestOnPreparedChanged(false)
-            if (candidateIdx + 1 < candidateEntries.size) {
-                candidateIdx += 1
-            } else {
-                latestOnError("Stream timed out. Tap Retry Stream or MP3 Audio.")
-            }
-        }
-    }
-
-    val preloadHttpClient = remember { AudioStreamPreloader.createFastVideoPreloadClient() }
-    val streamingHttpClient = remember { AudioStreamPreloader.createStreamingClient() }
-    var activePrebufferedSource by remember(media.id, dataSource) {
-        mutableStateOf<PrebufferedHttpMediaDataSource?>(null)
-    }
-    val attemptedCandidateIndices = remember(media.id, candidateEntries) { mutableSetOf<Int>() }
-
-    fun advanceToNextUntestedCandidate(fallbackError: String) {
-        val nextIdx = candidateEntries.indices.firstOrNull { it > candidateIdx && it !in attemptedCandidateIndices }
-            ?: candidateEntries.indices.firstOrNull { it !in attemptedCandidateIndices }
-        if (nextIdx != null) {
-            candidateIdx = nextIdx
-        } else {
-            latestOnError(fallbackError)
+            advanceToNextUntestedCandidate("Stream timed out. Tap Retry Stream or MP3 Audio.")
         }
     }
 
@@ -4538,7 +4539,21 @@ private fun NativeDspMediaPlayer(
             resolvedUrl = winner.url
             resolvedUa = winner.ua
             val preload = winner.preload
-            if (!winner.isHls && preload != null && preload.headBytes.isNotEmpty() && preload.totalSize > 0L && preload.supportsRanges) {
+            // Use custom Range DataSource ONLY for audio-only or Vercel serverless proxies (4.5MB response cap).
+            // For direct YouTube CDN, Cloudflare Edge, Piped, Invidious, and Cobalt video URLs, hand the verified
+            // URL straight to Android's native MediaPlayer HTTP ring-buffer for continuous, stutter-free playback!
+            val needsChunkedProxyDataSource = isAudioOnly || (
+                resolvedUrl.contains("/api/yt?action=proxy", ignoreCase = true) &&
+                    !resolvedUrl.contains("workers.dev", ignoreCase = true)
+                )
+            if (
+                needsChunkedProxyDataSource &&
+                !winner.isHls &&
+                preload != null &&
+                preload.headBytes.isNotEmpty() &&
+                preload.totalSize > 0L &&
+                preload.supportsRanges
+            ) {
                 preparedPrebuffered = PrebufferedHttpMediaDataSource(
                     client = preloadHttpClient,
                     url = resolvedUrl,
@@ -4623,13 +4638,14 @@ private fun NativeDspMediaPlayer(
                     }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    runCatching {
-                        readyPlayer.playbackParams =
-                            PlaybackParams().setSpeed(
-                                latestSafety.playbackSpeed.coerceIn(0.5f, 2.0f)
-                            )
+                    val targetSpeed = latestSafety.playbackSpeed.coerceIn(0.5f, 2.0f)
+                    if (abs(targetSpeed - 1.0f) > 0.01f) {
+                        runCatching {
+                            readyPlayer.playbackParams = PlaybackParams().setSpeed(targetSpeed)
+                        }
                     }
                 }
+                readyPlayer.setScreenOnWhilePlaying(!isAudioOnly)
                 readyPlayer.start()
                 isPlaying = true
             }
@@ -4668,10 +4684,21 @@ private fun NativeDspMediaPlayer(
                     mp.setDataSource(preparedPrebuffered)
                 }
                 isRemoteHttp -> {
-                    val headers = mapOf(
-                        "User-Agent" to resolvedUa,
-                        "Accept" to "*/*"
-                    )
+                    val lowerUrl = resolvedUrl.lowercase()
+                    val lowerUa = resolvedUa.lowercase()
+                    val isBrowserUa = lowerUa.contains("mozilla/5.0") &&
+                        !lowerUa.contains("com.google.android.apps.youtube") &&
+                        !lowerUa.contains("com.google.android.youtube") &&
+                        !lowerUa.contains("com.google.ios.youtube")
+                    val isGoogleHost = lowerUrl.contains("googlevideo.com") || lowerUrl.contains("youtube.com")
+                    val headers = buildMap<String, String> {
+                        if (resolvedUa.isNotBlank()) put("User-Agent", resolvedUa)
+                        put("Accept", "*/*")
+                        if (isBrowserUa && isGoogleHost) {
+                            put("Origin", "https://www.youtube.com")
+                            put("Referer", "https://www.youtube.com/")
+                        }
+                    }
                     mp.setDataSource(context, Uri.parse(resolvedUrl), headers)
                 }
                 else -> {
@@ -4748,7 +4775,7 @@ private fun NativeDspMediaPlayer(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            isOpaque = false
+                            isOpaque = true
                             textureViewRef = this
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(
@@ -4831,25 +4858,6 @@ private fun NativeDspMediaPlayer(
                         strokeWidth = 2.8.dp,
                         modifier = Modifier.size(30.dp)
                     )
-                    if (!isPrepared && candidateEntries.size > 1) {
-                        val routeHint = when {
-                            dataSource.contains("workers.dev", ignoreCase = true) -> "CF Edge Stream"
-                            dataSource.contains("/api/yt?action=proxy") -> "Cloud Relay"
-                            dataSource.contains("googlevideo.com", ignoreCase = true) -> "Direct CDN"
-                            else -> "Backup Mirror"
-                        }
-                        Surface(
-                            color = Color(0xB80E121D),
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Text(
-                                text = "$routeHint (${candidateIdx + 1}/${candidateEntries.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
                 }
             }
         }

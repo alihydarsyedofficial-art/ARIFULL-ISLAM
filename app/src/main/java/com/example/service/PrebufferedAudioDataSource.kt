@@ -29,9 +29,9 @@ data class AudioHeadPreloadResult(
 object AudioStreamPreloader {
     private const val TAG = "Mp3AudioPreload"
     const val PRELOAD_BUFFER_BYTES = 500 * 1024
-    const val VIDEO_PRELOAD_BUFFER_BYTES = 64 * 1024
+    const val VIDEO_PRELOAD_BUFFER_BYTES = 128 * 1024
     const val WINDOW_CHUNK_BYTES = 512 * 1024
-    const val VIDEO_WINDOW_CHUNK_BYTES = 512 * 1024
+    const val VIDEO_WINDOW_CHUNK_BYTES = 1536 * 1024
 
     fun createDefaultClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -369,8 +369,11 @@ class PrebufferedHttpMediaDataSource(
 
     @Volatile
     private var closed: Boolean = false
-    private var cachedWindowStart: Long = -1L
-    private var cachedWindowBytes: ByteArray = ByteArray(0)
+
+    // Multi-window LRU cache (up to 6 windows) prevents interleaved MP4 video+audio track reads
+    // from thrashing and triggering synchronous HTTP Range fetches on every frame.
+    private val windowLru = LinkedHashMap<Long, ByteArray>(8, 0.75f, true)
+    private val maxCachedWindows = 6
 
     // Dedicated tail cache so MP4 moov-at-end seeks never evict sequential playback buffers
     private var tailWindowStart: Long = -1L
@@ -379,9 +382,29 @@ class PrebufferedHttpMediaDataSource(
     private var prefetchedWindowStart: Long = -1L
     private var prefetchedWindowBytes: ByteArray = ByteArray(0)
     private var prefetchInFlightStart: Long = -1L
+    private var prefetchInFlightFuture: java.util.concurrent.Future<ByteArray?>? = null
 
     private val prefetchExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "AudioRangePrefetch-${mediaId.take(8)}").apply { isDaemon = true }
+    }
+
+    private fun putCachedWindowLocked(start: Long, bytes: ByteArray) {
+        windowLru[start] = bytes
+        while (windowLru.size > maxCachedWindows) {
+            val eldestKey = windowLru.entries.iterator().next().key
+            windowLru.remove(eldestKey)
+        }
+    }
+
+    private fun findCachedWindowLocked(position: Long): Pair<Long, ByteArray>? {
+        for ((wStart, wData) in windowLru) {
+            if (position >= wStart && position < wStart + wData.size.toLong()) {
+                // Touch entry to refresh LRU recency
+                windowLru[wStart]
+                return wStart to wData
+            }
+        }
+        return null
     }
 
     override fun getSize(): Long = totalLength
@@ -409,9 +432,9 @@ class PrebufferedHttpMediaDataSource(
 
         synchronized(lock) {
             if (closed) return -1
-            val winStart = cachedWindowStart
-            val winData = cachedWindowBytes
-            if (winStart >= 0L && position >= winStart && position < winStart + winData.size.toLong()) {
+            val hit = findCachedWindowLocked(position)
+            if (hit != null) {
+                val (winStart, winData) = hit
                 val rel = (position - winStart).toInt()
                 val toCopy = min(size, winData.size - rel)
                 System.arraycopy(winData, rel, buffer, offset, toCopy)
@@ -437,20 +460,53 @@ class PrebufferedHttpMediaDataSource(
                 return toCopy
             }
 
-            val promoted: Pair<Long, ByteArray>? = synchronized(prefetchLock) {
-                val pStart = prefetchedWindowStart
-                val pBytes = prefetchedWindowBytes
-                if (pStart >= 0L && position >= pStart && position < pStart + pBytes.size.toLong()) {
-                    prefetchedWindowStart = -1L
-                    prefetchedWindowBytes = ByteArray(0)
-                    pStart to pBytes
+            // Promote completed prefetch OR coalesce with an already in-flight prefetch covering `position`
+            val promoted: Pair<Long, ByteArray>? = run {
+                var inFlightMatch: Pair<Long, java.util.concurrent.Future<ByteArray?>>? = null
+                val ready = synchronized(prefetchLock) {
+                    val pStart = prefetchedWindowStart
+                    val pBytes = prefetchedWindowBytes
+                    if (pStart >= 0L && position >= pStart && position < pStart + pBytes.size.toLong()) {
+                        prefetchedWindowStart = -1L
+                        prefetchedWindowBytes = ByteArray(0)
+                        pStart to pBytes
+                    } else {
+                        val flightStart = prefetchInFlightStart
+                        val flightFuture = prefetchInFlightFuture
+                        if (
+                            flightStart >= 0L &&
+                            flightFuture != null &&
+                            position >= flightStart &&
+                            position < flightStart + windowBytes.toLong()
+                        ) {
+                            inFlightMatch = flightStart to flightFuture
+                        }
+                        null
+                    }
+                }
+                if (ready != null) {
+                    ready
+                } else if (inFlightMatch != null) {
+                    val (flightStart, future) = inFlightMatch!!
+                    val awaited = runCatching { future.get(8, TimeUnit.SECONDS) }.getOrNull()
+                    if (awaited != null && awaited.isNotEmpty() && position < flightStart + awaited.size.toLong()) {
+                        synchronized(prefetchLock) {
+                            if (prefetchedWindowStart == flightStart) {
+                                prefetchedWindowStart = -1L
+                                prefetchedWindowBytes = ByteArray(0)
+                            }
+                        }
+                        flightStart to awaited
+                    } else {
+                        null
+                    }
                 } else {
                     null
                 }
             }
+
             if (promoted != null) {
-                cachedWindowStart = promoted.first
-                cachedWindowBytes = promoted.second
+                putCachedWindowLocked(promoted.first, promoted.second)
                 val rel = (position - promoted.first).toInt()
                 val toCopy = min(size, promoted.second.size - rel)
                 System.arraycopy(promoted.second, rel, buffer, offset, toCopy)
@@ -487,8 +543,7 @@ class PrebufferedHttpMediaDataSource(
                 tailWindowStart = fetchStart
                 tailWindowBytes = fetched
             } else {
-                cachedWindowStart = fetchStart
-                cachedWindowBytes = fetched
+                putCachedWindowLocked(fetchStart, fetched)
                 schedulePrefetch(fetchStart + fetched.size.toLong())
             }
             val toCopy = min(size, fetched.size)
@@ -510,32 +565,37 @@ class PrebufferedHttpMediaDataSource(
             if (prefetchedWindowStart == nextStart && prefetchedWindowBytes.isNotEmpty()) return
             if (prefetchInFlightStart == nextStart) return
             prefetchInFlightStart = nextStart
-        }
-        runCatching {
-            prefetchExecutor.execute {
-                try {
-                    if (closed) return@execute
-                    val end = computeWindowEnd(nextStart)
-                    if (totalLength > 0L && nextStart >= totalLength) return@execute
-                    val bytes = fetchRangeWindow(nextStart, end)
-                    if (!closed && bytes.isNotEmpty()) {
+            prefetchInFlightFuture = runCatching {
+                prefetchExecutor.submit<ByteArray?> {
+                    try {
+                        if (closed) return@submit null
+                        val end = computeWindowEnd(nextStart)
+                        if (totalLength > 0L && nextStart >= totalLength) return@submit null
+                        val bytes = fetchRangeWindow(nextStart, end)
+                        if (!closed && bytes.isNotEmpty()) {
+                            synchronized(prefetchLock) {
+                                if (!closed) {
+                                    prefetchedWindowStart = nextStart
+                                    prefetchedWindowBytes = bytes
+                                }
+                            }
+                            bytes
+                        } else {
+                            null
+                        }
+                    } catch (e: Exception) {
+                        Log.d("PrebufferedAudio", "Async prefetch skipped at $nextStart: ${e.message}")
+                        null
+                    } finally {
                         synchronized(prefetchLock) {
-                            if (!closed) {
-                                prefetchedWindowStart = nextStart
-                                prefetchedWindowBytes = bytes
+                            if (prefetchInFlightStart == nextStart) {
+                                prefetchInFlightStart = -1L
+                                prefetchInFlightFuture = null
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    Log.d("PrebufferedAudio", "Async prefetch skipped at $nextStart: ${e.message}")
-                } finally {
-                    synchronized(prefetchLock) {
-                        if (prefetchInFlightStart == nextStart) {
-                            prefetchInFlightStart = -1L
-                        }
-                    }
                 }
-            }
+            }.getOrNull()
         }
     }
 
@@ -649,10 +709,10 @@ class PrebufferedHttpMediaDataSource(
             prefetchedWindowStart = -1L
             prefetchedWindowBytes = ByteArray(0)
             prefetchInFlightStart = -1L
+            prefetchInFlightFuture = null
         }
         synchronized(lock) {
-            cachedWindowStart = -1L
-            cachedWindowBytes = ByteArray(0)
+            windowLru.clear()
             tailWindowStart = -1L
             tailWindowBytes = ByteArray(0)
         }

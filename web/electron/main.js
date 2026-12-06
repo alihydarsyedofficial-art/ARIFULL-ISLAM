@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, powerSaveBlocker, session } = require('electron');
 const http = require('node:http');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
@@ -8,6 +8,9 @@ const {
   probeAndDownloadInstallerElectron,
   downloadChunkedVerifiedMediaElectron,
 } = require('./downloadHandlers');
+
+// Ensure instant smooth video & background MP3 playback in Windows EXE without Chromium autoplay gates
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
 let localApiServer = null;
@@ -580,6 +583,29 @@ ipcMain.handle('venom:openOfflineFolder', async () => {
 app.whenReady().then(async () => {
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.tricka4if.tube');
+  }
+  try {
+    // Prevent YouTube Error 153 inside Electron (127.0.0.1 origin) by sending a clean Referer on embed requests
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      {
+        urls: [
+          'https://www.youtube-nocookie.com/*',
+          'https://www.youtube.com/embed/*',
+          'https://youtube.com/embed/*',
+        ],
+      },
+      (details, callback) => {
+        const nextHeaders = { ...details.requestHeaders };
+        const ref = String(nextHeaders.Referer || nextHeaders.referer || '');
+        if (!ref || ref.startsWith('http://127.0.0.1:') || ref.startsWith('http://localhost:')) {
+          nextHeaders.Referer = 'https://www.youtube-nocookie.com/';
+          delete nextHeaders.referer;
+        }
+        callback({ requestHeaders: nextHeaders });
+      },
+    );
+  } catch (err) {
+    console.warn('Electron embed header hook skipped:', err);
   }
   try {
     const port = await startLocalApiServer();
