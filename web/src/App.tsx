@@ -24,6 +24,7 @@ import {
   ListMusic,
   Megaphone,
   Menu,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -97,6 +98,7 @@ import type {
   AppUpdateState,
   AutoDubState,
   BackgroundPlaybackState,
+  CommentSentimentAnalysis,
   CountryFilter,
   DubVoiceGender,
   DubbingLangCode,
@@ -217,7 +219,10 @@ import {
   resolveZoneById,
   validateSafetySearchQuery,
 } from './utils/zones';
-import { verifyMovieWithAiWrapper } from './utils/movieVerifyApi';
+import {
+  analyzeVideoCommentsSentiment,
+  verifyMovieWithAiWrapper,
+} from './utils/movieVerifyApi';
 import {
   getFaceBlurLabel,
   needsAutoFaceDetection,
@@ -479,6 +484,10 @@ interface VideoCardProps {
   isVerifyingMovie?: boolean;
   showQuickVerifyChip?: boolean;
   onVerifyMovie?: (item: MediaItem) => void;
+  commentAnalysis?: CommentSentimentAnalysis;
+  isAnalyzingComments?: boolean;
+  showAnalyzeCommentsBtn?: boolean;
+  onAnalyzeComments?: (item: MediaItem) => void;
 }
 
 const VideoActionMenu = React.memo(function VideoActionMenu({
@@ -660,9 +669,31 @@ const VideoCard = React.memo(function VideoCard({
   isVerifyingMovie = false,
   showQuickVerifyChip = false,
   onVerifyMovie,
+  commentAnalysis,
+  isAnalyzingComments = false,
+  showAnalyzeCommentsBtn = false,
+  onAnalyzeComments,
 }: VideoCardProps) {
   const isAiVerifiedReal = movieVerification?.verdict === 'VERIFIED_REAL';
   const isAiNonVerified = movieVerification?.verdict === 'NON_VERIFIED_FAKE';
+  const verdictChipStyle =
+    commentAnalysis?.audienceVerdict === 'Popular'
+      ? {
+          bg: 'rgba(22,163,74,0.22)',
+          border: 'rgba(74,222,128,0.45)',
+          color: '#4ade80',
+        }
+      : commentAnalysis?.audienceVerdict === 'Avoid'
+        ? {
+            bg: 'rgba(220,38,38,0.24)',
+            border: 'rgba(248,113,113,0.45)',
+            color: '#f87171',
+          }
+        : {
+            bg: 'rgba(217,119,6,0.22)',
+            border: 'rgba(251,191,36,0.45)',
+            color: '#fbbf24',
+          };
   return (
     <article className="video-card yt-clean-card">
       <div className="thumb-wrap yt-clean-thumb" onClick={() => onPlay(item)}>
@@ -792,6 +823,109 @@ const VideoCard = React.memo(function VideoCard({
                 {movieVerification.detectedRealTitle}
               </div>
             )}
+          {showAnalyzeCommentsBtn && onAnalyzeComments && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                marginTop: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  type="button"
+                  disabled={isAnalyzingComments}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAnalyzeComments(item);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    border: '1px solid rgba(168,85,247,0.42)',
+                    background: isAnalyzingComments
+                      ? 'rgba(168,85,247,0.12)'
+                      : 'rgba(168,85,247,0.2)',
+                    color: '#e9d5ff',
+                    cursor: isAnalyzingComments ? 'wait' : 'pointer',
+                  }}
+                >
+                  <MessageSquare size={11} />
+                  {isAnalyzingComments
+                    ? 'Analyzing Comments…'
+                    : commentAnalysis
+                      ? 'Re-analyze Comments'
+                      : 'Analyze Comments'}
+                </button>
+                {commentAnalysis && (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: verdictChipStyle.bg,
+                      border: `1px solid ${verdictChipStyle.border}`,
+                      color: verdictChipStyle.color,
+                    }}
+                    title={`Audience Verdict: ${commentAnalysis.audienceVerdict} (${commentAnalysis.commentCount} comments analyzed)`}
+                  >
+                    Audience Verdict: {commentAnalysis.audienceVerdict}
+                  </span>
+                )}
+              </div>
+              {commentAnalysis && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    lineHeight: 1.38,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'rgba(15,23,42,0.55)',
+                    border: '1px solid rgba(148,163,184,0.22)',
+                    color: '#cbd5e1',
+                  }}
+                >
+                  <div>{commentAnalysis.sentimentSummary}</div>
+                  {commentAnalysis.recurringFeedback.length > 0 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 4,
+                        marginTop: 5,
+                      }}
+                    >
+                      {commentAnalysis.recurringFeedback.slice(0, 3).map((point, idx) => (
+                        <span
+                          key={idx}
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 6px',
+                            borderRadius: 6,
+                            background: 'rgba(148,163,184,0.16)',
+                            color: '#e2e8f0',
+                          }}
+                        >
+                          • {point}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="yt-menu-anchor">
           <button
@@ -914,9 +1048,13 @@ interface VideoGridProps {
   onAskAi?: (item: MediaItem) => void;
   onShare?: (item: MediaItem) => void;
   isNewMoviesTab?: boolean;
+  isLatestMoviesTab?: boolean;
   movieVerifications?: Record<string, MovieVerificationResult>;
   verifyingMovieIds?: Record<string, boolean>;
   onVerifyMovie?: (item: MediaItem) => void;
+  commentAnalyses?: Record<string, CommentSentimentAnalysis>;
+  analyzingCommentIds?: Record<string, boolean>;
+  onAnalyzeComments?: (item: MediaItem) => void;
 }
 
 const VideoGrid = React.memo(function VideoGrid({
@@ -937,9 +1075,13 @@ const VideoGrid = React.memo(function VideoGrid({
   onAskAi,
   onShare,
   isNewMoviesTab = false,
+  isLatestMoviesTab = false,
   movieVerifications = {},
   verifyingMovieIds = {},
   onVerifyMovie,
+  commentAnalyses = {},
+  analyzingCommentIds = {},
+  onAnalyzeComments,
 }: VideoGridProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const priorityChannelSet = useMemo(
@@ -1030,6 +1172,10 @@ const VideoGrid = React.memo(function VideoGrid({
               isVerifyingMovie={Boolean(verifyingMovieIds[item.id])}
               showQuickVerifyChip={isNewMoviesTab || isLatestMovieOrNatok(item)}
               onVerifyMovie={onVerifyMovie}
+              commentAnalysis={commentAnalyses[item.id]}
+              isAnalyzingComments={Boolean(analyzingCommentIds[item.id])}
+              showAnalyzeCommentsBtn={isLatestMoviesTab}
+              onAnalyzeComments={onAnalyzeComments}
             />
           ))}
         </div>
@@ -1099,6 +1245,10 @@ const VideoGrid = React.memo(function VideoGrid({
               isVerifyingMovie={Boolean(verifyingMovieIds[item.id])}
               showQuickVerifyChip={isNewMoviesTab || isLatestMovieOrNatok(item)}
               onVerifyMovie={onVerifyMovie}
+              commentAnalysis={commentAnalyses[item.id]}
+              isAnalyzingComments={Boolean(analyzingCommentIds[item.id])}
+              showAnalyzeCommentsBtn={isLatestMoviesTab}
+              onAnalyzeComments={onAnalyzeComments}
             />
           ))}
         </div>
@@ -1280,6 +1430,8 @@ export default function App() {
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
   const [movieVerifications, setMovieVerifications] = useState<Record<string, MovieVerificationResult>>({});
   const [verifyingMovieIds, setVerifyingMovieIds] = useState<Record<string, boolean>>({});
+  const [commentAnalyses, setCommentAnalyses] = useState<Record<string, CommentSentimentAnalysis>>({});
+  const [analyzingCommentIds, setAnalyzingCommentIds] = useState<Record<string, boolean>>({});
   const discoveredLatestMoviesRef = useRef<Map<string, MediaItem>>(new Map());
   const [discoveredMoviesVersion, setDiscoveredMoviesVersion] = useState(0);
   const [latestMoviesFilterWindow, setLatestMoviesFilterWindow] = useState<
@@ -1333,6 +1485,31 @@ export default function App() {
       }
     },
     [apiBase, language, movieVerifications],
+  );
+
+  const analyzeMovieCommentsWeb = useCallback(
+    async (item: MediaItem, forceRefresh = false) => {
+      if (!item?.id) return;
+      setAnalyzingCommentIds((prev) => ({ ...prev, [item.id]: true }));
+      try {
+        const res = await analyzeVideoCommentsSentiment(
+          item,
+          effectiveApiBase || apiBase,
+          language,
+          forceRefresh,
+        );
+        setCommentAnalyses((prev) => ({ ...prev, [item.id]: res }));
+      } catch {
+        // silent best-effort on card
+      } finally {
+        setAnalyzingCommentIds((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+      }
+    },
+    [apiBase, effectiveApiBase, language],
   );
 
   const loadLatestMoviesCatalog = useCallback(
@@ -7880,9 +8057,15 @@ export default function App() {
                 offlineMediaIds={offlineAvailableIdSet}
                 features={videoGridFeatures}
                 isNewMoviesTab={true}
+                isLatestMoviesTab={true}
                 movieVerifications={movieVerifications}
                 verifyingMovieIds={verifyingMovieIds}
                 onVerifyMovie={(item) => void verifyMovieCardWeb(item, false)}
+                commentAnalyses={commentAnalyses}
+                analyzingCommentIds={analyzingCommentIds}
+                onAnalyzeComments={(item) =>
+                  void analyzeMovieCommentsWeb(item, Boolean(commentAnalyses[item.id]))
+                }
                 blockShorts={true}
                 onPlay={handlePlayGridItem}
                 onTogglePriority={handleTogglePriorityChannel}

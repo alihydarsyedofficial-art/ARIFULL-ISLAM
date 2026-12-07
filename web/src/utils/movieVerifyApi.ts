@@ -1,5 +1,7 @@
 import type {
   AppLanguage,
+  AudienceVerdict,
+  CommentSentimentAnalysis,
   MediaItem,
   MovieVerificationResult,
   MovieVerifyVerdict,
@@ -439,4 +441,183 @@ export async function verifyMovieAuthenticityWeb(
   forceRefresh = false,
 ): Promise<MovieVerificationResult> {
   return verifyMovieWithAiWrapper(item, apiBaseUrl, language, forceRefresh);
+}
+
+const COMMENT_ANALYSIS_CACHE = new Map<string, CommentSentimentAnalysis>();
+
+export function getCachedCommentSentimentAnalysis(
+  videoId: string,
+): CommentSentimentAnalysis | undefined {
+  return COMMENT_ANALYSIS_CACHE.get(videoId);
+}
+
+function normalizeAudienceVerdict(
+  raw: unknown,
+  positiveCount: number,
+  negativeCount: number,
+  commentCount: number,
+): AudienceVerdict {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (upper === 'POPULAR' || upper.includes('POPULAR') || upper.includes('MUST WATCH') || upper.includes('POSITIVE')) {
+    return 'Popular';
+  }
+  if (upper === 'AVOID' || upper.includes('AVOID') || upper.includes('SKIP') || upper.includes('FAKE') || upper.includes('NEGATIVE')) {
+    return 'Avoid';
+  }
+  if (upper === 'MIXED' || upper.includes('MIXED') || upper.includes('AVERAGE') || upper.includes('NEUTRAL')) {
+    return 'Mixed';
+  }
+  if (negativeCount >= 2 && negativeCount >= positiveCount) return 'Avoid';
+  if (positiveCount >= 2 && positiveCount > negativeCount * 1.5) return 'Popular';
+  if (commentCount > 0 && negativeCount === 0 && positiveCount >= 1) return 'Popular';
+  return 'Mixed';
+}
+
+/**
+ * Fetches viewer comments for a video from the backend (/api/yt?action=comments),
+ * calls our AI wrapper to summarize sentiment & recurring viewer feedback, and returns
+ * a structured Audience Verdict ('Popular' | 'Mixed' | 'Avoid') for VideoCard display.
+ */
+export async function analyzeVideoCommentsSentiment(
+  item: MediaItem,
+  apiBaseUrl: string,
+  language: AppLanguage = 'en',
+  forceRefresh = false,
+): Promise<CommentSentimentAnalysis> {
+  if (!forceRefresh) {
+    const cached = COMMENT_ANALYSIS_CACHE.get(item.id);
+    if (cached) return cached;
+  }
+
+  const base = (apiBaseUrl || '').replace(/\/+$/, '');
+  const commentsUrl = `${base}/api/yt?action=comments&id=${encodeURIComponent(item.id)}`;
+
+  let comments: ViewerComment[] = [];
+  let negativeCount = 0;
+  let positiveCount = 0;
+
+  try {
+    const res = await fetch(commentsUrl);
+    if (res.ok) {
+      const data = await res.json();
+      comments = Array.isArray(data?.comments) ? (data.comments as ViewerComment[]) : [];
+      negativeCount = Number(data?.fakeCommentCount) || comments.filter((c) => c.flagsFake).length;
+      positiveCount = Number(data?.realCommentCount) || comments.filter((c) => c.flagsReal).length;
+    }
+  } catch {
+    // Fall back gracefully if network hiccups
+  }
+
+  const langLabel =
+    language === 'bn'
+      ? 'Bengali (Bangla)'
+      : language === 'hi'
+        ? 'Hindi'
+        : language === 'ur'
+          ? 'Urdu'
+          : 'English';
+
+  const commentsSnippet = comments.length
+    ? comments
+        .slice(0, 18)
+        .map(
+          (c, i) =>
+            `${i + 1}. ${c.flagsFake ? '[NEGATIVE/FAKE] ' : c.flagsReal ? '[POSITIVE] ' : ''}${c.author}: ${c.text.slice(0, 180)}`,
+        )
+        .join('\n')
+    : 'No public YouTube comments were returned for this video.';
+
+  let parsedVerdict: AudienceVerdict | null = null;
+  let sentimentSummary = '';
+  let recurringFeedback: string[] = [];
+  let providerLabel = 'Audience Sentiment AI';
+
+  try {
+    const prompt = `Analyze the following YouTube viewer comments for the movie/natok "${item.title}" (channel: "${item.channel}").
+
+Viewer Comments (${comments.length} fetched, ${positiveCount} positive signals, ${negativeCount} negative/fake warnings):
+${commentsSnippet}
+
+TASK:
+1. Classify the Audience Verdict strictly as ONE of: "Popular", "Mixed", or "Avoid".
+   - "Popular": mostly enthusiastic praise, strong recommendations, authentic full movie/natok.
+   - "Mixed": divided opinions, pacing/quality complaints mixed with praise, or very few comments.
+   - "Avoid": viewers warn about fake/clickbait title, old re-upload, cut scenes, bad audio/dubbing, or strongly dislike it.
+2. Write a concise 1-sentence sentimentSummary in ${langLabel}.
+3. List 2 to 3 very short recurringFeedback bullet phrases (2-5 words each, e.g. "Great acting", "Audio sync issue", "Fake/old movie warning") in ${langLabel}.
+
+Respond ONLY with valid JSON (no markdown fences):
+{"audienceVerdict":"Popular","sentimentSummary":"...","recurringFeedback":["...","..."]}`;
+
+    const aiRes = await askAutoRotatingAi({
+      apiBase: base,
+      prompt,
+      systemPrompt:
+        'You analyze movie/natok viewer comments and return ONLY valid JSON with audienceVerdict ("Popular" | "Mixed" | "Avoid"), sentimentSummary, and recurringFeedback array.',
+      language,
+      task: 'comment_sentiment',
+    });
+
+    const start = aiRes.reply.indexOf('{');
+    const end = aiRes.reply.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const parsed = JSON.parse(aiRes.reply.slice(start, end + 1)) as Record<string, unknown>;
+      parsedVerdict = normalizeAudienceVerdict(
+        parsed.audienceVerdict,
+        positiveCount,
+        negativeCount,
+        comments.length,
+      );
+      sentimentSummary = String(parsed.sentimentSummary || '').trim();
+      recurringFeedback = Array.isArray(parsed.recurringFeedback)
+        ? parsed.recurringFeedback
+            .map((entry) => String(entry || '').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+        : [];
+      providerLabel = aiRes.provider || 'Audience Sentiment AI';
+    }
+  } catch {
+    // Use deterministic local sentiment summary below
+  }
+
+  const finalVerdict: AudienceVerdict =
+    parsedVerdict || normalizeAudienceVerdict('', positiveCount, negativeCount, comments.length);
+
+  if (!sentimentSummary) {
+    sentimentSummary =
+      comments.length === 0
+        ? 'No public viewer comments yet; audience sentiment is still forming.'
+        : finalVerdict === 'Avoid'
+          ? `Multiple viewers (${negativeCount}/${comments.length}) flagged fake/clickbait or quality issues.`
+          : finalVerdict === 'Popular'
+            ? `Strong viewer reception across ${comments.length} comments (${positiveCount} positive highlights).`
+            : `Mixed audience reactions across ${comments.length} viewer comments.`;
+  }
+
+  if (recurringFeedback.length === 0) {
+    if (finalVerdict === 'Avoid') {
+      recurringFeedback = ['Fake/mismatch warnings', 'Viewer caution advised'];
+    } else if (finalVerdict === 'Popular') {
+      recurringFeedback = ['Positive viewer praise', 'Recommended by audience'];
+    } else if (comments.length === 0) {
+      recurringFeedback = ['Awaiting more comments'];
+    } else {
+      recurringFeedback = ['Mixed viewer feedback', `${comments.length} comments scanned`];
+    }
+  }
+
+  const result: CommentSentimentAnalysis = {
+    videoId: item.id,
+    audienceVerdict: finalVerdict,
+    sentimentSummary,
+    recurringFeedback,
+    commentCount: comments.length,
+    positiveCount,
+    negativeCount,
+    providerLabel,
+  };
+
+  COMMENT_ANALYSIS_CACHE.set(item.id, result);
+  return result;
 }

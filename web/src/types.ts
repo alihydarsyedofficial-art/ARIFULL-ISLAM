@@ -175,6 +175,19 @@ export interface MovieVerificationResult {
   error?: string;
 }
 
+export type AudienceVerdict = 'Popular' | 'Mixed' | 'Avoid';
+
+export interface CommentSentimentAnalysis {
+  videoId: string;
+  audienceVerdict: AudienceVerdict;
+  sentimentSummary: string;
+  recurringFeedback: string[];
+  commentCount: number;
+  positiveCount: number;
+  negativeCount: number;
+  providerLabel?: string;
+}
+
 export interface SafetySettings {
   safe18Plus: boolean;
   kidsZone: boolean;
