@@ -1,0 +1,6 @@
+{
+  "name": "Trick A4if Tube",
+  "description": "Ad-shielded media streaming, zone filtering, offline playback, audio DSP, and personal AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

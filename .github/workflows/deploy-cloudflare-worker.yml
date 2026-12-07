@@ -1,0 +1,56 @@
+name: Deploy Cloudflare Free Edge Worker
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'wrangler.toml'
+      - 'cloudflare-worker/**'
+      - '.github/workflows/deploy-cloudflare-worker.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloudflare-worker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy-edge-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify Cloudflare Worker syntax & config
+        run: |
+          node --check cloudflare-worker/worker.js
+          node -e "JSON.parse(require('fs').readFileSync('cloudflare-worker/package.json','utf8')); console.log('package.json valid')"
+          test -f wrangler.toml && test -f cloudflare-worker/wrangler.toml
+
+      - name: Check optional Cloudflare API secrets
+        id: cf_secrets
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ACCOUNT_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare API secrets detected — proceeding with Wrangler deploy."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare API secrets not set in GitHub Actions (Cloudflare Workers Git Integration handles deployment directly)."
+          fi
+
+      - name: Deploy to Cloudflare Workers Free Tier
+        if: steps.cf_secrets.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudflare-worker

@@ -1,0 +1,429 @@
+{
+  "entities": {
+    "SavedBookmark": {
+      "title": "SavedBookmark",
+      "description": "Cloud-synced video bookmark or playlist entry owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent user document."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Media or YouTube video identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Video or audio track title."
+        },
+        "channel": {
+          "type": "string",
+          "description": "Channel or creator name."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Optional thumbnail URL."
+        },
+        "durationText": {
+          "type": "string",
+          "description": "Formatted duration label."
+        },
+        "playlistName": {
+          "type": "string",
+          "description": "Playlist or collection label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "mediaId",
+        "title",
+        "channel",
+        "playlistName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudChatMessage": {
+      "title": "CloudChatMessage",
+      "description": "Persistent multi-turn Gemini chatbot conversation message scoped to a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Message speaker role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Chat message content."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier used for the turn."
+        },
+        "groundedSources": {
+          "type": "array",
+          "description": "Optional list of up to 10 Google Search grounding citations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "text",
+        "modelUsed",
+        "createdAt"
+      ]
+    },
+    "AiCreationRecord": {
+      "title": "AiCreationRecord",
+      "description": "Saved audio transcription or AI music generation studio record owned by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["transcript", "music", "voice_note"],
+          "description": "Type of AI creation."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label or prompt summary."
+        },
+        "content": {
+          "type": "string",
+          "description": "Transcript text or music generation prompt/details."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Model ID used to generate or transcribe."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "kind",
+        "title",
+        "content",
+        "modelUsed",
+        "createdAt"
+      ]
+    },
+    "AppControllerConfig": {
+      "title": "AppControllerConfig",
+      "description": "Firebase-gated remote app controller configuration for logo lock, removal password hash, welcome banner, maintenance mode, and strict anti-tamper flags.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "description": "Authenticated admin Firebase Auth UID owning the controller."
+        },
+        "adminEmail": {
+          "type": "string",
+          "description": "Primary Master Admin email stored in Firebase."
+        },
+        "allowedAdminEmails": {
+          "type": "array",
+          "description": "Dynamic list of authorized admin Google emails stored in Firebase."
+        },
+        "logoChangeLocked": {
+          "type": "boolean",
+          "description": "When true, app logo switching is blocked until unlocked via the Firebase removal password."
+        },
+        "passwordSalt": {
+          "type": "string",
+          "description": "Random hex salt for removal password verification."
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of salted removal password."
+        },
+        "activeLogoId": {
+          "type": "string",
+          "enum": ["default", "cyber_cyan", "stealth_gold", "matrix_green"],
+          "description": "Currently active launcher icon preset."
+        },
+        "welcomeMessage": {
+          "type": "string",
+          "description": "Welcome banner message shown to users."
+        },
+        "promoTeamName": {
+          "type": "string",
+          "description": "Official team branding label."
+        },
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "When true, displays a maintenance notice screen."
+        },
+        "maintenanceMessage": {
+          "type": "string",
+          "description": "Optional message shown when maintenanceMode is enabled."
+        },
+        "antiTamperStrict": {
+          "type": "boolean",
+          "description": "Forces strict anti-tamper & anti-modding enforcement remotely."
+        },
+        "appDisplayName": {
+          "type": "string",
+          "description": "Custom display title shown across app header and drawer."
+        },
+        "showWelcomeBanner": {
+          "type": "boolean",
+          "description": "Controls visibility of the top welcome banner."
+        },
+        "apkDownloadUrl": {
+          "type": "string",
+          "description": "HTTPS URL for Android APK download."
+        },
+        "exeDownloadUrl": {
+          "type": "string",
+          "description": "HTTPS URL for Windows EXE download."
+        },
+        "latestVersionLabel": {
+          "type": "string",
+          "description": "Latest release version tag displayed to users."
+        },
+        "showCustomAnnouncement": {
+          "type": "boolean",
+          "description": "Displays an optional live announcement banner."
+        },
+        "customAnnouncementTitle": {
+          "type": "string",
+          "description": "Title of the live announcement banner."
+        },
+        "customAnnouncementBody": {
+          "type": "string",
+          "description": "Body text of the live announcement banner."
+        },
+        "customAnnouncementUrl": {
+          "type": "string",
+          "description": "Optional HTTPS action link for the announcement banner."
+        },
+        "customLogoUrl": {
+          "type": "string",
+          "description": "Optional HTTPS image URL for custom app logo."
+        },
+        "accentColorHex": {
+          "type": "string",
+          "description": "Optional 6-digit hex accent color code."
+        },
+        "defaultPlaybackMode": {
+          "type": "string",
+          "enum": ["MP4", "MP3"],
+          "description": "Default playback mode for new sessions."
+        },
+        "defaultZoneId": {
+          "type": "string",
+          "description": "Default category zone selected at startup."
+        },
+        "minSupportedVersion": {
+          "type": "string",
+          "description": "Minimum supported app version string."
+        },
+        "cloudflareWorkerUrl": {
+          "type": "string",
+          "description": "Primary HTTPS Cloudflare Worker Edge Relay base URL."
+        },
+        "cloudflareEnabled": {
+          "type": "boolean",
+          "description": "Enables Cloudflare Edge Relay acceleration across Android and Web."
+        },
+        "cloudflareBackupWorkerUrls": {
+          "type": "array",
+          "description": "Optional list of up to 5 backup HTTPS Cloudflare Worker URLs for automatic failover."
+        },
+        "features": {
+          "type": "object",
+          "description": "Map of live feature toggle flags controlled by Master Admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "adminUid",
+        "logoChangeLocked",
+        "passwordSalt",
+        "passwordHash",
+        "activeLogoId",
+        "welcomeMessage",
+        "promoTeamName",
+        "maintenanceMode",
+        "maintenanceMessage",
+        "antiTamperStrict",
+        "updatedAt"
+      ]
+    },
+    "AdminAuthLog": {
+      "title": "AdminAuthLog",
+      "description": "Primary audit log entry written to Firestore on every Firebase authentication attempt in AdminAccessPanel, capturing email, device fingerprint, IP address, platform, status, and server timestamp.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "ipHash": { "type": "string" },
+        "deviceFingerprint": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceHash": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "status": {
+          "type": "string",
+          "enum": ["SUCCESS", "DENIED_UNAUTHORIZED", "DENIED_BANNED", "DENIED_BAD_PASSWORD"]
+        },
+        "reason": { "type": "string" },
+        "attemptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "ipAddress",
+        "ipHash",
+        "deviceFingerprint",
+        "deviceId",
+        "deviceHash",
+        "deviceInfo",
+        "platform",
+        "status",
+        "reason",
+        "attemptedAt"
+      ]
+    },
+    "AdminLoginAttempt": {
+      "title": "AdminLoginAttempt",
+      "description": "Legacy audit log entry recording email, IP address, device fingerprint, platform, status, and server timestamp.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "ipHash": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceHash": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "status": {
+          "type": "string",
+          "enum": ["SUCCESS", "DENIED_UNAUTHORIZED", "DENIED_BANNED", "DENIED_BAD_PASSWORD"]
+        },
+        "reason": { "type": "string" },
+        "attemptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "ipAddress",
+        "ipHash",
+        "deviceId",
+        "deviceHash",
+        "deviceInfo",
+        "platform",
+        "status",
+        "reason",
+        "attemptedAt"
+      ]
+    },
+    "BannedClient": {
+      "title": "BannedClient",
+      "description": "IP or device-level ban record enforced on startup and admin authentication.",
+      "type": "object",
+      "properties": {
+        "banType": { "type": "string", "enum": ["IP", "DEVICE"] },
+        "targetValue": { "type": "string" },
+        "active": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "email": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "bannedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "banType",
+        "targetValue",
+        "active",
+        "reason",
+        "bannedByUid",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/savedBookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/SavedBookmark"
+      },
+      "description": "Per-user cloud-synced video bookmarks and playlists."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/CloudChatMessage"
+      },
+      "description": "Per-user persistent chatbot conversation thread."
+    },
+    "/users/{userId}/aiCreations/{creationId}": {
+      "schema": {
+        "$ref": "#/entities/AiCreationRecord"
+      },
+      "description": "Per-user saved audio transcripts, live voice summaries, and music prompts."
+    },
+    "/appController/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AppControllerConfig"
+      },
+      "description": "Firebase-gated remote app controller settings and salted logo-unlock password hash."
+    },
+    "/AdminAuthLog/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AdminAuthLog"
+      },
+      "description": "Primary admin authentication audit log (email, device fingerprint, IP, timestamp, status)."
+    },
+    "/adminLoginAttempts/{attemptId}": {
+      "schema": {
+        "$ref": "#/entities/AdminLoginAttempt"
+      },
+      "description": "Legacy admin authentication audit log maintained for backward compatibility."
+    },
+    "/banList/{banKey}": {
+      "schema": {
+        "$ref": "#/entities/BannedClient"
+      },
+      "description": "Primary IP and device ban records checked on startup, keyed by deterministic SHA-256 prefix."
+    },
+    "/bannedClients/{banKey}": {
+      "schema": {
+        "$ref": "#/entities/BannedClient"
+      },
+      "description": "Legacy IP and device ban records maintained for backward compatibility."
+    }
+  }
+}
