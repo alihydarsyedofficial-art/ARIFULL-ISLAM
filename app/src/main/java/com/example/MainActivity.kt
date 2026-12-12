@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Rational
@@ -37,6 +38,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,7 +59,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -130,6 +135,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -151,8 +159,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppUpdateService
@@ -172,8 +182,10 @@ import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
 import com.example.security.AntiTamperGuard
 import com.example.util.AppStrings
+import com.example.ui.components.ActiveDownloadMiniBar
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AppBrandLogoBadge
+import com.example.ui.components.CommunityFakeReportDialog
 import com.example.ui.components.CountryRegionFilterDropdown
 import com.example.ui.components.FullScreenAiBotModal
 import com.example.ui.components.HiddenAdminControllerDialog
@@ -445,14 +457,34 @@ private fun TrickA4ifTubeApp(
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isAppInForeground by remember { mutableStateOf(true) }
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                banCheckTrigger += 1
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    isAppInForeground = true
+                    banCheckTrigger += 1
+                    viewModel.smartRefreshNewMoviesIfStale()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    isAppInForeground = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isAppInForeground, uiState.activeZoneId) {
+        if (!isAppInForeground || uiState.activeZoneId != "new_movies") return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            if (isAppInForeground && uiState.activeZoneId == "new_movies") {
+                viewModel.smartRefreshNewMoviesIfStale()
+            }
+        }
     }
 
     LaunchedEffect(adminControllerRepo, banCheckTrigger) {
@@ -680,25 +712,32 @@ private fun TrickA4ifTubeApp(
         uiState.activeTab == MainTab.EXPLORE &&
         (isManualLandscapeFullscreen || isDeviceLandscape)
 
+    var isScrollFloatingMini by remember { mutableStateOf(false) }
+    var lastAutoFloatAtMs by remember { mutableLongStateOf(0L) }
+    var feedScrollToTopNonce by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(uiState.currentMedia?.id, uiState.playbackMode) {
         if (uiState.currentMedia == null || uiState.playbackMode != PlaybackMode.MP4) {
             isManualLandscapeFullscreen = false
         }
+        isScrollFloatingMini = false
+        if (uiState.currentMedia != null) {
+            feedScrollToTopNonce += 1
+        }
     }
 
     val isFullBleedOverlay = (isInPipMode || isActiveLandscapeFullscreen) && uiState.currentMedia != null
-    val isMiniPlayerMode = !isFullBleedOverlay && (uiState.isMiniPlayer || uiState.activeTab != MainTab.EXPLORE)
+    val isMiniPlayerMode = !isFullBleedOverlay && (
+        uiState.isMiniPlayer ||
+            isScrollFloatingMini ||
+            uiState.activeTab != MainTab.EXPLORE
+        )
     var expandedPlayerHeightPx by remember { mutableStateOf(0) }
     val density = LocalDensity.current
-    val expandedPlayerHeightDp = if (
-        uiState.currentMedia != null &&
-        !isMiniPlayerMode &&
-        !isFullBleedOverlay &&
-        uiState.activeTab == MainTab.EXPLORE
-    ) {
-        with(density) { expandedPlayerHeightPx.toDp() }
-    } else {
-        0.dp
+    LaunchedEffect(uiState.currentMedia?.id, isMiniPlayerMode, isFullBleedOverlay) {
+        if (uiState.currentMedia == null || isMiniPlayerMode || isFullBleedOverlay) {
+            expandedPlayerHeightPx = 0
+        }
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -747,15 +786,18 @@ private fun TrickA4ifTubeApp(
             uiState.activeTab != MainTab.EXPLORE ||
             uiState.isSearchActive ||
             uiState.activeZoneId != "explore" ||
-            (uiState.currentMedia != null && !uiState.isMiniPlayer)
+            (uiState.currentMedia != null && !isMiniPlayerMode)
         )
 
     val handleTopBackAction: () -> Unit = {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             showSearchFilters -> showSearchFilters = false
-            // Minimize to live Mini-Player instead of closing so playback NEVER stops while checking other videos!
-            uiState.currentMedia != null && !uiState.isMiniPlayer -> viewModel.setMiniPlayer(true)
+            // Minimize to live Floating Mini-Player instead of closing so playback NEVER stops while checking other videos!
+            uiState.currentMedia != null && !isMiniPlayerMode -> {
+                isScrollFloatingMini = false
+                viewModel.setMiniPlayer(true)
+            }
             uiState.isSearchActive -> {
                 showSearchFilters = false
                 viewModel.clearSearch()
@@ -797,7 +839,10 @@ private fun TrickA4ifTubeApp(
                     onMovePlaylistItem = { pl, idx, dir -> viewModel.movePlaylistItem(pl, idx, dir) },
                     onRemovePlaylistItem = { viewModel.removeItemFromPlaylist(it) },
                     sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+                    sleepTimerEndOfVideo = uiState.sleepTimerEndOfVideo,
                     onSetSleepTimerMinutes = { viewModel.setSleepTimerMinutes(it) },
+                    onSetSleepTimerEndOfVideo = { viewModel.setSleepTimerEndOfVideo(it) },
+                    onExtendSleepTimer = { viewModel.extendSleepTimerMinutes(it) },
                     onUpdateAiConfig = { viewModel.updateAiConfig(it) },
                     onSendAiPrompt = { viewModel.sendAiPrompt(it) },
                     onCancelAiRequest = { viewModel.cancelAiRequest() },
@@ -824,6 +869,42 @@ private fun TrickA4ifTubeApp(
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isWideScreen = maxWidth >= 720.dp
+                // Cap expanded player to ~50% of screen height so other videos in the feed stay visible & clickable below
+                val maxExpandedPlayerHeightDp = (maxHeight * 0.50f).coerceIn(280.dp, 460.dp)
+                val rawExpandedPlayerHeightDp = if (
+                    uiState.currentMedia != null &&
+                    !isMiniPlayerMode &&
+                    !isFullBleedOverlay &&
+                    uiState.activeTab == MainTab.EXPLORE
+                ) {
+                    minOf(with(density) { expandedPlayerHeightPx.toDp() }, maxExpandedPlayerHeightDp)
+                } else {
+                    0.dp
+                }
+                val expandedPlayerHeightDp by animateDpAsState(
+                    targetValue = rawExpandedPlayerHeightDp,
+                    animationSpec = spring(stiffness = 520f),
+                    label = "expanded_player_spacer"
+                )
+                // Draggable floating mini-player offset (clamped strictly inside viewport bounds)
+                var floatingOffsetX by remember { mutableFloatStateOf(0f) }
+                var floatingOffsetY by remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(isMiniPlayerMode, uiState.currentMedia?.id, maxWidth, maxHeight) {
+                    if (!isMiniPlayerMode) {
+                        floatingOffsetX = 0f
+                        floatingOffsetY = 0f
+                    }
+                }
+                val maxWidthPx = with(density) { maxWidth.toPx() }
+                val maxHeightPx = with(density) { maxHeight.toPx() }
+                val floatingCardWidthPx = with(density) {
+                    (if (uiState.playbackMode == PlaybackMode.MP3) 320.dp else if (isWideScreen) 284.dp else 236.dp).toPx()
+                }
+                val floatingCardHeightPx = with(density) {
+                    (if (uiState.playbackMode == PlaybackMode.MP3) 82.dp else 196.dp).toPx()
+                }
+                val minFloatingX = -(maxWidthPx - floatingCardWidthPx - with(density) { 20.dp.toPx() }).coerceAtLeast(0f)
+                val minFloatingY = -(maxHeightPx - floatingCardHeightPx - with(density) { 140.dp.toPx() }).coerceAtLeast(0f)
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -903,7 +984,7 @@ private fun TrickA4ifTubeApp(
                                     uiState.isSearchActive ||
                                         uiState.activeTab != MainTab.EXPLORE ||
                                         uiState.activeZoneId != "explore" ||
-                                        (uiState.currentMedia != null && !uiState.isMiniPlayer)
+                                        (uiState.currentMedia != null && !isMiniPlayerMode)
                                     ),
                                 onBackClick = handleTopBackAction,
                                 onOpenDrawer = { scope.launch { drawerState.open() } }
@@ -1187,6 +1268,16 @@ private fun TrickA4ifTubeApp(
                                 }
                             }
 
+                            if (uiState.activeTab != MainTab.OFFLINE) {
+                                ActiveDownloadMiniBar(
+                                    queue = uiState.downloadQueue,
+                                    onPause = { viewModel.pauseDownload(it) },
+                                    onResume = { viewModel.resumeDownload(it) },
+                                    onCancel = { viewModel.cancelDownload(it) },
+                                    onOpenQueueTab = { viewModel.selectTab(MainTab.OFFLINE) }
+                                )
+                            }
+
                             AnimatedVisibility(
                                 visible = uiState.activeTab == MainTab.EXPLORE &&
                                     uiState.isSearchActive &&
@@ -1325,6 +1416,8 @@ private fun TrickA4ifTubeApp(
                                     onCyclePlaybackSpeed = { viewModel.cyclePlaybackSpeed() },
                                     cardVerifications = uiState.cardVerifications,
                                     onVerifyMovieCard = { viewModel.verifyCardMovie(it) },
+                                    reportedFakeVideoIds = uiState.reportedFakeVideoIds,
+                                    onReportFakeMovie = { viewModel.openReportFakeDialog(it) },
                                     onAskAiAboutVideo = { item ->
                                         viewModel.openFullScreenAi(
                                             "Tell me about \"${item.title}\" by ${item.channel} (https://www.youtube.com/watch?v=${item.id}) and suggest similar verified videos."
@@ -1332,7 +1425,23 @@ private fun TrickA4ifTubeApp(
                                     },
                                     welcomeMessageOverride = controllerConfig.welcomeMessage,
                                     topContentSpacerDp = expandedPlayerHeightDp,
-                                    bottomExtraPaddingDp = if (uiState.currentMedia != null && isMiniPlayerMode) 76.dp else 0.dp
+                                    bottomExtraPaddingDp = if (uiState.currentMedia != null && isMiniPlayerMode) 116.dp else 0.dp,
+                                    scrollToTopNonce = feedScrollToTopNonce,
+                                    onScrollAwayFromPlayerChanged = { scrolledAway ->
+                                        if (uiState.currentMedia == null || isFullBleedOverlay) {
+                                            isScrollFloatingMini = false
+                                        } else if (scrolledAway && !isScrollFloatingMini && !uiState.isMiniPlayer) {
+                                            isScrollFloatingMini = true
+                                            lastAutoFloatAtMs = SystemClock.elapsedRealtime()
+                                        } else if (
+                                            !scrolledAway &&
+                                            isScrollFloatingMini &&
+                                            !uiState.isMiniPlayer &&
+                                            SystemClock.elapsedRealtime() - lastAutoFloatAtMs > 500L
+                                        ) {
+                                            isScrollFloatingMini = false
+                                        }
+                                    }
                                 )
 
                                 MainTab.QUEUE -> Box(
@@ -1375,7 +1484,14 @@ private fun TrickA4ifTubeApp(
                                         onDeleteOffline = { entity -> viewModel.deleteOfflineItem(entity) },
                                         onDeleteMultipleOffline = { entities -> viewModel.deleteOfflineItems(entities) },
                                         onExportOffline = { entity -> viewModel.exportOfflineItem(entity) },
-                                        onExportLibraryBackup = { items -> viewModel.exportOfflineLibraryBackup(items) }
+                                        onExportLibraryBackup = { items -> viewModel.exportOfflineLibraryBackup(items) },
+                                        downloadQueue = uiState.downloadQueue,
+                                        onPauseDownload = { viewModel.pauseDownload(it) },
+                                        onResumeDownload = { viewModel.resumeDownload(it) },
+                                        onRetryDownload = { viewModel.retryDownload(it) },
+                                        onCancelDownload = { viewModel.cancelDownload(it) },
+                                        onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
+                                        onPlayCompletedDownload = { viewModel.playMedia(it) }
                                     )
                                 }
 
@@ -1420,11 +1536,18 @@ private fun TrickA4ifTubeApp(
                             val playerContainerModifier = when {
                                 isFullBleedOverlay -> Modifier.fillMaxSize()
                                 isMiniPlayerMode -> Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
+                                    .align(Alignment.BottomEnd)
+                                    .offset {
+                                        IntOffset(
+                                            floatingOffsetX.roundToInt(),
+                                            floatingOffsetY.roundToInt()
+                                        )
+                                    }
+                                    .padding(end = 10.dp, bottom = 10.dp)
                                 else -> Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
+                                    .heightIn(max = maxExpandedPlayerHeightDp)
                                     .onSizeChanged { size -> expandedPlayerHeightPx = size.height }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             }
@@ -1437,6 +1560,11 @@ private fun TrickA4ifTubeApp(
                                     features = features,
                                     sponsorSegments = uiState.sponsorSegments,
                                     sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+                                    sleepTimerEndOfVideo = uiState.sleepTimerEndOfVideo,
+                                    sleepTimerPauseTick = uiState.sleepTimerPauseTick,
+                                    onSetSleepTimerMinutes = { viewModel.setSleepTimerMinutes(it) },
+                                    onSetSleepTimerEndOfVideo = { viewModel.setSleepTimerEndOfVideo(it) },
+                                    onExtendSleepTimer = { viewModel.extendSleepTimerMinutes(it) },
                                     isInPipMode = isInPipMode,
                                     isMiniPlayer = isMiniPlayerMode,
                                     isFullscreenLandscape = !isInPipMode && isActiveLandscapeFullscreen,
@@ -1463,6 +1591,8 @@ private fun TrickA4ifTubeApp(
                                     onSummarizeVideo = { viewModel.summarizeCurrentVideo() },
                                     onToggleMovieVerifyExpanded = { viewModel.toggleMovieVerifyExpanded() },
                                     onRequestMovieVerify = { viewModel.verifyCurrentMovie(forceRefresh = true) },
+                                    isCurrentMediaReportedFake = activeMedia.id in uiState.reportedFakeVideoIds,
+                                    onReportFakeMovie = { viewModel.openReportFakeDialog(it) },
                                     onToggleFullscreenLandscape = { enter -> isManualLandscapeFullscreen = enter },
                                     onStartBackgroundPlay = triggerBackgroundPlay,
                                     onCycleFaceBlur = { viewModel.cycleFaceBlurMode() },
@@ -1474,18 +1604,30 @@ private fun TrickA4ifTubeApp(
                                     onVideoEnded = { viewModel.onVideoEnded() },
                                     onRetryStream = { viewModel.retryDirectStream(it) },
                                     onSilentRetryStream = { viewModel.retryDirectStream(it, silent = true) },
+                                    onFloatingDragDelta = { dx, dy ->
+                                        floatingOffsetX = (floatingOffsetX + dx).coerceIn(minFloatingX, 0f)
+                                        floatingOffsetY = (floatingOffsetY + dy).coerceIn(minFloatingY, 0f)
+                                    },
                                     onToggleMiniPlayer = {
                                         isManualLandscapeFullscreen = false
                                         if (isMiniPlayerMode) {
+                                            isScrollFloatingMini = false
+                                            floatingOffsetX = 0f
+                                            floatingOffsetY = 0f
+                                            feedScrollToTopNonce += 1
                                             viewModel.selectTab(MainTab.EXPLORE)
                                             viewModel.setMiniPlayer(false)
                                         } else {
+                                            isScrollFloatingMini = false
                                             viewModel.setMiniPlayer(true)
                                         }
                                     },
                                     onEnterSystemPip = onEnterSystemPip,
                                     onClosePlayer = {
                                         isManualLandscapeFullscreen = false
+                                        isScrollFloatingMini = false
+                                        floatingOffsetX = 0f
+                                        floatingOffsetY = 0f
                                         viewModel.closePlayer(stopBackgroundAudio = true)
                                     },
                                     onUpdateAbLoop = { a, b ->
@@ -1496,7 +1638,11 @@ private fun TrickA4ifTubeApp(
                                         it.equals(activeMedia.channel, ignoreCase = true)
                                     },
                                     onToggleSubscribeChannel = { viewModel.toggleSubscribeChannel(it) },
-                                    modifier = if (isFullBleedOverlay) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+                                    modifier = when {
+                                        isFullBleedOverlay -> Modifier.fillMaxSize()
+                                        isMiniPlayerMode -> Modifier
+                                        else -> Modifier.fillMaxWidth()
+                                    }
                                 )
                             }
                         }
@@ -1517,6 +1663,26 @@ private fun TrickA4ifTubeApp(
                 },
                 onCreateAndAdd = { name ->
                     viewModel.createPlaylist(name, target)
+                }
+            )
+        }
+
+        // Zero-Sign-In Community Fake Movie / Channel Report Dialog
+        uiState.reportFakeTarget?.let { target ->
+            val currentVerification = uiState.cardVerifications[target.id]
+                ?: uiState.movieVerificationState.takeIf { it.videoId == target.id }
+            CommunityFakeReportDialog(
+                item = target,
+                appLanguage = safety.appLanguage,
+                verificationState = currentVerification,
+                alreadyReported = target.id in uiState.reportedFakeVideoIds,
+                onDismiss = { viewModel.dismissReportFakeDialog() },
+                onSubmitReport = { reason, note, runReAudit ->
+                    viewModel.submitCommunityFakeReport(target, reason, note, runReAudit)
+                },
+                onTriggerReAudit = {
+                    viewModel.dismissReportFakeDialog()
+                    viewModel.verifyCardMovie(target, forceRefresh = true)
                 }
             )
         }

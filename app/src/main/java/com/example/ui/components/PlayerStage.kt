@@ -13,10 +13,13 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.NoiseSuppressor
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -64,16 +67,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
@@ -242,6 +251,11 @@ fun PlayerStage(
     features: AppFeatureFlags = AppFeatureFlags(),
     sponsorSegments: List<SponsorSegment> = emptyList(),
     sleepTimerRemainingSec: Int?,
+    sleepTimerEndOfVideo: Boolean = false,
+    sleepTimerPauseTick: Long = 0L,
+    onSetSleepTimerMinutes: (Int) -> Unit = {},
+    onSetSleepTimerEndOfVideo: (Boolean) -> Unit = {},
+    onExtendSleepTimer: (Int) -> Unit = {},
     isInPipMode: Boolean = false,
     isMiniPlayer: Boolean = false,
     isFullscreenLandscape: Boolean = false,
@@ -267,6 +281,8 @@ fun PlayerStage(
     onSummarizeVideo: () -> Unit = {},
     onToggleMovieVerifyExpanded: () -> Unit = {},
     onRequestMovieVerify: () -> Unit = {},
+    isCurrentMediaReportedFake: Boolean = false,
+    onReportFakeMovie: (MediaItem) -> Unit = {},
     onToggleFullscreenLandscape: (Boolean) -> Unit = {},
     onStartBackgroundPlay: ((MediaItem, Long) -> Unit)? = null,
     onCycleFaceBlur: () -> Unit = {},
@@ -279,6 +295,7 @@ fun PlayerStage(
     onRetryStream: (MediaItem) -> Unit,
     onSilentRetryStream: (MediaItem) -> Unit = onRetryStream,
     onToggleMiniPlayer: () -> Unit,
+    onFloatingDragDelta: ((Float, Float) -> Unit)? = null,
     onEnterSystemPip: (() -> Unit)? = null,
     onClosePlayer: () -> Unit,
     onUpdateAbLoop: (Int?, Int?) -> Unit,
@@ -343,7 +360,9 @@ fun PlayerStage(
         mutableStateOf(false)
     }
     var showAbLoopOverlay by remember { mutableStateOf(false) }
+    var showSleepTimerOverlay by remember { mutableStateOf(false) }
     var showDubbingPanel by remember { mutableStateOf(false) }
+    var playerHudFeedback by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var webReloadNonce by remember(currentMedia.id, currentMedia.source) { mutableIntStateOf(0) }
     var userRequestedSafeWebPlayer by remember(currentMedia.id, currentMedia.source) { mutableStateOf(false) }
     var hasIframeError by remember(currentMedia.id, currentMedia.source, webReloadNonce) {
@@ -406,6 +425,41 @@ fun PlayerStage(
         } else {
             nativePlayPauseToggleTick += 1L
         }
+    }
+
+    LaunchedEffect(sleepTimerPauseTick) {
+        if (sleepTimerPauseTick <= 0L) return@LaunchedEffect
+        if (playbackMode == PlaybackMode.MP3) {
+            if (backgroundPlayback.isPlaying) {
+                latestOnToggleBgPlayPause()
+            }
+        } else if (currentMedia.source == MediaSource.YOUTUBE) {
+            webPauseCommand = System.nanoTime() to true
+            isVideoPlaying = false
+        } else if (isVideoPlaying) {
+            nativePlayPauseToggleTick += 1L
+            isVideoPlaying = false
+        }
+        playerHudFeedback = System.nanoTime() to "Sleep Timer • Paused"
+    }
+
+    LaunchedEffect(playerHudFeedback?.first) {
+        if (playerHudFeedback == null) return@LaunchedEffect
+        delay(950L)
+        playerHudFeedback = null
+    }
+
+    fun triggerQuickSeek(deltaSec: Int) {
+        if (playbackMode == PlaybackMode.MP3) {
+            val targetMs = (backgroundPlayback.positionMs + deltaSec * 1000L).coerceAtLeast(0L)
+            BackgroundAudioController.seekTo(context, targetMs)
+        } else {
+            val targetSec = (currentPlaybackSec + deltaSec).coerceAtLeast(0)
+            currentPlaybackSec = targetSec
+            seekCommand = System.nanoTime() to targetSec
+        }
+        val label = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
+        playerHudFeedback = System.nanoTime() to label
     }
 
     LaunchedEffect(directStreamFailed, isDirectStreamLoading, hasIframeError, currentMedia.id, currentMedia.source) {
@@ -484,16 +538,19 @@ fun PlayerStage(
     }
 
     val dubSpeaker = remember(context) { VideoDubbingSpeaker(context) }
+    val isDubSpeaking by dubSpeaker.isSpeaking.collectAsStateWithLifecycle()
     DisposableEffect(dubSpeaker) {
         onDispose { dubSpeaker.shutdown() }
     }
 
     val isDubActive = autoDubState.language != DubbingLanguage.OFF
     val shouldSpeakDub = isDubActive && autoDubState.voiceEnabled
+    // Dynamically duck original audio during active dubbed speech and smoothly restore between cues
     val audioVolumePercent = when {
-        !shouldSpeakDub -> 100
+        !shouldSpeakDub || !isVideoPlaying -> 100
         autoDubState.muteOriginalAudio -> 0
-        else -> 14
+        isDubSpeaking -> 8
+        else -> 78
     }
 
     LaunchedEffect(currentPlaybackSec, sponsorSegments, safety.autoSponsorSkip) {
@@ -798,53 +855,228 @@ fun PlayerStage(
         }
     }
 
-    // YouTube-style Live Docked Mini-Player Bar: keeps active video/MP3 running uninterrupted
-    // while user scrolls, searches, or checks other videos across the entire app!
+    // Floating Mini-Player Mode: draggable live PiP-style video card (MP4) or floating audio capsule (MP3)
+    // Automatically floats when scrolling away from the active video or when minimized/browsing tabs!
     if (isCompactMiniMode) {
         val miniIsPlaying = if (playbackMode == PlaybackMode.MP3) {
             backgroundPlayback.isPlaying
         } else {
             isVideoPlaying
         }
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                    RoundedCornerShape(14.dp)
+        val toggleMiniPlayPause: () -> Unit = {
+            if (playbackMode == PlaybackMode.MP3) {
+                onToggleBgPlayPause()
+            } else if (currentMedia.source == MediaSource.YOUTUBE) {
+                val nextPaused = isVideoPlaying
+                webPauseCommand = System.nanoTime() to nextPaused
+                isVideoPlaying = !nextPaused
+            } else {
+                nativePlayPauseToggleTick += 1L
+            }
+        }
+        val dragModifier = Modifier.pointerInput(currentMedia.id, onFloatingDragDelta != null) {
+            if (onFloatingDragDelta != null) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onFloatingDragDelta(dragAmount.x, dragAmount.y)
+                }
+            } else {
+                var dragTotal = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onDragEnd = {
+                        if (dragTotal < -42f) {
+                            onToggleMiniPlayer()
+                        }
+                        dragTotal = 0f
+                    },
+                    onDragCancel = { dragTotal = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragTotal += dragAmount
+                    }
                 )
-                .clickable(onClick = onToggleMiniPlayer)
-                .testTag("live_docked_mini_player"),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            tonalElevation = 8.dp,
-            shadowElevation = 6.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp),
-                verticalAlignment = Alignment.CenterVertically
+            }
+        }
+
+        if (playbackMode == PlaybackMode.MP4) {
+            val floatingWidth = if (configuration.screenWidthDp >= 600) 284.dp else 236.dp
+            Surface(
+                modifier = modifier
+                    .width(floatingWidth)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(
+                        1.5.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .then(dragModifier)
+                    .testTag("live_docked_mini_player"),
+                color = Color(0xF511131C),
+                tonalElevation = 10.dp,
+                shadowElevation = 14.dp
             ) {
-                if (playbackMode == PlaybackMode.MP4) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Subtle top drag handle strip
                     Box(
                         modifier = Modifier
-                            .width(112.dp)
-                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .background(Color(0xFF0A0C12))
+                            .padding(vertical = 5.dp)
+                            .testTag("floating_mini_player_drag_handle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.34f))
+                        )
+                    }
+
+                    // Live 16:9 video preview with overlay Expand & Close corner controls
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
                             .background(Color.Black),
                         contentAlignment = Alignment.Center
                     ) {
                         liveMp4MediaSurface(true)
-                        // Transparent click catcher over mini preview so tapping expands cleanly
+                        // Transparent click catcher over preview so tapping expands cleanly
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clickable(onClick = onToggleMiniPlayer)
                         )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xAA000000)
+                            ) {
+                                IconButton(
+                                    onClick = onToggleMiniPlayer,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("mini_player_expand_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = "Expand floating video player",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xAA000000)
+                            ) {
+                                IconButton(
+                                    onClick = onClosePlayer,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("mini_player_close_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Close floating video player",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else {
+
+                    // Compact bottom bar with title, Play/Pause, and Next
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onToggleMiniPlayer)
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = currentMedia.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${currentMedia.channel} • ${if (miniIsPlaying) "Playing" else "Paused"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        IconButton(
+                            onClick = toggleMiniPlayPause,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("mini_player_play_pause_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (miniIsPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onNext,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("mini_player_next_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = stringResource(R.string.cd_next),
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // MP3 Floating Audio Capsule
+            Surface(
+                modifier = modifier
+                    .widthIn(min = 260.dp, max = 356.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(
+                        1.5.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .then(dragModifier)
+                    .clickable(onClick = onToggleMiniPlayer)
+                    .testTag("live_docked_mini_player"),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                tonalElevation = 10.dp,
+                shadowElevation = 12.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
                             .padding(start = 10.dp)
@@ -869,98 +1101,90 @@ fun PlayerStage(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = currentMedia.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (playbackMode == PlaybackMode.MP3) {
-                            val st = when {
-                                backgroundPlayback.isPreparing -> "Connecting MP3…"
-                                backgroundPlayback.isPlaying -> "MP3 Playing • Tap to open"
-                                else -> "MP3 Paused • Tap to open"
-                            }
-                            "${currentMedia.channel} • $st"
-                        } else {
-                            "${currentMedia.channel} • ${if (miniIsPlaying) "Playing" else "Paused"} • Tap to expand"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        if (playbackMode == PlaybackMode.MP3) {
-                            onToggleBgPlayPause()
-                        } else if (currentMedia.source == MediaSource.YOUTUBE) {
-                            val nextPaused = isVideoPlaying
-                            webPauseCommand = System.nanoTime() to nextPaused
-                            isVideoPlaying = !nextPaused
-                        } else {
-                            nativePlayPauseToggleTick += 1L
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = currentMedia.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val st = when {
+                            backgroundPlayback.isPreparing -> "Connecting MP3…"
+                            backgroundPlayback.isPlaying -> "MP3 Playing • Tap to open"
+                            else -> "MP3 Paused • Tap to open"
                         }
-                    },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("mini_player_play_pause_btn")
-                ) {
-                    Icon(
-                        imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (miniIsPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                        Text(
+                            text = "${currentMedia.channel} • $st",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                IconButton(
-                    onClick = onNext,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("mini_player_next_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                    IconButton(
+                        onClick = toggleMiniPlayPause,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("mini_player_play_pause_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (miniIsPlaying) "Pause" else "Play",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
-                IconButton(
-                    onClick = onClosePlayer,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("mini_player_close_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close player",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .testTag("mini_player_next_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = stringResource(R.string.cd_next),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onClosePlayer,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .testTag("mini_player_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close player",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
         return
     }
 
+    var minimizeDragOffsetPx by remember(currentMedia.id, isCompactMiniMode) {
+        mutableFloatStateOf(0f)
+    }
     val containerModifier = if (isFullBleedVideo) {
         modifier.fillMaxSize().background(Color.Black)
     } else {
         modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                translationY = minimizeDragOffsetPx.coerceIn(0f, 160f)
+            }
             .clip(RoundedCornerShape(14.dp))
             .border(
                 1.dp,
@@ -981,7 +1205,7 @@ fun PlayerStage(
                 } else if (playbackMode == PlaybackMode.MP3) {
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 248.dp)
+                        .heightIn(min = 196.dp, max = 236.dp)
                         .background(Color(0xFF0A0D16))
                 } else {
                     Modifier
@@ -1801,6 +2025,31 @@ fun PlayerStage(
                     }
                 }
 
+                // YouTube-style Top-Left Minimize Down button right on the video stage
+                if (!isFullBleedVideo && !isInPipMode) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x8A000000),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = onToggleMiniPlayer,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("player_overlay_minimize_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Minimize video to mini-player",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (isFullscreenLandscape && !isInPipMode && playbackMode == PlaybackMode.MP4) {
                     Surface(
                         shape = CircleShape,
@@ -1824,11 +2073,13 @@ fun PlayerStage(
                     }
                 }
 
+                val isSleepTimerActive = sleepTimerRemainingSec != null || sleepTimerEndOfVideo
                 if (
                     !isInPipMode &&
                     !showAbLoopOverlay &&
+                    !showSleepTimerOverlay &&
                     embedError == null &&
-                    (isAbLoopActive || sleepTimerRemainingSec != null)
+                    (isAbLoopActive || isSleepTimerActive)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1836,21 +2087,38 @@ fun PlayerStage(
                             .padding(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (sleepTimerRemainingSec != null) {
+                        if (isSleepTimerActive) {
                             Surface(
                                 color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.92f),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("sleep_timer_badge")
+                                modifier = Modifier
+                                    .clickable { showSleepTimerOverlay = true }
+                                    .testTag("sleep_timer_badge")
                             ) {
-                                Text(
-                                    text = "Sleep ${
-                                        MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong())
-                                    }",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bedtime,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (sleepTimerEndOfVideo) {
+                                            stringResource(R.string.sleep_timer_active_end_video)
+                                        } else {
+                                            "Sleep ${
+                                                MediaApiClient.formatDuration((sleepTimerRemainingSec ?: 0).toLong())
+                                            }"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                         if (isAbLoopActive) {
@@ -1889,6 +2157,33 @@ fun PlayerStage(
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
+                    visible = !isInPipMode && playerHudFeedback != null && embedError == null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC090910),
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .testTag("player_hud_feedback_pill")
+                    ) {
+                        Text(
+                            text = playerHudFeedback?.second.orEmpty(),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
                     visible = !isInPipMode && showAbLoopOverlay && embedError == null,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -1904,6 +2199,32 @@ fun PlayerStage(
                             seekCommand = System.nanoTime() to targetSec
                         },
                         onClose = { showAbLoopOverlay = false }
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isInPipMode && showSleepTimerOverlay && embedError == null,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(10.dp)
+                ) {
+                    SleepTimerOverlayCard(
+                        remainingSec = sleepTimerRemainingSec,
+                        endOfVideo = sleepTimerEndOfVideo,
+                        onSetMinutes = { mins ->
+                            onSetSleepTimerMinutes(mins)
+                            playerHudFeedback = System.nanoTime() to (if (mins > 0) "Sleep ${mins}m" else "Sleep Off")
+                        },
+                        onSetEndOfVideo = { enabled ->
+                            onSetSleepTimerEndOfVideo(enabled)
+                            playerHudFeedback = System.nanoTime() to (if (enabled) "Sleep: End of video" else "Sleep Off")
+                        },
+                        onExtend5Min = {
+                            onExtendSleepTimer(5)
+                            playerHudFeedback = System.nanoTime() to "Sleep +5m"
+                        },
+                        onClose = { showSleepTimerOverlay = false }
                     )
                 }
 
@@ -2034,8 +2355,67 @@ fun PlayerStage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                // Swipe-down drag handle pill (YouTube-style collapse into live mini-player)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .background(Color.Black)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .pointerInput(currentMedia.id) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (minimizeDragOffsetPx > 72f) {
+                                        minimizeDragOffsetPx = 0f
+                                        onToggleMiniPlayer()
+                                    } else {
+                                        minimizeDragOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = { minimizeDragOffsetPx = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    minimizeDragOffsetPx = (minimizeDragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                }
+                            )
+                        }
+                        .clickable(onClick = onToggleMiniPlayer)
+                        .padding(top = 6.dp, bottom = 2.dp)
+                        .testTag("player_drag_minimize_handle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF4B5563))
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .pointerInput(currentMedia.id) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (minimizeDragOffsetPx > 84f) {
+                                        minimizeDragOffsetPx = 0f
+                                        onToggleMiniPlayer()
+                                    } else {
+                                        minimizeDragOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = { minimizeDragOffsetPx = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount > 0f || minimizeDragOffsetPx > 0f) {
+                                        minimizeDragOffsetPx = (minimizeDragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                    }
+                                }
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
@@ -2129,9 +2509,11 @@ fun PlayerStage(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(
                             onClick = onToggleMiniPlayer,
@@ -2155,7 +2537,12 @@ fun PlayerStage(
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = onCyclePlaybackSpeed)
+                                .clickable {
+                                    val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                    val nextSpeed = steps.firstOrNull { it > safety.playbackSpeed + 0.01f } ?: steps.first()
+                                    playerHudFeedback = System.nanoTime() to "${nextSpeed}x"
+                                    onCyclePlaybackSpeed()
+                                }
                                 .testTag("player_speed_pill")
                         ) {
                             Box(
@@ -2176,7 +2563,72 @@ fun PlayerStage(
                         }
 
                         IconButton(
-                            onClick = { showAbLoopOverlay = !showAbLoopOverlay },
+                            onClick = { triggerQuickSeek(-10) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16161D))
+                                .testTag("player_seek_back_10_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay10,
+                                contentDescription = stringResource(R.string.cd_seek_back_10),
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { triggerQuickSeek(10) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16161D))
+                                .testTag("player_seek_forward_10_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Forward10,
+                                contentDescription = stringResource(R.string.cd_seek_forward_10),
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        val sleepActive = sleepTimerRemainingSec != null || sleepTimerEndOfVideo
+                        IconButton(
+                            onClick = {
+                                showAbLoopOverlay = false
+                                showSleepTimerOverlay = !showSleepTimerOverlay
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (showSleepTimerOverlay || sleepActive) {
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.24f)
+                                    } else {
+                                        Color(0xFF16161D)
+                                    }
+                                )
+                                .testTag("player_sleep_timer_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bedtime,
+                                contentDescription = stringResource(R.string.cd_sleep_timer),
+                                tint = if (showSleepTimerOverlay || sleepActive) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                showSleepTimerOverlay = false
+                                showAbLoopOverlay = !showAbLoopOverlay
+                            },
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
@@ -2211,19 +2663,8 @@ fun PlayerStage(
                             )
                         }
 
-                        Spacer(Modifier.weight(1f))
-
                         IconButton(
-                            onClick = {
-                                if (
-                                    onEnterSystemPip != null &&
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                                ) {
-                                    onEnterSystemPip()
-                                } else {
-                                    onToggleMiniPlayer()
-                                }
-                            },
+                            onClick = onToggleMiniPlayer,
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
@@ -2231,11 +2672,29 @@ fun PlayerStage(
                                 .testTag("player_mini_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.PictureInPictureAlt,
+                                imageVector = Icons.Filled.KeyboardArrowDown,
                                 contentDescription = stringResource(R.string.cd_mini_player),
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
+                        }
+
+                        if (onEnterSystemPip != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            IconButton(
+                                onClick = onEnterSystemPip,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF16161D))
+                                    .testTag("player_system_pip_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PictureInPictureAlt,
+                                    contentDescription = "System Picture-in-Picture",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         if (playbackMode == PlaybackMode.MP4) {
@@ -2951,7 +3410,143 @@ fun PlayerStage(
                     appLanguage = safety.appLanguage,
                     onToggleExpanded = onToggleMovieVerifyExpanded,
                     onRequestVerify = onRequestMovieVerify,
+                    isReportedFake = isCurrentMediaReportedFake,
+                    onReportFake = { onReportFakeMovie(currentMedia) },
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SleepTimerOverlayCard(
+    remainingSec: Int?,
+    endOfVideo: Boolean,
+    onSetMinutes: (Int) -> Unit,
+    onSetEndOfVideo: (Boolean) -> Unit,
+    onExtend5Min: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xEB0B0B12),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
+                RoundedCornerShape(14.dp)
+            )
+            .testTag("sleep_timer_overlay")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bedtime,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = buildString {
+                            append(stringResource(R.string.sleep_timer_title))
+                            if (endOfVideo) {
+                                append(" • ")
+                                append(stringResource(R.string.sleep_timer_end_of_video))
+                            } else if (remainingSec != null) {
+                                append(" • ")
+                                append(MediaApiClient.formatDuration(remainingSec.toLong()))
+                            }
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (remainingSec != null) {
+                        TextButton(
+                            onClick = onExtend5Min,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("sleep_timer_extend_5m_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sleep_timer_extend_5m),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_close_sleep_timer),
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val offSelected = remainingSec == null && !endOfVideo
+                FilterChip(
+                    selected = offSelected,
+                    onClick = { onSetMinutes(0) },
+                    label = { Text(stringResource(R.string.sleep_timer_off), style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier.testTag("player_sleep_opt_0")
+                )
+                listOf(15, 30, 45, 60).forEach { mins ->
+                    val selected = !endOfVideo && remainingSec != null && when (mins) {
+                        15 -> remainingSec in 1..900
+                        30 -> remainingSec in 901..1800
+                        45 -> remainingSec in 1801..2700
+                        else -> remainingSec > 2700
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSetMinutes(mins) },
+                        label = { Text("${mins}m", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("player_sleep_opt_$mins")
+                    )
+                }
+                FilterChip(
+                    selected = endOfVideo,
+                    onClick = { onSetEndOfVideo(!endOfVideo) },
+                    label = { Text(stringResource(R.string.sleep_timer_end_of_video), style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier.testTag("player_sleep_opt_end_video")
                 )
             }
         }
@@ -3251,7 +3846,9 @@ private fun YouTubeWebPlayer(
     val isWatchFallbackMode = remember(videoId, reloadNonce) { AtomicBoolean(false) }
     val safeVideoId = remember(videoId) { videoId.replace(Regex("[^a-zA-Z0-9_-]"), "") }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val tagKey = "${safeVideoId}_${reloadNonce}_$startPositionSec"
+    // Freeze initial start position per video/reload so playback progress ticks NEVER trigger a WebView reload!
+    val initialStartSec = remember(safeVideoId, reloadNonce) { startPositionSec.coerceAtLeast(0) }
+    val tagKey = "${safeVideoId}_$reloadNonce"
 
     val latestOnTimeUpdate by rememberUpdatedState(onTimeUpdate)
     val latestOnPlayStateChanged by rememberUpdatedState(onPlayStateChanged)
@@ -3282,12 +3879,12 @@ private fun YouTubeWebPlayer(
         }
     }
 
-    val embedHtml = remember(safeVideoId, reloadNonce, safety.hdClarity, startPositionSec) {
+    val embedHtml = remember(safeVideoId, reloadNonce, safety.hdClarity) {
         buildAdShieldedYouTubeHtml(
             videoId = safeVideoId,
             hdClarity = safety.hdClarity,
             playbackSpeed = safety.playbackSpeed,
-            startPositionSec = startPositionSec
+            startPositionSec = initialStartSec
         )
     }
 
@@ -3468,7 +4065,7 @@ private fun YouTubeWebPlayer(
                                 abLoopA = latestSafety.abLoopA ?: -1,
                                 abLoopB = latestSafety.abLoopB ?: -1,
                                 volumePercent = latestVolumePercent,
-                                startPositionSec = startPositionSec
+                                startPositionSec = initialStartSec
                             )
                             runCatching { view?.evaluateJavascript(js, null) }
                         }
@@ -3813,11 +4410,10 @@ private fun buildAdShieldedYouTubeHtml(
     startPositionSec: Int = 0
 ): String {
     val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
-    val quality = if (hdClarity) "hd1080" else "large"
     val startParam = if (startPositionSec > 0) "&start=$startPositionSec" else ""
     val encodedOrigin = "https%3A%2F%2Ftrick-a4if.vercel.app"
     val iframeSrc =
-        "https://www.youtube.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&vq=$quality$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin"
+        "https://www.youtube.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin"
     return """
         <!doctype html>
         <html>
@@ -3979,7 +4575,7 @@ private fun buildAdShieldedYouTubeHtml(
                         } catch (err) {}
                         var hostDiv = document.getElementById('tricka4if-yt-iframe-host');
                         if (hostDiv) {
-                          hostDiv.innerHTML = '<iframe id="yt-embed-frame" src="https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&vq=$quality$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+                          hostDiv.innerHTML = '<iframe id="yt-embed-frame" src="https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
                           bindPlayer('yt-embed-frame', 'https://www.youtube-nocookie.com');
                           return;
                         }
@@ -4083,16 +4679,65 @@ private fun NativeDspMediaPlayer(
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var equalizer by remember(media.id, dataSource) { mutableStateOf<Equalizer?>(null) }
     var enhancer by remember(media.id, dataSource) { mutableStateOf<LoudnessEnhancer?>(null) }
+    var noiseSuppressor by remember(media.id, dataSource) { mutableStateOf<NoiseSuppressor?>(null) }
     var isPrepared by remember(media.id, dataSource) { mutableStateOf(false) }
     var isPlaying by remember(media.id, dataSource) { mutableStateOf(false) }
     var isBuffering by remember(media.id, dataSource) { mutableStateOf(false) }
     var durationMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var positionMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var sliderProgress by remember(media.id, dataSource) { mutableFloatStateOf(0f) }
+    var isUserScrubbing by remember(media.id, dataSource) { mutableStateOf(false) }
+    var seekGuardUntilMs by remember(media.id, dataSource) { mutableLongStateOf(0L) }
     var videoAspectRatio by remember(media.id, dataSource) { mutableFloatStateOf(0f) }
     var appliedInitialSeek by remember(media.id, dataSource) { mutableStateOf(false) }
     // Preserves playback position seamlessly across mid-video mirror failovers
     var resumePositionMs by remember(media.id) { mutableStateOf(media.startPositionMs.coerceAtLeast(0L)) }
+
+    fun seekMediaPlayerAccurate(mp: MediaPlayer, targetMs: Int) {
+        val clamped = targetMs.coerceAtLeast(0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mp.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST)
+        } else {
+            mp.seekTo(clamped)
+        }
+    }
+
+    fun performAccurateSeek(mp: MediaPlayer, targetMs: Int) {
+        val maxMs = if (durationMs > 0) durationMs else targetMs.coerceAtLeast(0)
+        val clamped = targetMs.coerceIn(0, maxMs)
+        seekGuardUntilMs = SystemClock.elapsedRealtime() + 900L
+        runCatching { seekMediaPlayerAccurate(mp, clamped) }
+        positionMs = clamped
+        resumePositionMs = clamped.toLong()
+        if (durationMs > 0) {
+            sliderProgress = (clamped.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        }
+        latestOnTimeUpdate(clamped / 1000)
+    }
+
+    fun toggleNativePlayPause() {
+        val mp = player ?: return
+        if (!isPrepared) return
+        val nextPlaying = !isPlaying
+        isPlaying = nextPlaying
+        runCatching {
+            if (!nextPlaying) {
+                mp.pause()
+            } else {
+                mp.start()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val targetSpeed = latestSafety.playbackSpeed.coerceIn(0.5f, 2.0f)
+                    if (abs(targetSpeed - 1.0f) > 0.01f) {
+                        runCatching {
+                            if (abs(mp.playbackParams.speed - targetSpeed) > 0.01f) {
+                                mp.playbackParams = PlaybackParams().setSpeed(targetSpeed)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val faceBlurEngine = remember { FaceGenderBlurEngine() }
     DisposableEffect(faceBlurEngine) {
@@ -4160,32 +4805,15 @@ private fun NativeDspMediaPlayer(
 
     LaunchedEffect(seekCommand) {
         val target = seekCommand?.second ?: return@LaunchedEffect
-        runCatching {
-            player?.seekTo(target * 1000)
-            positionMs = target * 1000
-            onTimeUpdate(target)
+        val mp = player ?: return@LaunchedEffect
+        if (isPrepared) {
+            performAccurateSeek(mp, target * 1000)
         }
     }
 
     LaunchedEffect(externalPlayPauseToggleTick) {
         if (externalPlayPauseToggleTick <= 0L) return@LaunchedEffect
-        val mp = player ?: return@LaunchedEffect
-        runCatching {
-            if (mp.isPlaying) {
-                mp.pause()
-                isPlaying = false
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    runCatching {
-                        mp.playbackParams = PlaybackParams().setSpeed(
-                            latestSafety.playbackSpeed.coerceIn(0.5f, 2.0f)
-                        )
-                    }
-                }
-                mp.start()
-                isPlaying = true
-            }
-        }
+        toggleNativePlayPause()
     }
 
     LaunchedEffect(
@@ -4193,6 +4821,7 @@ private fun NativeDspMediaPlayer(
         isPrepared,
         equalizer,
         enhancer,
+        noiseSuppressor,
         safety.eqPreset,
         safety.noiseFilter,
         safety.audioBoost,
@@ -4200,7 +4829,7 @@ private fun NativeDspMediaPlayer(
     ) {
         val mp = player ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
-        applyNativeDsp(equalizer, enhancer, safety)
+        applyNativeDsp(equalizer, enhancer, noiseSuppressor, safety)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isPlaying) {
             runCatching {
                 val targetSpeed = safety.playbackSpeed.coerceIn(0.5f, 2.0f)
@@ -4234,7 +4863,8 @@ private fun NativeDspMediaPlayer(
         var stalledTicks = 0
         while (true) {
             val mp = player
-            if (mp != null) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (mp != null && !isUserScrubbing && nowMs >= seekGuardUntilMs) {
                 val pos = runCatching { mp.currentPosition }.getOrDefault(positionMs)
                 val dur = runCatching { mp.duration }.getOrDefault(durationMs)
                 positionMs = pos
@@ -4269,7 +4899,7 @@ private fun NativeDspMediaPlayer(
                 val a = safety.abLoopA
                 val b = safety.abLoopB
                 if (a != null && b != null && b > a && pos >= b * 1000) {
-                    runCatching { mp.seekTo(a * 1000) }
+                    performAccurateSeek(mp, a * 1000)
                 }
             }
             delay(350)
@@ -4279,7 +4909,7 @@ private fun NativeDspMediaPlayer(
     // Prepare timeout watchdog: never let MediaPlayer.prepareAsync() hang indefinitely on a slow/dead mirror
     LaunchedEffect(media.id, dataSource, candidateIdx, isPrepared) {
         if (isPrepared || dataSource.isBlank()) return@LaunchedEffect
-        delay(9500L)
+        delay(7000L)
         if (!isPrepared) {
             latestOnPreparedChanged(false)
             advanceToNextUntestedCandidate("Stream timed out. Tap Retry Stream or MP3 Audio.")
@@ -4324,6 +4954,10 @@ private fun NativeDspMediaPlayer(
             )
 
             val preloadCap = if (isAudioOnly) 192 * 1024 else AudioStreamPreloader.VIDEO_PRELOAD_BUFFER_BYTES
+            fun needsChunkedProxyFor(candidateUrl: String): Boolean = isAudioOnly || (
+                candidateUrl.contains("/api/yt?action=proxy", ignoreCase = true) &&
+                    !candidateUrl.contains("workers.dev", ignoreCase = true)
+                )
             val winner: RaceWin? = withContext(Dispatchers.IO) {
                 if (batchIndices.size <= 1) {
                     val u = resolvedUrl
@@ -4344,11 +4978,13 @@ private fun NativeDspMediaPlayer(
                         }.getOrDefault(false)
                         if (ok) RaceWin(candidateIdx, u, ua, true, null) else null
                     } else {
+                        // Direct video streams hand off straight to MediaPlayer — use fast 1KB probe instead of downloading & discarding hundreds of KB!
+                        val probeBytes = if (needsChunkedProxyFor(u)) preloadCap else 1024
                         val preload = AudioStreamPreloader.preloadHead(
                             client = preloadHttpClient,
                             url = u,
                             userAgent = ua,
-                            preloadBytes = preloadCap,
+                            preloadBytes = probeBytes,
                             mediaId = media.id
                         )
                         if (preload.ok) RaceWin(candidateIdx, u, ua, false, preload) else null
@@ -4378,11 +5014,12 @@ private fun NativeDspMediaPlayer(
                                     }.getOrDefault(false)
                                     if (ok) RaceWin(idx, u, ua, true, null) else null
                                 } else {
+                                    val probeBytes = if (needsChunkedProxyFor(u)) preloadCap else 1024
                                     val preload = AudioStreamPreloader.preloadHead(
                                         client = preloadHttpClient,
                                         url = u,
                                         userAgent = ua,
-                                        preloadBytes = preloadCap,
+                                        preloadBytes = probeBytes,
                                         mediaId = media.id
                                     )
                                     if (preload.ok) RaceWin(idx, u, ua, false, preload) else null
@@ -4491,9 +5128,19 @@ private fun NativeDspMediaPlayer(
                     val boost = LoudnessEnhancer(readyPlayer.audioSessionId).apply {
                         enabled = true
                     }
+                    val ns = if (NoiseSuppressor.isAvailable()) {
+                        runCatching {
+                            NoiseSuppressor.create(readyPlayer.audioSessionId)?.apply {
+                                enabled = latestSafety.noiseFilter
+                            }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
                     equalizer = eq
                     enhancer = boost
-                    applyNativeDsp(eq, boost, latestSafety)
+                    noiseSuppressor = ns
+                    applyNativeDsp(eq, boost, ns, latestSafety)
                 }
                 val targetResumeMs = maxOf(media.startPositionMs, resumePositionMs)
                 if (
@@ -4502,11 +5149,7 @@ private fun NativeDspMediaPlayer(
                     (durationMs <= 0 || targetResumeMs < durationMs)
                 ) {
                     appliedInitialSeek = true
-                    runCatching {
-                        readyPlayer.seekTo(targetResumeMs.toInt())
-                        positionMs = targetResumeMs.toInt()
-                        latestOnTimeUpdate((targetResumeMs / 1000L).toInt())
-                    }
+                    performAccurateSeek(readyPlayer, targetResumeMs.toInt())
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     val targetSpeed = latestSafety.playbackSpeed.coerceIn(0.5f, 2.0f)
@@ -4592,6 +5235,7 @@ private fun NativeDspMediaPlayer(
             latestOnPreparedChanged(false)
             runCatching { equalizer?.release() }
             runCatching { enhancer?.release() }
+            runCatching { noiseSuppressor?.release() }
             runCatching {
                 player?.setSurface(null)
                 if (player?.isPlaying == true) player?.stop()
@@ -4600,6 +5244,7 @@ private fun NativeDspMediaPlayer(
             runCatching { activePrebufferedSource?.close() }
             equalizer = null
             enhancer = null
+            noiseSuppressor = null
             player = null
             activePrebufferedSource = null
         }
@@ -4785,16 +5430,12 @@ private fun NativeDspMediaPlayer(
                             },
                             onDoubleTap = { offset ->
                                 val mp = player ?: return@detectTapGestures
+                                if (!isPrepared) return@detectTapGestures
                                 val isLeft = offset.x < size.width / 2f
                                 val stepMs = if (isLeft) -10_000 else 10_000
                                 val maxMs = if (durationMs > 0) durationMs else positionMs + 10_000
                                 val target = (positionMs + stepMs).coerceIn(0, maxMs)
-                                runCatching { mp.seekTo(target) }
-                                positionMs = target
-                                if (durationMs > 0) {
-                                    sliderProgress = (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                                }
-                                latestOnTimeUpdate(target / 1000)
+                                performAccurateSeek(mp, target)
                                 val newSide = if (isLeft) -1 else 1
                                 doubleTapSeekDelta = if (doubleTapSide == newSide) {
                                     doubleTapSeekDelta + (if (isLeft) -10 else 10)
@@ -4922,6 +5563,18 @@ private fun NativeDspMediaPlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.36f))
+                    .then(
+                        if (!isAudioOnly && isPlaying) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                showHud = false
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 // Stream routing, ad-blocking, and multi-layer source failover stay 100% silent in the background
                 @Suppress("UNUSED_EXPRESSION")
@@ -4936,11 +5589,9 @@ private fun NativeDspMediaPlayer(
                     IconButton(
                         onClick = {
                             val mp = player ?: return@IconButton
+                            if (!isPrepared) return@IconButton
                             val target = (positionMs - 10_000).coerceAtLeast(0)
-                            runCatching { mp.seekTo(target) }
-                            positionMs = target
-                            if (durationMs > 0) sliderProgress = (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                            latestOnTimeUpdate(target / 1000)
+                            performAccurateSeek(mp, target)
                             hudInteractionTick += 1
                         },
                         modifier = Modifier
@@ -4959,26 +5610,10 @@ private fun NativeDspMediaPlayer(
 
                     IconButton(
                         onClick = {
-                            val mp = player ?: return@IconButton
-                            runCatching {
-                                if (mp.isPlaying) {
-                                    mp.pause()
-                                    isPlaying = false
-                                } else {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                        runCatching {
-                                            mp.playbackParams =
-                                                PlaybackParams().setSpeed(
-                                                    safety.playbackSpeed.coerceIn(0.5f, 2.0f)
-                                                )
-                                        }
-                                    }
-                                    mp.start()
-                                    isPlaying = true
-                                }
-                            }
+                            toggleNativePlayPause()
                             hudInteractionTick += 1
                         },
+                        enabled = isPrepared,
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
@@ -5002,12 +5637,10 @@ private fun NativeDspMediaPlayer(
                     IconButton(
                         onClick = {
                             val mp = player ?: return@IconButton
+                            if (!isPrepared) return@IconButton
                             val maxMs = if (durationMs > 0) durationMs else positionMs + 10_000
                             val target = (positionMs + 10_000).coerceAtMost(maxMs)
-                            runCatching { mp.seekTo(target) }
-                            positionMs = target
-                            if (durationMs > 0) sliderProgress = (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                            latestOnTimeUpdate(target / 1000)
+                            performAccurateSeek(mp, target)
                             hudInteractionTick += 1
                         },
                         modifier = Modifier
@@ -5052,14 +5685,21 @@ private fun NativeDspMediaPlayer(
                     Slider(
                         value = sliderProgress,
                         onValueChange = { frac ->
+                            isUserScrubbing = true
                             sliderProgress = frac
                             hudInteractionTick += 1
                             if (durationMs > 0) {
-                                val target = (frac * durationMs).toInt()
-                                runCatching { player?.seekTo(target) }
-                                positionMs = target
-                                latestOnTimeUpdate(target / 1000)
+                                positionMs = (frac * durationMs).toInt()
                             }
+                        },
+                        onValueChangeFinished = {
+                            val mp = player
+                            if (mp != null && isPrepared && durationMs > 0) {
+                                val target = (sliderProgress * durationMs).toInt()
+                                performAccurateSeek(mp, target)
+                            }
+                            isUserScrubbing = false
+                            hudInteractionTick += 1
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = MaterialTheme.colorScheme.primary,
@@ -5148,8 +5788,14 @@ private fun NativeDspMediaPlayer(
 private fun applyNativeDsp(
     equalizer: Equalizer?,
     enhancer: LoudnessEnhancer?,
+    noiseSuppressor: NoiseSuppressor?,
     safety: SafetySettings
 ) {
+    runCatching {
+        if (noiseSuppressor != null) {
+            noiseSuppressor.enabled = safety.noiseFilter
+        }
+    }
     runCatching {
         if (equalizer != null) {
             val bands = equalizer.numberOfBands.toInt()
@@ -5173,8 +5819,17 @@ private fun applyNativeDsp(
                     EqPreset.BASS -> if (ratio < 0.35f) 0.75f else 0.05f
                     EqPreset.NIGHT -> if (ratio < 0.3f || ratio > 0.75f) -0.35f else 0.2f
                 }
-                if (safety.noiseFilter && ratio < 0.25f) {
-                    targetFactor -= 0.4f
+                if (safety.noiseFilter) {
+                    // Speech-clarity bandpass shaping (300Hz-3.4kHz emphasis + sub-bass rumble & high-frequency hiss attenuation)
+                    val centerHz = runCatching { equalizer.getCenterFreq(b.toShort()) / 1000 }.getOrDefault(-1)
+                    when {
+                        centerHz in 0..260 -> targetFactor -= 0.65f
+                        centerHz in 600..3400 -> targetFactor += 0.28f
+                        centerHz > 5000 -> targetFactor -= 0.35f
+                        ratio < 0.25f -> targetFactor -= 0.55f
+                        ratio > 0.80f -> targetFactor -= 0.30f
+                        else -> targetFactor += 0.20f
+                    }
                 }
                 val level = (targetFactor.coerceIn(-1f, 1f) * span).toInt()
                     .coerceIn(minLv, maxLv)

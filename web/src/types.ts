@@ -104,6 +104,41 @@ export interface OfflineMediaRecord {
   blob: Blob;
 }
 
+export type DownloadTaskStatus =
+  | 'QUEUED'
+  | 'DOWNLOADING'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface DownloadQueueTask {
+  taskId: string;
+  item: MediaItem;
+  format: 'mp4' | 'mp3';
+  qualityLabel: string;
+  status: DownloadTaskStatus;
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  statusMessage: string;
+  completedMedia?: MediaItem | null;
+  createdAtMs: number;
+}
+
+export interface WatchHistoryEntry {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnailUrl: string;
+  durationSec: number;
+  durationText: string;
+  viewsText: string;
+  source: MediaSource;
+  watchedAtMs: number;
+}
+
 export interface PlaylistModel {
   id: string;
   name: string;
@@ -149,6 +184,34 @@ export interface VideoSummaryResult {
 
 export type MovieVerifyVerdict = 'UNKNOWN' | 'VERIFIED_REAL' | 'NON_VERIFIED_FAKE';
 
+export type ChannelTrustStatus =
+  | 'TRUSTED_OFFICIAL'
+  | 'NEUTRAL'
+  | 'SUSPICIOUS'
+  | 'FAKE_UPLOADER_CHANNEL';
+
+export interface ChannelReputation {
+  channelKey: string;
+  channelName: string;
+  channelId?: string;
+  status: ChannelTrustStatus;
+  fakeVideoCount: number;
+  verifiedVideoCount: number;
+  recentSuspiciousTitlesCount: number;
+  recentSampleSize?: number;
+  communityReportCount?: number;
+  reason: string;
+  auditedAt: number;
+  expiresAt: number;
+}
+
+export type CommunityFakeReasonCode =
+  | 'HERO_THUMBNAIL_MISMATCH'
+  | 'DIFFERENT_MOVIE_INSIDE'
+  | 'OLD_REUPLOAD'
+  | 'CUT_OR_FAKE_CLIP'
+  | 'CLICKBAIT_TITLE';
+
 export interface ViewerComment {
   author: string;
   text: string;
@@ -164,6 +227,15 @@ export interface MovieVerificationResult {
   detectedRealTitle: string;
   uploadedTitle: string;
   fakeTitleDetected: boolean;
+  thumbnailVsVideoMismatch?: boolean;
+  heroMismatchDetected?: boolean;
+  isNonMovieBlogOrVlog?: boolean;
+  inVideoFramesChecked?: number;
+  videoCategory?: string;
+  channelId?: string;
+  channelReputation?: ChannelReputation;
+  verifiedAt?: number;
+  expiresAt?: number;
   thumbnailMatchSummary: string;
   commentSummary: string;
   webCrossCheckSummary: string;
@@ -171,11 +243,20 @@ export interface MovieVerificationResult {
   fakeCommentCount: number;
   realCommentCount: number;
   comments: ViewerComment[];
+  communityFakeReports?: number;
+  communityFlagged?: boolean;
+  fromCloudCache?: boolean;
   providerLabel?: string;
   error?: string;
 }
 
 export type AudienceVerdict = 'Popular' | 'Mixed' | 'Avoid';
+
+export interface SentimentDistribution {
+  positive: number;
+  neutral: number;
+  negative: number;
+}
 
 export interface CommentSentimentAnalysis {
   videoId: string;
@@ -184,7 +265,9 @@ export interface CommentSentimentAnalysis {
   recurringFeedback: string[];
   commentCount: number;
   positiveCount: number;
+  neutralCount: number;
   negativeCount: number;
+  sentimentDistribution: SentimentDistribution;
   providerLabel?: string;
 }
 

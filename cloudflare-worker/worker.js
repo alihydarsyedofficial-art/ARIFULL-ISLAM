@@ -100,15 +100,69 @@ const CACHEABLE_JSON_ACTIONS = new Set([
   'version',
 ]);
 
-function corsHeaders(extra = {}) {
-  return {
-    'Access-Control-Allow-Origin': '*',
+const STATIC_ALLOWED_ORIGIN_HOSTS = new Set([
+  'trick-a4if.vercel.app',
+  'localhost',
+  '127.0.0.1',
+]);
+
+function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost = '') {
+  const origin = String(rawOrigin || '').trim();
+  if (!origin) return '';
+  if (origin === 'null' || origin.startsWith('file://') || origin.startsWith('capacitor://') || origin.startsWith('app://')) {
+    return origin;
+  }
+  const extraSet = new Set(
+    String(extraAllowedCsv || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (extraSet.has(origin.toLowerCase())) return origin;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    const hostWithPort = parsed.host.toLowerCase();
+    if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
+    if (STATIC_ALLOWED_ORIGIN_HOSTS.has(host)) return origin;
+    if (host.startsWith('trick-a4if') && host.endsWith('.vercel.app')) return origin;
+    if (host.endsWith('.run.app')) return origin;
+    if (extraSet.has(host)) return origin;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function corsHeaders(extra = {}, allowedOrigin = '') {
+  const base = {
     'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Range, Accept, Authorization',
     'Access-Control-Expose-Headers':
       'Content-Length, Content-Range, Content-Type, Accept-Ranges, Content-Disposition, X-Resolved-Media-Mime, X-Upstream-Content-Type, X-Edge-Cache, X-Edge-Colo, X-Worker-Version, X-Mirror-Host, X-Rate-Limited, X-Probe-Latency-Ms',
+    'Vary': 'Origin',
     ...extra,
   };
+  if (allowedOrigin) {
+    base['Access-Control-Allow-Origin'] = allowedOrigin;
+  }
+  return base;
+}
+
+function applyAllowedOriginHeader(response, allowedOrigin) {
+  if (!response) return response;
+  const headers = new Headers(response.headers);
+  if (allowedOrigin) {
+    headers.set('Access-Control-Allow-Origin', allowedOrigin);
+  } else {
+    headers.delete('Access-Control-Allow-Origin');
+  }
+  headers.set('Vary', 'Origin');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 function isAllowedUpstreamMediaUrl(rawUrl) {
@@ -745,9 +799,32 @@ const worker = {
   async fetch(request, env = {}, ctx = null) {
     const reqUrl = new URL(request.url);
     const colo = String(request.cf?.colo || 'EDGE');
+    const requestOrigin = String(request.headers?.get('Origin') || '').trim();
+    const allowedOrigin = resolveAllowedCorsOrigin(
+      requestOrigin,
+      env?.ALLOWED_ORIGINS || '',
+      reqUrl.host,
+    );
+
+    if (requestOrigin && !allowedOrigin) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Origin not allowed on edge relay' }),
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Edge-Colo': colo,
+            Vary: 'Origin',
+          },
+        },
+      );
+    }
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders({ 'X-Edge-Colo': colo }) });
+      return new Response(null, {
+        status: 204,
+        headers: corsHeaders({ 'X-Edge-Colo': colo }, allowedOrigin),
+      });
     }
 
     if (reqUrl.pathname === '/' || reqUrl.pathname === '/health') {
@@ -766,31 +843,39 @@ const worker = {
       };
       return new Response(request.method === 'HEAD' ? null : JSON.stringify(payload), {
         status: 200,
-        headers: corsHeaders({
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Edge-Cache': 'EDGE-HEALTH',
-          'X-Edge-Colo': colo,
-          'X-Worker-Version': '2.1',
-        }),
+        headers: corsHeaders(
+          {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Edge-Cache': 'EDGE-HEALTH',
+            'X-Edge-Colo': colo,
+            'X-Worker-Version': '2.1',
+          },
+          allowedOrigin,
+        ),
       });
     }
 
     if (reqUrl.pathname === '/api/yt' || reqUrl.pathname.startsWith('/api/download')) {
-      return handleOriginApiRelay(request, reqUrl, env, ctx, colo);
+      const relayed = await handleOriginApiRelay(request, reqUrl, env, ctx, colo);
+      return applyAllowedOriginHeader(relayed, allowedOrigin);
     }
 
     return new Response(JSON.stringify({ ok: false, error: 'Route not enabled on edge relay' }), {
       status: 404,
-      headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      headers: corsHeaders(
+        { 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo },
+        allowedOrigin,
+      ),
     });
   },
   // Exported helpers for automated Node parity tests
   _internal: {
     isAllowedUpstreamMediaUrl,
     inferNormalizedAudioMime,
+    resolveAllowedCorsOrigin,
   },
 };
 
 export default worker;
-export { isAllowedUpstreamMediaUrl, inferNormalizedAudioMime };
+export { isAllowedUpstreamMediaUrl, inferNormalizedAudioMime, resolveAllowedCorsOrigin };

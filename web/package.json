@@ -1,6 +1,6 @@
 {
   "name": "trick-a4if-tube-web",
-  "version": "1.0.0",
+  "version": "2.6.0",
   "private": true,
   "author": "TRICK A4IF",
   "description": "TRICK A4IF TUBE — Ad-Shielded Streaming, Offline MP4/MP3 Playback, Auto Video Dubbing & AI Studio (Web + Electron Desktop)",
@@ -19,7 +19,8 @@
     "firebase": "^13.4.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "recharts": "^2.15.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.12",

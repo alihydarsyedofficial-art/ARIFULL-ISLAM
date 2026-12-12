@@ -9,16 +9,20 @@ import {
 import type {
   AiConfig,
   AppLanguage,
+  MediaItem,
   OfflineMediaRecord,
   PlaylistModel,
   SafetySettings,
+  WatchHistoryEntry,
 } from '../types';
+import type { ResolvedDownloadMetadata } from './downloadFormat';
 import { containerForMime, extensionForMime, normalizeMediaMime } from './downloadFormat';
 
 const DB_NAME = 'trick_a4if_tube_offline_db';
 const STORE_OFFLINE = 'offline_media';
 const STORE_CHUNKS = 'offline_media_chunks';
-const DB_VERSION = 2;
+const STORE_DOWNLOAD_QUEUE = 'download_queue_partials';
+const DB_VERSION = 3;
 
 export const LARGE_BLOB_THRESHOLD_BYTES = 8 * 1024 * 1024;
 export const BLOB_CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
@@ -101,10 +105,134 @@ function openDb(): Promise<IDBDatabase> {
         const chunkStore = db.createObjectStore(STORE_CHUNKS, { keyPath: 'key' });
         chunkStore.createIndex('by_mediaId', 'mediaId', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_DOWNLOAD_QUEUE)) {
+        db.createObjectStore(STORE_DOWNLOAD_QUEUE, { keyPath: 'taskId' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+export interface PersistedDownloadQueueRecord {
+  taskId: string;
+  item: MediaItem;
+  format: 'mp4' | 'mp3';
+  qualityLabel: string;
+  status: 'QUEUED' | 'DOWNLOADING' | 'PAUSED' | 'FAILED';
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  supportsRange: boolean;
+  resumableProxyUrl: string;
+  candidateMime: string;
+  allowMuxedAudioFallback: boolean;
+  resolvedMeta: ResolvedDownloadMetadata | null;
+  statusMessage: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  partialBlob?: Blob | null;
+  hlsManifestUrl?: string;
+  hlsUaKey?: string;
+  hlsNextIndex?: number;
+  hlsTotalSegments?: number;
+  hlsFirstSegMime?: string;
+  hlsSegmentsBlob?: Blob | null;
+}
+
+const STALE_PARTIAL_DOWNLOAD_MS = 24 * 60 * 60 * 1000;
+
+export async function savePersistedDownloadTask(
+  record: PersistedDownloadQueueRecord,
+): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined') return;
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOAD_QUEUE, 'readwrite');
+      tx.objectStore(STORE_DOWNLOAD_QUEUE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Non-fatal: keep in-memory download session running even if IDB quota is tight
+  }
+}
+
+export async function deletePersistedDownloadTask(taskId: string): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined' || !taskId) return;
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOAD_QUEUE, 'readwrite');
+      tx.objectStore(STORE_DOWNLOAD_QUEUE).delete(taskId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadPersistedDownloadQueue(): Promise<PersistedDownloadQueueRecord[]> {
+  try {
+    if (typeof indexedDB === 'undefined') return [];
+    const db = await openDb();
+    const rows = await new Promise<PersistedDownloadQueueRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOAD_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_DOWNLOAD_QUEUE).getAll();
+      req.onsuccess = () => resolve((req.result as PersistedDownloadQueueRecord[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    const now = Date.now();
+    const valid: PersistedDownloadQueueRecord[] = [];
+    const staleIds: string[] = [];
+    for (const row of rows) {
+      if (!row || typeof row.taskId !== 'string' || !row.item?.id) {
+        if (row?.taskId) staleIds.push(row.taskId);
+        continue;
+      }
+      const ageMs = now - (row.updatedAtMs || row.createdAtMs || 0);
+      if (ageMs > STALE_PARTIAL_DOWNLOAD_MS) {
+        staleIds.push(row.taskId);
+        continue;
+      }
+      valid.push(row);
+    }
+    if (staleIds.length > 0) {
+      await Promise.all(staleIds.map((id) => deletePersistedDownloadTask(id)));
+    }
+    return valid.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch {
+    return [];
+  }
+}
+
+export async function clearCompletedPersistedDownloads(activeTaskIds: string[]): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined') return;
+    const keepSet = new Set(activeTaskIds);
+    const db = await openDb();
+    const rows = await new Promise<PersistedDownloadQueueRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOAD_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_DOWNLOAD_QUEUE).getAll();
+      req.onsuccess = () => resolve((req.result as PersistedDownloadQueueRecord[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    const toDelete = rows.map((r) => r.taskId).filter((id) => !keepSet.has(id));
+    if (!toDelete.length) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOWNLOAD_QUEUE, 'readwrite');
+      const store = tx.objectStore(STORE_DOWNLOAD_QUEUE);
+      for (const id of toDelete) {
+        store.delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
 }
 
 export async function requestPersistentStorage(): Promise<boolean> {
@@ -1025,6 +1153,8 @@ const KEY_PLAYLISTS = 'tricka4if_playlists_v1';
 const KEY_AI_CONFIG = 'tricka4if_ai_config_v1';
 const KEY_TOPIC_LOCK = 'tricka4if_topic_lock_v1';
 const KEY_APP_LANG = 'tricka4if_app_lang_v1';
+const KEY_WATCH_HISTORY = 'tricka4if_watch_history_v1';
+const MAX_WATCH_HISTORY_ITEMS = 40;
 
 export const DEFAULT_SAFETY: SafetySettings = {
   safe18Plus: true,
@@ -1187,6 +1317,63 @@ export function loadTopicLock(): string {
 export function saveTopicLock(val: string): void {
   try {
     localStorage.setItem(KEY_TOPIC_LOCK, val);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadWatchHistory(): WatchHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(KEY_WATCH_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is WatchHistoryEntry =>
+          Boolean(entry) &&
+          typeof entry.id === 'string' &&
+          entry.id.trim().length > 0 &&
+          typeof entry.title === 'string',
+      )
+      .slice(0, MAX_WATCH_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveWatchHistory(entries: WatchHistoryEntry[]): void {
+  try {
+    localStorage.setItem(KEY_WATCH_HISTORY, JSON.stringify(entries.slice(0, MAX_WATCH_HISTORY_ITEMS)));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export function recordWatchHistoryItem(
+  existing: WatchHistoryEntry[],
+  item: MediaItem,
+): WatchHistoryEntry[] {
+  if (!item?.id || item.source === 'OFFLINE_LOCAL') return existing;
+  const entry: WatchHistoryEntry = {
+    id: item.id,
+    title: item.title,
+    channel: item.channel,
+    thumbnailUrl: item.thumbnailUrl || '',
+    durationSec: item.durationSec || 0,
+    durationText: item.durationText || '',
+    viewsText: item.viewsText || '',
+    source: item.source,
+    watchedAtMs: Date.now(),
+  };
+  const next = [entry, ...existing.filter((e) => e.id !== item.id)].slice(0, MAX_WATCH_HISTORY_ITEMS);
+  saveWatchHistory(next);
+  return next;
+}
+
+export function clearWatchHistory(): void {
+  try {
+    localStorage.removeItem(KEY_WATCH_HISTORY);
   } catch {
     // ignore
   }

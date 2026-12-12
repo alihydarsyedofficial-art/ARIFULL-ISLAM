@@ -10,6 +10,7 @@ import {
   ListVideo,
   Lock,
   Monitor,
+  Moon,
   Play,
   Plus,
   RefreshCw,
@@ -105,6 +106,11 @@ interface SlideDrawerProps {
   onOpenUpdateDetails: () => void;
   onOpenHiddenController: () => void;
   onOpenFullScreenAi?: () => void;
+  sleepTimerRemainingSec?: number | null;
+  sleepTimerEndOfVideo?: boolean;
+  onSetSleepTimerMinutes?: (minutes: number) => void;
+  onSetSleepTimerEndOfVideo?: (enabled: boolean) => void;
+  onExtendSleepTimer?: (extraMinutes?: number) => void;
 }
 
 export const SlideDrawer: React.FC<SlideDrawerProps> = ({
@@ -137,6 +143,11 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   onOpenUpdateDetails,
   onOpenHiddenController,
   onOpenFullScreenAi,
+  sleepTimerRemainingSec = null,
+  sleepTimerEndOfVideo = false,
+  onSetSleepTimerMinutes,
+  onSetSleepTimerEndOfVideo,
+  onExtendSleepTimer,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('ZONES');
   const [pinDraft, setPinDraft] = useState('');
@@ -1001,6 +1012,80 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
               onChange={(checked) => onUpdateSafety((s) => ({ ...s, sleepGuard: checked }))}
             />
 
+            {onSetSleepTimerMinutes && (
+              <div className="sleep-timer-panel" data-testid="drawer-sleep-timer-panel">
+                <div className="sleep-timer-panel-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Moon size={14} style={{ color: 'var(--secondary)' }} />
+                    <strong style={{ fontSize: 12.5 }}>{t(language, 'sleepTimerTitle')}</strong>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {sleepTimerEndOfVideo ? (
+                      <span className="card-meta" style={{ color: 'var(--secondary)', fontWeight: 700 }}>
+                        {t(language, 'sleepTimerEndOfVideo')}
+                      </span>
+                    ) : sleepTimerRemainingSec !== null ? (
+                      <>
+                        <span className="card-meta" style={{ color: 'var(--secondary)', fontWeight: 700 }}>
+                          {Math.floor(sleepTimerRemainingSec / 60)}:
+                          {String(sleepTimerRemainingSec % 60).padStart(2, '0')}
+                        </span>
+                        {onExtendSleepTimer && (
+                          <button
+                            type="button"
+                            className="mini-btn play"
+                            onClick={() => onExtendSleepTimer(5)}
+                          >
+                            {t(language, 'sleepTimerExtend5m')}
+                          </button>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="sleep-timer-chips">
+                  <button
+                    type="button"
+                    className={`mini-btn ${sleepTimerRemainingSec === null && !sleepTimerEndOfVideo ? 'play' : ''}`}
+                    onClick={() => onSetSleepTimerMinutes(0)}
+                  >
+                    {t(language, 'sleepTimerOff')}
+                  </button>
+                  {[15, 30, 45, 60].map((mins) => {
+                    const active =
+                      !sleepTimerEndOfVideo &&
+                      sleepTimerRemainingSec !== null &&
+                      (mins === 15
+                        ? sleepTimerRemainingSec <= 900
+                        : mins === 30
+                          ? sleepTimerRemainingSec > 900 && sleepTimerRemainingSec <= 1800
+                          : mins === 45
+                            ? sleepTimerRemainingSec > 1800 && sleepTimerRemainingSec <= 2700
+                            : sleepTimerRemainingSec > 2700);
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        className={`mini-btn ${active ? 'play' : ''}`}
+                        onClick={() => onSetSleepTimerMinutes(mins)}
+                      >
+                        {mins}m
+                      </button>
+                    );
+                  })}
+                  {onSetSleepTimerEndOfVideo && (
+                    <button
+                      type="button"
+                      className={`mini-btn ${sleepTimerEndOfVideo ? 'play' : ''}`}
+                      onClick={() => onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo)}
+                    >
+                      {t(language, 'sleepTimerEndOfVideo')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div
               style={{
                 display: 'flex',
@@ -1146,6 +1231,12 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 ))}
               </div>
             </div>
+
+            <ToggleSwitch
+              label={`${t(language, 'noiseFilter')} (300Hz–3.4kHz Gate)`}
+              checked={safety.noiseFilter}
+              onChange={(checked) => onUpdateSafety((s) => ({ ...s, noiseFilter: checked }))}
+            />
 
             <div className="slider-control-container">
               <span className="card-meta slider-control-label" title="Audio Boost">

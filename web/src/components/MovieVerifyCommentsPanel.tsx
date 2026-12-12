@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Eye,
+  Flag,
   Globe,
   Loader2,
   MessageSquare,
@@ -19,6 +21,8 @@ interface MovieVerifyCommentsPanelProps {
   appLanguage: AppLanguage;
   externalVerification?: MovieVerificationResult;
   onVerificationReady?: (result: MovieVerificationResult) => void;
+  isReportedFake?: boolean;
+  onReportFake?: (media: MediaItem) => void;
 }
 
 export const MovieVerifyCommentsPanel: React.FC<MovieVerifyCommentsPanelProps> = ({
@@ -27,6 +31,8 @@ export const MovieVerifyCommentsPanel: React.FC<MovieVerifyCommentsPanelProps> =
   appLanguage,
   externalVerification,
   onVerificationReady,
+  isReportedFake = false,
+  onReportFake,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -225,13 +231,134 @@ export const MovieVerifyCommentsPanel: React.FC<MovieVerifyCommentsPanelProps> =
                     Uploaded Title (Flagged): {result.uploadedTitle}
                   </div>
                 )}
+                {(result.thumbnailVsVideoMismatch ||
+                  result.isNonMovieBlogOrVlog ||
+                  (result.inVideoFramesChecked || 0) > 0 ||
+                  result.fromCloudCache ||
+                  (result.communityFakeReports || 0) > 0 ||
+                  result.communityFlagged) && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                    {result.thumbnailVsVideoMismatch && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(239,68,68,0.24)',
+                          color: '#fecaca',
+                        }}
+                      >
+                        ⚠ Hero / Inside-Video Mismatch
+                      </span>
+                    )}
+                    {result.isNonMovieBlogOrVlog && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(245,158,11,0.22)',
+                          color: '#fde68a',
+                        }}
+                      >
+                        ⚠ Non-Movie Vlog/Blog Detected
+                      </span>
+                    )}
+                    {result.fromCloudCache && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(56,189,248,0.18)',
+                          color: '#bae6fd',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <Cloud size={11} /> Global Cloud Cache
+                      </span>
+                    )}
+                    {((result.communityFakeReports || 0) > 0 || result.communityFlagged) && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: result.communityFlagged
+                            ? 'rgba(220,38,38,0.32)'
+                            : 'rgba(245,158,11,0.22)',
+                          border: result.communityFlagged
+                            ? '1px solid rgba(248,113,113,0.55)'
+                            : '1px solid rgba(251,191,36,0.45)',
+                          color: result.communityFlagged ? '#fecaca' : '#fde68a',
+                        }}
+                      >
+                        🚩{' '}
+                        {result.communityFlagged
+                          ? `Community Flagged (${result.communityFakeReports || 3})`
+                          : `${result.communityFakeReports || 1} Community Report${(result.communityFakeReports || 1) > 1 ? 's' : ''}`}
+                      </span>
+                    )}
+                    {(result.inVideoFramesChecked || 0) > 0 && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(56,189,248,0.18)',
+                          color: '#bae6fd',
+                        }}
+                      >
+                        {result.inVideoFramesChecked} In-Video Frames Audited • 72h Cache
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {result.channelReputation &&
+                (result.channelReputation.status === 'FAKE_UPLOADER_CHANNEL' ||
+                  result.channelReputation.status === 'SUSPICIOUS') && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background:
+                        result.channelReputation.status === 'FAKE_UPLOADER_CHANNEL'
+                          ? 'rgba(220,38,38,0.22)'
+                          : 'rgba(217,119,6,0.18)',
+                      border:
+                        result.channelReputation.status === 'FAKE_UPLOADER_CHANNEL'
+                          ? '1px solid rgba(248,113,113,0.5)'
+                          : '1px solid rgba(251,191,36,0.45)',
+                      color:
+                        result.channelReputation.status === 'FAKE_UPLOADER_CHANNEL'
+                          ? '#fecaca'
+                          : '#fde68a',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ fontWeight: 800, marginBottom: 2 }}>
+                      {result.channelReputation.status === 'FAKE_UPLOADER_CHANNEL'
+                        ? '🚫 FLAGGED FAKE UPLOADER CHANNEL (Account Audit)'
+                        : '⚠ Suspicious Unverified Uploader Account'}
+                    </div>
+                    <div>{result.channelReputation.reason}</div>
+                  </div>
+                )}
 
               {result.thumbnailMatchSummary && (
                 <div style={{ display: 'flex', gap: 8, fontSize: 12.5, color: '#cbd5e1' }}>
                   <Eye size={15} style={{ color: accent, flexShrink: 0, marginTop: 2 }} />
                   <div>
-                    <strong style={{ color: '#f8fafc' }}>Thumbnail Check: </strong>
+                    <strong style={{ color: '#f8fafc' }}>Thumbnail vs Inside-Video Check: </strong>
                     {result.thumbnailMatchSummary}
                   </div>
                 </div>
@@ -306,26 +433,65 @@ export const MovieVerifyCommentsPanel: React.FC<MovieVerifyCommentsPanelProps> =
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => void runVerify(true)}
-                style={{
-                  minHeight: 42,
-                  borderRadius: 10,
-                  border: '1px solid rgba(255,255,255,0.16)',
-                  background: 'rgba(255,255,255,0.06)',
-                  color: '#f8fafc',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  cursor: 'pointer',
-                }}
-              >
-                <RefreshCw size={14} /> Re-Verify Title, Thumbnail & Comments
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => void runVerify(true)}
+                  style={{
+                    flex: 1,
+                    minWidth: 180,
+                    minHeight: 42,
+                    borderRadius: 10,
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    background: 'rgba(255,255,255,0.06)',
+                    color: '#f8fafc',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    cursor: 'pointer',
+                    padding: '0 12px',
+                  }}
+                >
+                  <RefreshCw size={14} /> Re-Verify Title, Thumbnail & Comments
+                </button>
+                {onReportFake && (
+                  <button
+                    type="button"
+                    onClick={() => onReportFake(media)}
+                    style={{
+                      minHeight: 42,
+                      padding: '0 14px',
+                      borderRadius: 10,
+                      border: isReportedFake
+                        ? '1px solid rgba(251,191,36,0.45)'
+                        : '1px solid rgba(248,113,113,0.45)',
+                      background: isReportedFake
+                        ? 'rgba(245,158,11,0.16)'
+                        : 'rgba(220,38,38,0.18)',
+                      color: isReportedFake ? '#fde68a' : '#fecaca',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Flag size={14} />
+                    {isReportedFake
+                      ? appLanguage === 'bn'
+                        ? 'রিপোর্ট করা হয়েছে ✓'
+                        : 'Reported ✓'
+                      : appLanguage === 'bn'
+                        ? 'ফেক রিপোর্ট'
+                        : 'Report Fake'}
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div style={{ paddingTop: 12 }}>

@@ -133,7 +133,10 @@ fun SlideDrawerContent(
     onMovePlaylistItem: (PlaylistWithItems, Int, Int) -> Unit,
     onRemovePlaylistItem: (Long) -> Unit,
     sleepTimerRemainingSec: Int?,
+    sleepTimerEndOfVideo: Boolean = false,
     onSetSleepTimerMinutes: (Int) -> Unit,
+    onSetSleepTimerEndOfVideo: (Boolean) -> Unit = {},
+    onExtendSleepTimer: (Int) -> Unit = {},
     onUpdateAiConfig: (AiConfig) -> Unit,
     onSendAiPrompt: (String) -> Unit,
     onCancelAiRequest: () -> Unit,
@@ -416,11 +419,14 @@ fun SlideDrawerContent(
                     DrawerTab.SAFETY -> SafetyControlsDrawerTab(
                         safety = safety,
                         sleepTimerRemainingSec = sleepTimerRemainingSec,
+                        sleepTimerEndOfVideo = sleepTimerEndOfVideo,
                         appUpdateState = appUpdateState,
                         showUpdateChecker = features.updateChecker,
                         apkDownloadOverrideUrl = controllerConfig.apkDownloadUrl,
                         exeDownloadOverrideUrl = controllerConfig.exeDownloadUrl,
                         onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+                        onSetSleepTimerEndOfVideo = onSetSleepTimerEndOfVideo,
+                        onExtendSleepTimer = onExtendSleepTimer,
                         onUpdateSafety = onUpdateSafety,
                         onTogglePriorityChannel = onTogglePriorityChannel,
                         onPinSubmit = onPinSubmit,
@@ -1068,15 +1074,19 @@ private fun PlaylistsDrawerTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SafetyControlsDrawerTab(
     safety: SafetySettings,
     sleepTimerRemainingSec: Int?,
+    sleepTimerEndOfVideo: Boolean,
     appUpdateState: AppUpdateState,
     showUpdateChecker: Boolean,
     apkDownloadOverrideUrl: String,
     exeDownloadOverrideUrl: String,
     onSetSleepTimerMinutes: (Int) -> Unit,
+    onSetSleepTimerEndOfVideo: (Boolean) -> Unit,
+    onExtendSleepTimer: (Int) -> Unit,
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
     onTogglePriorityChannel: (String) -> Unit,
     onPinSubmit: (String) -> String?,
@@ -1249,22 +1259,47 @@ private fun SafetyControlsDrawerTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Auto-Stop Sleep Timer", style = MaterialTheme.typography.labelLarge)
-            if (sleepTimerRemainingSec != null) {
-                Text(
-                    text = com.example.data.MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+            Text(stringResource(R.string.sleep_timer_title), style = MaterialTheme.typography.labelLarge)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (sleepTimerEndOfVideo) {
+                    Text(
+                        text = stringResource(R.string.sleep_timer_end_of_video),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                } else if (sleepTimerRemainingSec != null) {
+                    Text(
+                        text = com.example.data.MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    TextButton(
+                        onClick = { onExtendSleepTimer(5) },
+                        modifier = Modifier.testTag("drawer_sleep_timer_extend_5m")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sleep_timer_extend_5m),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(0 to stringResource(R.string.sleep_timer_off), 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
                 val isActive = when (mins) {
-                    0 -> sleepTimerRemainingSec == null
-                    15 -> sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1..900
-                    30 -> sleepTimerRemainingSec != null && sleepTimerRemainingSec in 901..1800
-                    else -> sleepTimerRemainingSec != null && sleepTimerRemainingSec > 1800
+                    0 -> sleepTimerRemainingSec == null && !sleepTimerEndOfVideo
+                    15 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1..900
+                    30 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 901..1800
+                    45 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1801..2700
+                    else -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec > 2700
                 }
                 FilterChip(
                     selected = isActive,
@@ -1277,6 +1312,16 @@ private fun SafetyControlsDrawerTab(
                     modifier = Modifier.testTag("sleep_timer_chip_$mins")
                 )
             }
+            FilterChip(
+                selected = sleepTimerEndOfVideo,
+                onClick = { onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo) },
+                label = { Text(stringResource(R.string.sleep_timer_end_of_video), style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                ),
+                modifier = Modifier.testTag("sleep_timer_chip_end_video")
+            )
         }
 
         SafetySwitchRow("Auto Sponsor Skip", safety.autoSponsorSkip, true) { checked ->

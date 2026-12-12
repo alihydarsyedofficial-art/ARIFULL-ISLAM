@@ -9,6 +9,7 @@ import android.media.FaceDetector
 import com.example.model.FaceBlurMode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
+import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
@@ -255,6 +256,19 @@ class FaceGenderBlurEngine {
         FaceDetection.getClient(buildMultiFaceDetectorOptions())
     }
 
+    private val mlKitContourDetector by lazy {
+        FaceDetection.getClient(buildContourDetectorOptions())
+    }
+
+    private data class ContourMorphRefinement(
+        val hasContours: Boolean = false,
+        val jawToCheekRatio: Float? = null,
+        val cheekToJawTaper: Float? = null,
+        val lipFullnessRatio: Float? = null,
+        val browToEyeDistance: Float? = null,
+        val classification: MlKitClassificationSignals = MlKitClassificationSignals()
+    )
+
     private data class TrackState(
         val id: Int,
         var left: Float,
@@ -262,6 +276,7 @@ class FaceGenderBlurEngine {
         var right: Float,
         var bottom: Float,
         var womanScoreEma: Float,
+        var lastGender: DetectedGender = DetectedGender.UNCERTAIN,
         var missedFrames: Int
     )
 
@@ -308,6 +323,7 @@ class FaceGenderBlurEngine {
     fun close() {
         tracks.clear()
         runCatching { mlKitDetector.close() }
+        runCatching { mlKitContourDetector.close() }
     }
 
     private data class RawFaceDetection(
@@ -315,14 +331,16 @@ class FaceGenderBlurEngine {
         val box: Rect,
         val landmarks: MlKitLandmarkSignals,
         val mlKitSignals: MlKitClassificationSignals,
-        val headEulerAngleY: Float = 0f
+        val headEulerAngleY: Float = 0f,
+        val headEulerAngleZ: Float = 0f,
+        val contourRefinement: ContourMorphRefinement = ContourMorphRefinement()
     )
 
     private suspend fun detectWithMlKit(bitmap: Bitmap): List<RawFaceDetection> {
         return runCatching {
             if (bitmap.isRecycled) return emptyList()
             val input = InputImage.fromBitmap(bitmap, 0)
-            suspendCancellableCoroutine<List<RawFaceDetection>> { cont ->
+            val baseFaces = suspendCancellableCoroutine<List<RawFaceDetection>> { cont ->
                 mlKitDetector.process(input)
                     .addOnSuccessListener { faces ->
                         if (cont.isActive) {
@@ -333,7 +351,124 @@ class FaceGenderBlurEngine {
                         if (cont.isActive) cont.resume(emptyList())
                     }
             }
+            if (baseFaces.isEmpty() || bitmap.isRecycled) return baseFaces
+            // Enrich up to 2 largest frontal faces with real ML Kit Facial Contours
+            val contourTargetIndices = baseFaces.indices
+                .filter { idx ->
+                    val b = baseFaces[idx].box
+                    b.width() >= 40 && b.height() >= 40 && abs(baseFaces[idx].headEulerAngleY) <= 32f
+                }
+                .sortedByDescending { idx -> baseFaces[idx].box.width() * baseFaces[idx].box.height() }
+                .take(2)
+                .toSet()
+
+            baseFaces.mapIndexed { idx, det ->
+                if (idx !in contourTargetIndices) {
+                    det
+                } else {
+                    val refinement = runContourRefinement(bitmap, det.box)
+                    if (refinement.hasContours) {
+                        det.copy(
+                            mlKitSignals = fuseClassificationSignals(det.mlKitSignals, refinement.classification),
+                            contourRefinement = refinement
+                        )
+                    } else {
+                        det
+                    }
+                }
+            }
         }.getOrDefault(emptyList())
+    }
+
+    private suspend fun runContourRefinement(
+        frame: Bitmap,
+        faceBox: Rect
+    ): ContourMorphRefinement {
+        return runCatching {
+            if (frame.isRecycled) return ContourMorphRefinement()
+            val padX = (faceBox.width() * 0.22f).toInt()
+            val padY = (faceBox.height() * 0.22f).toInt()
+            val left = (faceBox.left - padX).coerceIn(0, frame.width - 1)
+            val top = (faceBox.top - padY).coerceIn(0, frame.height - 1)
+            val right = (faceBox.right + padX).coerceIn(left + 1, frame.width)
+            val bottom = (faceBox.bottom + padY).coerceIn(top + 1, frame.height)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW < 36 || cropH < 36) return ContourMorphRefinement()
+
+            val crop = Bitmap.createBitmap(frame, left, top, cropW, cropH)
+            try {
+                val input = InputImage.fromBitmap(crop, 0)
+                val contourFace = suspendCancellableCoroutine<Face?> { cont ->
+                    mlKitContourDetector.process(input)
+                        .addOnSuccessListener { faces ->
+                            if (cont.isActive) {
+                                cont.resume(
+                                    faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                                )
+                            }
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                } ?: return ContourMorphRefinement()
+
+                val ovalPoints = contourFace.getContour(FaceContour.FACE)?.points.orEmpty()
+                var jawToCheek: Float? = null
+                var cheekToJaw: Float? = null
+                if (ovalPoints.size >= 18) {
+                    val minY = ovalPoints.minOf { it.y }
+                    val maxY = ovalPoints.maxOf { it.y }
+                    val spanY = max(12f, maxY - minY)
+                    val cheekBand = ovalPoints.filter { (it.y - minY) / spanY in 0.44f..0.60f }
+                    val jawBand = ovalPoints.filter { (it.y - minY) / spanY in 0.74f..0.90f }
+                    if (cheekBand.size >= 2 && jawBand.size >= 2) {
+                        val cheekW = (cheekBand.maxOf { it.x } - cheekBand.minOf { it.x }).coerceAtLeast(10f)
+                        val jawW = (jawBand.maxOf { it.x } - jawBand.minOf { it.x }).coerceAtLeast(6f)
+                        jawToCheek = (jawW / cheekW).coerceIn(0.55f, 1.05f)
+                        cheekToJaw = (cheekW / jawW).coerceIn(0.95f, 1.70f)
+                    }
+                }
+
+                val upperLip = contourFace.getContour(FaceContour.UPPER_LIP_TOP)?.points.orEmpty()
+                val lowerLip = contourFace.getContour(FaceContour.LOWER_LIP_BOTTOM)?.points.orEmpty()
+                val lipFullness = if (upperLip.size >= 3 && lowerLip.size >= 3) {
+                    val lipW = (upperLip.maxOf { it.x } - upperLip.minOf { it.x }).coerceAtLeast(8f)
+                    val lipH = (lowerLip.maxOf { it.y } - upperLip.minOf { it.y }).coerceAtLeast(2f)
+                    (lipH / lipW).coerceIn(0.12f, 0.48f)
+                } else {
+                    null
+                }
+
+                val lBrow = contourFace.getContour(FaceContour.LEFT_EYEBROW_TOP)?.points.orEmpty()
+                val rBrow = contourFace.getContour(FaceContour.RIGHT_EYEBROW_TOP)?.points.orEmpty()
+                val lEye = contourFace.getContour(FaceContour.LEFT_EYE)?.points.orEmpty()
+                val rEye = contourFace.getContour(FaceContour.RIGHT_EYE)?.points.orEmpty()
+                val browDist = if (lBrow.isNotEmpty() && lEye.isNotEmpty() && rBrow.isNotEmpty() && rEye.isNotEmpty()) {
+                    val browY = ((lBrow.map { it.y }.average() + rBrow.map { it.y }.average()) * 0.5).toFloat()
+                    val eyeY = ((lEye.map { it.y }.average() + rEye.map { it.y }.average()) * 0.5).toFloat()
+                    val faceH = max(16f, contourFace.boundingBox.height().toFloat())
+                    (abs(eyeY - browY) / faceH).coerceIn(0.06f, 0.35f)
+                } else {
+                    null
+                }
+
+                ContourMorphRefinement(
+                    hasContours = ovalPoints.isNotEmpty() || lipFullness != null || browDist != null,
+                    jawToCheekRatio = jawToCheek,
+                    cheekToJawTaper = cheekToJaw,
+                    lipFullnessRatio = lipFullness,
+                    browToEyeDistance = browDist,
+                    classification = MlKitClassificationSignals(
+                        smilingProbability = contourFace.smilingProbability,
+                        leftEyeOpenProbability = contourFace.leftEyeOpenProbability,
+                        rightEyeOpenProbability = contourFace.rightEyeOpenProbability
+                    )
+                )
+            } finally {
+                if (!crop.isRecycled) crop.recycle()
+            }
+        }.getOrDefault(ContourMorphRefinement())
     }
 
     private fun faceToRaw(face: Face): RawFaceDetection = RawFaceDetection(
@@ -356,7 +491,8 @@ class FaceGenderBlurEngine {
             leftEyeOpenProbability = face.leftEyeOpenProbability,
             rightEyeOpenProbability = face.rightEyeOpenProbability
         ),
-        headEulerAngleY = face.headEulerAngleY
+        headEulerAngleY = face.headEulerAngleY,
+        headEulerAngleZ = face.headEulerAngleZ
     )
 
     private fun detectWithAndroidFallback(bitmap: Bitmap): List<RawFaceDetection> {
@@ -430,11 +566,17 @@ class FaceGenderBlurEngine {
             if (boxW > 0.85f && boxH > 0.88f) continue
 
             val frameWomanScore = estimateWomanScore(frame, det)
+            val reliability = computeClassificationReliability(
+                classification = det.mlKitSignals,
+                headEulerAngleY = det.headEulerAngleY,
+                headEulerAngleZ = det.headEulerAngleZ,
+                hasContours = det.contourRefinement.hasContours
+            )
 
             val existing = findMatchingTrack(det.trackingId, normL, normT, normR, normB)
             if (existing != null) {
                 val alphaBox = 0.55f
-                val alphaGender = 0.30f
+                val alphaGender = (0.34f * reliability).coerceIn(0.06f, 0.38f)
                 existing.left = existing.left * (1f - alphaBox) + normL * alphaBox
                 existing.top = existing.top * (1f - alphaBox) + normT * alphaBox
                 existing.right = existing.right * (1f - alphaBox) + normR * alphaBox
@@ -452,7 +594,7 @@ class FaceGenderBlurEngine {
                         top = normT,
                         right = normR,
                         bottom = normB,
-                        womanScoreEma = frameWomanScore,
+                        womanScoreEma = frameWomanScore * reliability.coerceAtLeast(0.55f),
                         missedFrames = 0
                     )
                 )
@@ -472,13 +614,10 @@ class FaceGenderBlurEngine {
         }
 
         return tracks.map { t ->
-            val gender = when {
-                t.womanScoreEma >= 0.16f -> DetectedGender.WOMAN
-                t.womanScoreEma <= -0.16f -> DetectedGender.MAN
-                else -> DetectedGender.UNCERTAIN
-            }
-            val confidence =
-                (0.5f + min(0.49f, abs(t.womanScoreEma) * 0.38f)).coerceIn(0.5f, 0.99f)
+            val womanProb = (1f / (1f + exp(-t.womanScoreEma.toDouble()))).toFloat().coerceIn(0.01f, 0.99f)
+            val gender = resolveHysteresisGender(womanProb, t.lastGender)
+            t.lastGender = gender
+            val confidence = max(womanProb, 1f - womanProb).coerceIn(0.5f, 0.99f)
             TrackedFaceBlurRegion(
                 trackId = t.id,
                 leftNorm = t.left,
@@ -617,17 +756,26 @@ class FaceGenderBlurEngine {
             boxHeight = bh.toFloat(),
             headEulerAngleY = det.headEulerAngleY
         )
+        val contour = det.contourRefinement
+        val refinedJawToCheek = contour.jawToCheekRatio?.let { it * 0.65f + morph.jawToCheekRatio * 0.35f }
+            ?: morph.jawToCheekRatio
+        val refinedCheekToJaw = contour.cheekToJawTaper?.let { it * 0.65f + morph.cheekToJawTaper * 0.35f }
+            ?: morph.cheekToJawTaper
+        val refinedLipFullness = contour.lipFullnessRatio?.let { it * 0.65f + morph.lipFullnessRatio * 0.35f }
+            ?: morph.lipFullnessRatio
+        val refinedBrowDist = contour.browToEyeDistance?.let { it * 0.65f + morph.browToEyeDistance * 0.35f }
+            ?: morph.browToEyeDistance
 
         val features = FaceGenderFeatureVector(
-            jawToCheekRatio = morph.jawToCheekRatio,
+            jawToCheekRatio = refinedJawToCheek,
             chinWidthRatio = morph.chinWidthRatio,
-            browToEyeDistance = morph.browToEyeDistance,
+            browToEyeDistance = refinedBrowDist,
             browThicknessRatio = morph.browThicknessRatio,
             eyeApertureRatio = morph.eyeApertureRatio,
-            lipFullnessRatio = morph.lipFullnessRatio,
+            lipFullnessRatio = refinedLipFullness,
             noseWidthRatio = morph.noseWidthRatio,
             faceAspectRatio = morph.faceAspectRatio,
-            cheekToJawTaper = morph.cheekToJawTaper,
+            cheekToJawTaper = refinedCheekToJaw,
             chinBeardDarkness = chinDarkDrop,
             chinStubbleTexture = stubbleTextureDelta,
             mustacheDarkness = mustacheDarkDrop,

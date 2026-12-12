@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.tricka4iftube.xqkvnz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 26
+    versionName = "2.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

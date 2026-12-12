@@ -336,7 +336,7 @@ class CloudAiViewModel(application: Application) : AndroidViewModel(application)
                     kind = "voice_note",
                     title = "Live Voice Session (${lines.size} turns)",
                     content = combined,
-                    modelUsed = "gemini-2.5-flash",
+                    modelUsed = "gemini-3.1-flash-live-preview",
                     createdAt = System.currentTimeMillis()
                 )
             )
@@ -400,7 +400,7 @@ class CloudAiViewModel(application: Application) : AndroidViewModel(application)
                         kind = "transcript",
                         title = transcript.take(64),
                         content = transcript,
-                        modelUsed = "gemini-2.5-flash",
+                        modelUsed = "gemini-3.5-flash-lite",
                         createdAt = System.currentTimeMillis()
                     )
                 )

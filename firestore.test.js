@@ -260,14 +260,10 @@ test("AppController: public point-get succeeds; only verified Master Admin alihy
     .firestore();
   const aliceDb = masterAdminDb;
   const now = new Date(Date.now() - 1000);
-  const validHash = "a".repeat(64);
-  const validSalt = "0123456789abcdef0123456789abcdef";
 
   const validPayload = {
     adminUid: ALICE_UID,
     logoChangeLocked: true,
-    passwordSalt: validSalt,
-    passwordHash: validHash,
     activeLogoId: "default",
     welcomeMessage: "Welcome to TRICK A4IF TUBE!",
     promoTeamName: "TRICK A4IF CYBER TEAM",
@@ -578,4 +574,177 @@ test("AdminLoginAttempts & BannedClients: audit logging, dynamic allowedAdminEma
   await assertSucceeds(unauthDb.doc(`bannedClients/${banKey}`).get());
   await assertSucceeds(aliceDb.doc(`bannedClients/${banKey}`).delete());
 });
+
+test("Global MovieForensicRegistry, ChannelTrustRegistry, and CommunityFakeReports security & atomicity", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "alihydarsyedofficial@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, {
+      email: "viewer1@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const charlieUid = "charlie_789";
+  const charlieDb = testEnv
+    .authenticatedContext(charlieUid, {
+      email: "viewer2@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  const now = new Date(Date.now() - 1000);
+  const videoId = "dQw4w9WgXcQ";
+  const channelKey = "ch_UCFakeCinema123";
+
+  const moviePayload = {
+    videoId,
+    uploadedTitle: "Pushpa 3 Full Movie 2026 HD",
+    channelName: "Fake Movie Hub",
+    channelKey,
+    verdict: "NON_VERIFIED_FAKE",
+    confidence: 92,
+    suggestedRealTitle: "Old 2016 Action Film",
+    fakeTitleDetected: "Pushpa 3 Full Movie 2026 HD",
+    thumbnailMatchesContent: false,
+    thumbnailVsVideoMismatch: true,
+    thumbnailHeroName: "Allu Arjun",
+    videoActualHeroName: "Different Actor",
+    reason: "4-frame forensic check found mismatched hero between thumbnail and video frames.",
+    communityFakeReports: 0,
+    communityFlagged: false,
+    submittedByUid: BOB_UID,
+    auditedAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated cannot create or list movieForensicRegistry
+  await assertFails(unauthDb.doc(`movieForensicRegistry/${videoId}`).set(moviePayload));
+  await assertFails(unauthDb.collection("movieForensicRegistry").get());
+
+  // Signed-in user can create a valid forensic cache entry; ghost fields or invalid videoId rejected
+  await assertSucceeds(bobDb.doc(`movieForensicRegistry/${videoId}`).set(moviePayload));
+  await assertFails(
+    bobDb.doc("movieForensicRegistry/bad_id").set({ ...moviePayload, videoId: "bad_id" })
+  );
+  await assertFails(
+    bobDb.doc("movieForensicRegistry/abc12345678").set({
+      ...moviePayload,
+      videoId: "abc12345678",
+      ghostAdminField: true,
+    })
+  );
+
+  // Public point-get by valid 11-char videoId succeeds (instant 0ms badge lookup); list denied to non-admin
+  await assertSucceeds(unauthDb.doc(`movieForensicRegistry/${videoId}`).get());
+  await assertFails(bobDb.collection("movieForensicRegistry").get());
+  await assertSucceeds(aliceDb.collection("movieForensicRegistry").get());
+
+  // Standalone communityFakeReports increment WITHOUT creating the caller's report doc fails (existsAfter guard!)
+  await assertFails(
+    charlieDb.doc(`movieForensicRegistry/${videoId}`).update({
+      communityFakeReports: 1,
+      communityFlagged: false,
+      updatedAt: now,
+    })
+  );
+
+  // Atomic batch creating Charlie's deterministic report ({videoId}_{uid}) + incrementing counter by +1 succeeds!
+  const batch = charlieDb.batch();
+  batch.set(charlieDb.doc(`communityFakeReports/${videoId}_${charlieUid}`), {
+    videoId,
+    channelKey,
+    channelName: "Fake Movie Hub",
+    videoTitle: "Pushpa 3 Full Movie 2026 HD",
+    reporterUid: charlieUid,
+    reasonCode: "HERO_THUMBNAIL_MISMATCH",
+    note: "Thumbnail shows Allu Arjun but inside is a completely different old movie.",
+    platform: "web",
+    createdAt: now,
+  });
+  batch.update(charlieDb.doc(`movieForensicRegistry/${videoId}`), {
+    communityFakeReports: 1,
+    communityFlagged: false,
+    updatedAt: now,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Anti-spam: Charlie cannot submit a report under another ID or spoof another UID, and cannot edit/delete reports
+  await assertFails(
+    charlieDb.doc(`communityFakeReports/${videoId}_fake_second_id`).set({
+      videoId,
+      channelKey,
+      channelName: "Fake Movie Hub",
+      videoTitle: "Pushpa 3 Full Movie 2026 HD",
+      reporterUid: charlieUid,
+      reasonCode: "CLICKBAIT_TITLE",
+      platform: "web",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    charlieDb.doc(`communityFakeReports/${videoId}_${charlieUid}`).update({
+      note: "Edited",
+    })
+  );
+  await assertFails(charlieDb.doc(`communityFakeReports/${videoId}_${charlieUid}`).delete());
+
+  // Privacy: Bob cannot read Charlie's report or list all reports; Charlie can read/list only own reports
+  await assertFails(bobDb.doc(`communityFakeReports/${videoId}_${charlieUid}`).get());
+  await assertFails(bobDb.collection("communityFakeReports").get());
+  await assertSucceeds(charlieDb.doc(`communityFakeReports/${videoId}_${charlieUid}`).get());
+  await assertSucceeds(bobDb.doc(`communityFakeReports/${videoId}_${BOB_UID}`).get());
+  await assertSucceeds(
+    charlieDb.collection("communityFakeReports").where("reporterUid", "==", charlieUid).get()
+  );
+
+  // ChannelTrustRegistry: signed-in user can record channel trust; public point-get works; +1 escalation works
+  await assertSucceeds(
+    bobDb.doc(`channelTrustRegistry/${channelKey}`).set({
+      channelKey,
+      channelName: "Fake Movie Hub",
+      channelId: "UCFakeCinema123",
+      status: "SUSPICIOUS",
+      fakeVideoCount: 1,
+      verifiedVideoCount: 0,
+      communityReportCount: 0,
+      reason: "1 fake movie detected.",
+      updatedByUid: BOB_UID,
+      auditedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(unauthDb.doc(`channelTrustRegistry/${channelKey}`).get());
+  await assertFails(bobDb.collection("channelTrustRegistry").get());
+  await assertSucceeds(
+    charlieDb.doc(`channelTrustRegistry/${channelKey}`).update({
+      communityReportCount: 1,
+      status: "SUSPICIOUS",
+      reason: "Community reported fake hero thumbnail.",
+      updatedByUid: charlieUid,
+      updatedAt: now,
+    })
+  );
+  // Reject jumping communityReportCount by +50 (anti-abuse)
+  await assertFails(
+    charlieDb.doc(`channelTrustRegistry/${channelKey}`).update({
+      communityReportCount: 51,
+      status: "FAKE_UPLOADER_CHANNEL",
+      reason: "Spam jump",
+      updatedByUid: charlieUid,
+      updatedAt: now,
+    })
+  );
+
+  // Master Admin can moderate/delete records
+  await assertSucceeds(aliceDb.collection("communityFakeReports").get());
+  await assertSucceeds(aliceDb.doc(`communityFakeReports/${videoId}_${charlieUid}`).delete());
+  await assertSucceeds(aliceDb.doc(`movieForensicRegistry/${videoId}`).delete());
+  await assertSucceeds(aliceDb.doc(`channelTrustRegistry/${channelKey}`).delete());
+});
+
 

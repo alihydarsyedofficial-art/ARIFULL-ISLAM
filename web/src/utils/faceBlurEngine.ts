@@ -47,15 +47,39 @@ export function getFaceBlurLabel(mode: FaceBlurMode): string {
   }
 }
 
+interface FaceLandmarkPoint {
+  x: number;
+  y: number;
+}
+
 interface RawFaceRect {
   x: number;
   y: number;
   w: number;
   h: number;
+  leftEye?: FaceLandmarkPoint;
+  rightEye?: FaceLandmarkPoint;
+  mouth?: FaceLandmarkPoint;
 }
 
 interface NativeFaceDetectorLike {
-  detect: (image: CanvasImageSource) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
+  detect: (
+    image: CanvasImageSource,
+  ) => Promise<
+    Array<{
+      boundingBox: DOMRectReadOnly;
+      landmarks?: Array<{ type?: string; locations?: Array<{ x: number; y: number }> }>;
+    }>
+  >;
+}
+
+interface MediaPipeFaceDetectorLike {
+  detect?: (image: CanvasImageSource) => {
+    detections?: Array<{
+      boundingBox?: { originX: number; originY: number; width: number; height: number };
+      keypoints?: Array<{ x: number; y: number; name?: string }>;
+    }>;
+  };
 }
 
 interface TrackedFaceInternal {
@@ -80,6 +104,7 @@ export class FaceBlurTracker {
   private mosaicCtx: CanvasRenderingContext2D | null;
   private nativeDetector: NativeFaceDetectorLike | null = null;
   private nativeFailed = false;
+  private mpDetector: MediaPipeFaceDetectorLike | null = null;
   private tracks: TrackedFaceInternal[] = [];
   private nextId = 1;
   private busy = false;
@@ -97,14 +122,16 @@ export class FaceBlurTracker {
     this.mosaicCtx = this.mosaicCanvas.getContext('2d');
 
     if (typeof window !== 'undefined') {
-      const Ctor = (
-        window as unknown as {
-          FaceDetector?: new (opts?: Record<string, unknown>) => NativeFaceDetectorLike;
-        }
-      ).FaceDetector;
-      if (typeof Ctor === 'function') {
+      const win = window as unknown as {
+        FaceDetector?: new (opts?: Record<string, unknown>) => NativeFaceDetectorLike;
+        __TRICKA4IF_MP_FACE_DETECTOR__?: MediaPipeFaceDetectorLike;
+      };
+      if (win.__TRICKA4IF_MP_FACE_DETECTOR__?.detect) {
+        this.mpDetector = win.__TRICKA4IF_MP_FACE_DETECTOR__;
+      }
+      if (typeof win.FaceDetector === 'function') {
         try {
-          this.nativeDetector = new Ctor({ fastMode: true, maxDetectedFaces: 8 });
+          this.nativeDetector = new win.FaceDetector({ fastMode: true, maxDetectedFaces: 8 });
         } catch {
           this.nativeDetector = null;
         }
@@ -147,24 +174,65 @@ export class FaceBlurTracker {
       }
 
       let rawFaces: RawFaceRect[] = [];
-      if (this.nativeDetector && !this.nativeFailed) {
+
+      // Stage 1: MediaPipe FaceDetector / FaceLandmarker if loaded on host runtime
+      if (this.mpDetector?.detect) {
+        try {
+          const mpRes = this.mpDetector.detect(this.scanCanvas);
+          if (Array.isArray(mpRes?.detections)) {
+            rawFaces = mpRes.detections
+              .map((det) => {
+                const bb = det.boundingBox;
+                if (!bb || bb.width < 12 || bb.height < 12) return null;
+                const kps = det.keypoints || [];
+                const leftEye = kps[0] ? { x: kps[0].x * SCAN_W, y: kps[0].y * SCAN_H } : undefined;
+                const rightEye = kps[1] ? { x: kps[1].x * SCAN_W, y: kps[1].y * SCAN_H } : undefined;
+                const mouth = kps[3] ? { x: kps[3].x * SCAN_W, y: kps[3].y * SCAN_H } : undefined;
+                return {
+                  x: bb.originX,
+                  y: bb.originY,
+                  w: bb.width,
+                  h: bb.height,
+                  leftEye,
+                  rightEye,
+                  mouth,
+                } as RawFaceRect;
+              })
+              .filter((r): r is RawFaceRect => r !== null);
+          }
+        } catch {
+          this.mpDetector = null;
+        }
+      }
+
+      // Stage 2: Hardware-accelerated native browser FaceDetector API with landmark extraction
+      if (rawFaces.length === 0 && this.nativeDetector && !this.nativeFailed) {
         try {
           const detected = await this.nativeDetector.detect(this.scanCanvas);
           rawFaces = detected
-            .map((d) => ({
-              x: d.boundingBox.x,
-              y: d.boundingBox.y,
-              w: d.boundingBox.width,
-              h: d.boundingBox.height,
-            }))
+            .map((d) => {
+              const lm = Array.isArray(d.landmarks) ? d.landmarks : [];
+              const eyes = lm.filter((l) => l.type === 'eye' && l.locations?.[0]);
+              const mouthLm = lm.find((l) => l.type === 'mouth' && l.locations?.[0]);
+              return {
+                x: d.boundingBox.x,
+                y: d.boundingBox.y,
+                w: d.boundingBox.width,
+                h: d.boundingBox.height,
+                leftEye: eyes[0]?.locations?.[0],
+                rightEye: eyes[1]?.locations?.[0],
+                mouth: mouthLm?.locations?.[0],
+              };
+            })
             .filter((r) => r.w >= 12 && r.h >= 12);
         } catch {
           this.nativeFailed = true;
         }
       }
 
+      // Stage 3: Offline Integral-Image Structural Face + Bilateral Eye/Nose/Mouth Geometry Verifier
       if (rawFaces.length === 0) {
-        rawFaces = detectFacesYCbCr(imageData);
+        rawFaces = detectStructuralFaces(imageData);
       }
 
       this.updateTracks(rawFaces, imageData);
@@ -403,7 +471,13 @@ export class FaceBlurTracker {
   }
 }
 
-function detectFacesYCbCr(img: ImageData): RawFaceRect[] {
+/**
+ * Offline Structural Face & Facial-Landmark Verifier:
+ * Proposes compact head-proportioned candidates and validates EVERY candidate against
+ * bilateral dark eye-socket depressions, central nose-bridge luminance ridge, and
+ * lower-band mouth gradient — rejecting bare hands, arms, and flat skin-colored walls.
+ */
+function detectStructuralFaces(img: ImageData): RawFaceRect[] {
   const step = 2;
   const gw = Math.floor(img.width / step);
   const gh = Math.floor(img.height / step);
@@ -421,9 +495,9 @@ function detectFacesYCbCr(img: ImageData): RawFaceRect[] {
   const meanR = sumR / Math.max(1, sampleCount);
   const meanB = sumB / Math.max(1, sampleCount);
   const isCoolScene = meanB > meanR + 6;
-  const minCr = isCoolScene ? 126 : 131;
-  const maxCb = isCoolScene ? 136 : 130;
-  const minRbRatio = isCoolScene ? 0.88 : 0.98;
+  const minCr = isCoolScene ? 128 : 133;
+  const maxCb = isCoolScene ? 134 : 128;
+  const minRbRatio = isCoolScene ? 0.9 : 1.02;
 
   for (let gy = 0; gy < gh; gy++) {
     const sy = gy * step;
@@ -438,15 +512,15 @@ function detectFacesYCbCr(img: ImageData): RawFaceRect[] {
       const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
       const isSkin =
-        y > 32 &&
-        y < 248 &&
-        cb >= 74 &&
+        y > 38 &&
+        y < 245 &&
+        cb >= 77 &&
         cb <= maxCb &&
         cr >= minCr &&
-        cr <= 178 &&
-        r >= g * 0.86 &&
+        cr <= 175 &&
+        r >= g * 0.9 &&
         r >= b * minRbRatio &&
-        cr - cb >= (isCoolScene ? 2 : 10);
+        cr - cb >= (isCoolScene ? 4 : 12);
       if (isSkin) {
         rawMask[gy * gw + gx] = 1;
       }
@@ -468,7 +542,7 @@ function detectFacesYCbCr(img: ImageData): RawFaceRect[] {
 
   const visited = new Uint8Array(gw * gh);
   const queue = new Int32Array(gw * gh);
-  const candidates: Array<RawFaceRect & { area: number }> = [];
+  const candidates: Array<RawFaceRect & { area: number; score: number }> = [];
 
   for (let i = 0; i < gw * gh; i++) {
     if (!mask[i] || visited[i]) continue;
@@ -513,55 +587,98 @@ function detectFacesYCbCr(img: ImageData): RawFaceRect[] {
     const aspect = bw / Math.max(1, bh);
 
     if (
-      bw >= 5 &&
-      bh >= 6 &&
-      bw <= gw * 0.58 &&
-      bh <= gh * 0.75 &&
-      fillRatio >= 0.3 &&
-      aspect >= 0.48 &&
-      aspect <= 1.5
+      bw >= 7 &&
+      bh >= 9 &&
+      bw <= gw * 0.52 &&
+      bh <= gh * 0.72 &&
+      fillRatio >= 0.42 &&
+      aspect >= 0.58 &&
+      aspect <= 1.32
     ) {
-      const headH = aspect < 0.68 ? Math.round(bw * 1.28) : bh;
+      const headH = aspect < 0.7 ? Math.round(bw * 1.24) : bh;
       const rect: RawFaceRect = {
         x: minX * step,
         y: minY * step,
         w: bw * step,
         h: Math.min(bh, headH) * step,
       };
-      if (hasFacialEyeContrast(img, rect)) {
-        candidates.push({ ...rect, area: rect.w * rect.h });
+      const verified = verifyFacialAnatomy(img, rect);
+      if (verified.passed) {
+        candidates.push({
+          ...rect,
+          leftEye: verified.leftEye,
+          rightEye: verified.rightEye,
+          mouth: verified.mouth,
+          area: rect.w * rect.h,
+          score: verified.score,
+        });
       }
     }
   }
 
-  candidates.sort((a, b) => b.area - a.area);
-  return candidates.slice(0, 8).map(({ x, y, w, h }) => ({ x, y, w, h }));
+  candidates.sort((a, b) => b.score * Math.sqrt(b.area) - a.score * Math.sqrt(a.area));
+  return candidates.slice(0, 8).map(({ x, y, w, h, leftEye, rightEye, mouth }) => ({
+    x,
+    y,
+    w,
+    h,
+    leftEye,
+    rightEye,
+    mouth,
+  }));
 }
 
-function hasFacialEyeContrast(img: ImageData, rect: RawFaceRect): boolean {
-  const forehead = regionStats(
-    img,
-    rect.x + rect.w * 0.24,
-    rect.y + rect.h * 0.1,
-    rect.x + rect.w * 0.76,
-    rect.y + rect.h * 0.28,
-  );
-  const eyeBand = regionStats(
-    img,
-    rect.x + rect.w * 0.16,
-    rect.y + rect.h * 0.28,
-    rect.x + rect.w * 0.84,
-    rect.y + rect.h * 0.48,
-  );
-  const cheek = regionStats(
-    img,
-    rect.x + rect.w * 0.2,
-    rect.y + rect.h * 0.48,
-    rect.x + rect.w * 0.8,
-    rect.y + rect.h * 0.7,
-  );
-  const avgSkin = (forehead.luma + cheek.luma) * 0.5;
-  return avgSkin - eyeBand.luma >= 1.8 || (eyeBand.grad >= 4.2 && rect.w >= 14);
+function verifyFacialAnatomy(
+  img: ImageData,
+  rect: RawFaceRect,
+): {
+  passed: boolean;
+  score: number;
+  leftEye?: FaceLandmarkPoint;
+  rightEye?: FaceLandmarkPoint;
+  mouth?: FaceLandmarkPoint;
+} {
+  const { x, y, w, h } = rect;
+  const forehead = regionStats(img, x + w * 0.25, y + h * 0.1, x + w * 0.75, y + h * 0.26);
+  const leftEyeBox = regionStats(img, x + w * 0.17, y + h * 0.28, x + w * 0.43, y + h * 0.46);
+  const rightEyeBox = regionStats(img, x + w * 0.57, y + h * 0.28, x + w * 0.83, y + h * 0.46);
+  const noseBridge = regionStats(img, x + w * 0.42, y + h * 0.34, x + w * 0.58, y + h * 0.62);
+  const cheekL = regionStats(img, x + w * 0.15, y + h * 0.5, x + w * 0.38, y + h * 0.68);
+  const cheekR = regionStats(img, x + w * 0.62, y + h * 0.5, x + w * 0.85, y + h * 0.68);
+  const mouthBand = regionStats(img, x + w * 0.28, y + h * 0.68, x + w * 0.72, y + h * 0.86);
+
+  const cheekAvg = (cheekL.luma + cheekR.luma) * 0.5;
+  const skinBase = (forehead.luma + cheekAvg) * 0.5;
+
+  // 1) Both eye sockets must be symmetrically darker than forehead/cheeks AND have eye-lid edge gradient
+  const leftEyeContrast = skinBase - leftEyeBox.luma;
+  const rightEyeContrast = skinBase - rightEyeBox.luma;
+  const eyeSymmetry = Math.abs(leftEyeBox.luma - rightEyeBox.luma);
+  const hasBilateralEyes =
+    leftEyeContrast >= 4.0 &&
+    rightEyeContrast >= 4.0 &&
+    eyeSymmetry <= 28 &&
+    (leftEyeBox.grad + rightEyeBox.grad) * 0.5 >= 4.5;
+
+  // 2) Nose bridge between eyes is brighter than average eye sockets
+  const eyeAvg = (leftEyeBox.luma + rightEyeBox.luma) * 0.5;
+  const hasNoseRidge = noseBridge.luma - eyeAvg >= 2.5;
+
+  // 3) Lower mouth region exhibits mouth-line gradient or lip redness contrast (rejects flat walls/palms)
+  const hasMouthFeature = mouthBand.grad >= 3.8 || Math.abs(mouthBand.redness - (cheekL.redness + cheekR.redness) * 0.5) >= 3.2;
+
+  const score =
+    (hasBilateralEyes ? 2.0 : 0) +
+    (hasNoseRidge ? 1.0 : 0) +
+    (hasMouthFeature ? 1.0 : 0);
+
+  return {
+    passed: hasBilateralEyes && (hasNoseRidge || hasMouthFeature),
+    score,
+    leftEye: { x: x + w * 0.3, y: y + h * 0.37 },
+    rightEye: { x: x + w * 0.7, y: y + h * 0.37 },
+    mouth: { x: x + w * 0.5, y: y + h * 0.77 },
+  };
 }
 
 function estimateWomanScore(img: ImageData, rect: RawFaceRect): number {

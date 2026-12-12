@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -22,8 +24,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,11 +38,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class StreamCandidate(
     val url: String,
@@ -75,10 +85,55 @@ private const val TVHTML5_COBALT_UA =
 private const val WEB_SAFARI_UA =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
+class DownloadControlSignal {
+    private val paused = AtomicBoolean(false)
+    private val cancelled = AtomicBoolean(false)
+    private val activeCalls = CopyOnWriteArrayList<Call>()
+
+    fun isPaused(): Boolean = paused.get()
+    fun isCancelled(): Boolean = cancelled.get()
+    fun isStopped(): Boolean = paused.get() || cancelled.get()
+
+    fun pause() {
+        paused.set(true)
+        abortActiveCalls()
+    }
+
+    fun cancel() {
+        cancelled.set(true)
+        abortActiveCalls()
+    }
+
+    fun registerCall(call: Call) {
+        if (isStopped()) {
+            runCatching { call.cancel() }
+        } else {
+            activeCalls.add(call)
+        }
+    }
+
+    fun unregisterCall(call: Call) {
+        activeCalls.remove(call)
+    }
+
+    private fun abortActiveCalls() {
+        activeCalls.forEach { call -> runCatching { call.cancel() } }
+        activeCalls.clear()
+    }
+}
+
 data class DownloadResult(
     val ok: Boolean,
     val message: String,
-    val offlineEntity: OfflineMediaEntity? = null
+    val offlineEntity: OfflineMediaEntity? = null,
+    val paused: Boolean = false,
+    val cancelled: Boolean = false,
+    val partialFilePath: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val resumableUrl: String = "",
+    val resumableUserAgent: String = "",
+    val resumableContentType: String = ""
 )
 
 data class FeedPageResult(
@@ -3070,12 +3125,108 @@ class MediaApiClient(
         quality: DownloadQuality = DownloadQuality.HD_720,
         preResolvedCandidates: List<StreamCandidate> = emptyList(),
         onProgress: (Int) -> Unit = {},
-        onMirrorProbeStatus: ((MirrorProbeStatus) -> Unit)? = null
+        onMirrorProbeStatus: ((MirrorProbeStatus) -> Unit)? = null,
+        control: DownloadControlSignal? = null,
+        resumeFromFilePath: String = "",
+        resumeUrl: String = "",
+        resumeUserAgent: String = "",
+        resumeContentType: String = "",
+        resumeTotalBytes: Long = 0L,
+        onByteProgress: ((Long, Long, Int) -> Unit)? = null,
+        onPartialFileReady: ((String) -> Unit)? = null
     ): DownloadResult = withContext(Dispatchers.IO) {
         val wantAudio = format.equals("mp3", ignoreCase = true)
         var lastError = "Could not download ${format.uppercase()} stream."
         val offlineDir = File(context.filesDir, "offline_media").apply { mkdirs() }
-        val tempFile = File(offlineDir, ".tmp_${item.id}_${System.currentTimeMillis()}")
+        val existingPart = resumeFromFilePath.takeIf { it.isNotBlank() }?.let { File(it) }
+        val canReusePart = existingPart != null && existingPart.exists() && existingPart.length() > 0L
+        val tempFile = if (canReusePart) {
+            existingPart!!
+        } else {
+            File(offlineDir, ".part_${item.id}_${format.lowercase()}_${System.currentTimeMillis()}.part")
+        }
+        onPartialFileReady?.invoke(tempFile.absolutePath)
+
+        fun makePausedResult(
+            attempt: ChunkDownloadOutcome,
+            url: String,
+            ua: String
+        ): DownloadResult {
+            val bytes = tempFile.length().coerceAtLeast(attempt.bytesWritten)
+            val total = attempt.totalBytes.coerceAtLeast(resumeTotalBytes)
+            val pct = if (total > 0L) ((bytes * 100L) / total).toInt().coerceIn(0, 99) else 0
+            return DownloadResult(
+                ok = false,
+                message = "Paused at $pct% (${formatSize(bytes)}${if (total > 0L) " / ${formatSize(total)}" else ""})",
+                paused = true,
+                partialFilePath = tempFile.absolutePath,
+                downloadedBytes = bytes,
+                totalBytes = total,
+                resumableUrl = url,
+                resumableUserAgent = ua,
+                resumableContentType = attempt.contentType.ifBlank { resumeContentType }
+            )
+        }
+
+        if (control?.isCancelled() == true) {
+            if (tempFile.exists()) tempFile.delete()
+            return@withContext DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+        }
+
+        // 0. True HTTP Range Resume directly from existing .part file when resuming a paused task
+        if (canReusePart && resumeUrl.startsWith("https://")) {
+            val urlCheck = UrlSecurity.validateStrictHttpsUrl(resumeUrl)
+            val validResumeUrl = urlCheck.normalizedUrl
+            if (urlCheck.valid && validResumeUrl != null) {
+                val resumeUa = resumeUserAgent.ifBlank { DEFAULT_STREAM_UA }
+                val resumeAttempt = downloadProgressiveSequentialRange(
+                    url = validResumeUrl,
+                    userAgent = resumeUa,
+                    outFile = tempFile,
+                    onProgress = onProgress,
+                    onByteProgress = onByteProgress,
+                    control = control,
+                    existingOffset = tempFile.length(),
+                    knownTotalBytes = resumeTotalBytes,
+                    knownContentType = resumeContentType,
+                    wantAudio = wantAudio,
+                    candidateMime = resumeContentType,
+                    mediaId = item.id,
+                    context = context
+                )
+                if (resumeAttempt.cancelled) {
+                    if (tempFile.exists()) tempFile.delete()
+                    return@withContext DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+                }
+                if (resumeAttempt.paused) {
+                    return@withContext makePausedResult(resumeAttempt, validResumeUrl, resumeUa)
+                }
+                if (resumeAttempt.ok && resumeAttempt.bytesWritten >= 2048L) {
+                    val resolved = DownloadFormatResolver.resolveFinalFormat(
+                        wantAudio = wantAudio,
+                        candidateMime = resumeContentType,
+                        responseContentType = resumeAttempt.contentType.ifBlank { resumeContentType },
+                        headerBytes = resumeAttempt.headerSample,
+                        headerLength = resumeAttempt.headerSampleLen,
+                        fallbackQualityLabel = if (wantAudio) "Audio" else quality.label
+                    )
+                    return@withContext finalizeDownloadedMedia(
+                        context = context,
+                        item = item,
+                        tempFile = tempFile,
+                        offlineDir = offlineDir,
+                        totalBytes = resumeAttempt.bytesWritten,
+                        wantAudio = resolved.isAudio,
+                        resolvedMime = resolved.mimeType,
+                        resolvedExt = resolved.extension,
+                        qualityTag = resolved.qualityLabel,
+                        destination = destination
+                    )
+                }
+                // Resume URL expired (e.g., 403/410) — fall through to fresh stream resolution cleanly
+                if (tempFile.exists()) tempFile.delete()
+            }
+        }
 
         // Pre-probe mirror reliability BEFORE attempting download
         probeMirrorsIfStale(force = false)
@@ -3122,11 +3273,19 @@ class MediaApiClient(
             allowMuxedAudioFallback: Boolean
         ): DownloadResult? {
             if (candidates.isEmpty()) return null
+            if (control?.isCancelled() == true) {
+                if (tempFile.exists()) tempFile.delete()
+                return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+            }
+            if (control?.isPaused() == true) {
+                return DownloadResult(ok = false, message = "Download paused.", paused = true)
+            }
             // Fast HEAD pre-probe before transferring bytes; prioritize verified healthy mirrors and skip 429 hosts
             val prioritized = mutableListOf<StreamCandidate>()
             val fallbackUnprobed = mutableListOf<StreamCandidate>()
             val probePool = candidates.take(4)
             for ((idx, cand) in probePool.withIndex()) {
+                if (control?.isStopped() == true) break
                 val targetCand = if (getActiveCloudflareWorkerUrl().isNotBlank()) {
                     wrapWithCloudflareProxyIfEnabled(cand)
                 } else {
@@ -3146,10 +3305,24 @@ class MediaApiClient(
                     fallbackUnprobed.add(cand)
                 }
             }
+            if (control?.isCancelled() == true) {
+                if (tempFile.exists()) tempFile.delete()
+                return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+            }
+            if (control?.isPaused() == true) {
+                return DownloadResult(ok = false, message = "Download paused.", paused = true)
+            }
             val ordered = (prioritized + fallbackUnprobed + candidates.drop(probePool.size))
                 .distinctBy { it.url }
 
             for (candidate in ordered) {
+                if (control?.isCancelled() == true) {
+                    if (tempFile.exists()) tempFile.delete()
+                    return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+                }
+                if (control?.isPaused() == true) {
+                    return DownloadResult(ok = false, message = "Download paused.", paused = true)
+                }
                 val urlCheck = UrlSecurity.validateStrictHttpsUrl(candidate.url)
                 if (!urlCheck.valid) continue
                 val normalizedUrl = urlCheck.normalizedUrl ?: continue
@@ -3162,17 +3335,50 @@ class MediaApiClient(
                 ).distinct()
 
                 for (ua in uaAttempts) {
+                    if (control?.isCancelled() == true) {
+                        if (tempFile.exists()) tempFile.delete()
+                        return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+                    }
+                    if (control?.isPaused() == true) {
+                        return DownloadResult(ok = false, message = "Download paused.", paused = true)
+                    }
                     if (tempFile.exists()) tempFile.delete()
                     val t0 = System.nanoTime()
-                    var attempt = downloadProgressiveWithRangeChunking(
-                        url = normalizedUrl,
-                        userAgent = ua,
-                        outFile = tempFile,
-                        onProgress = onProgress,
-                        wantAudio = wantAudio,
-                        candidateMime = candidate.mimeType,
-                        mediaId = item.id
-                    )
+                    var attempt = if (control != null) {
+                        downloadProgressiveSequentialRange(
+                            url = normalizedUrl,
+                            userAgent = ua,
+                            outFile = tempFile,
+                            onProgress = onProgress,
+                            onByteProgress = onByteProgress,
+                            control = control,
+                            existingOffset = 0L,
+                            knownTotalBytes = 0L,
+                            knownContentType = candidate.mimeType,
+                            wantAudio = wantAudio,
+                            candidateMime = candidate.mimeType,
+                            mediaId = item.id,
+                            context = context
+                        )
+                    } else {
+                        downloadProgressiveWithRangeChunking(
+                            url = normalizedUrl,
+                            userAgent = ua,
+                            outFile = tempFile,
+                            onProgress = onProgress,
+                            wantAudio = wantAudio,
+                            candidateMime = candidate.mimeType,
+                            mediaId = item.id,
+                            context = context
+                        )
+                    }
+                    if (attempt.cancelled) {
+                        if (tempFile.exists()) tempFile.delete()
+                        return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+                    }
+                    if (attempt.paused) {
+                        return makePausedResult(attempt, normalizedUrl, ua)
+                    }
                     // If Range chunking returned HTTP 403, try clean single-GET without Range header before switching UA
                     if (!attempt.ok && attempt.httpCode == 403) {
                         if (tempFile.exists()) tempFile.delete()
@@ -3183,8 +3389,17 @@ class MediaApiClient(
                             onProgress = onProgress,
                             wantAudio = wantAudio,
                             candidateMime = candidate.mimeType,
-                            mediaId = item.id
+                            mediaId = item.id,
+                            control = control,
+                            onByteProgress = onByteProgress
                         )
+                        if (singleGetAttempt.cancelled) {
+                            if (tempFile.exists()) tempFile.delete()
+                            return DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+                        }
+                        if (singleGetAttempt.paused) {
+                            return makePausedResult(singleGetAttempt, normalizedUrl, ua)
+                        }
                         if (singleGetAttempt.ok) {
                             attempt = singleGetAttempt
                         }
@@ -3261,6 +3476,13 @@ class MediaApiClient(
                 return@withContext it
             }
         }
+        if (control?.isCancelled() == true) {
+            if (tempFile.exists()) tempFile.delete()
+            return@withContext DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+        }
+        if (control?.isPaused() == true) {
+            return@withContext DownloadResult(ok = false, message = "Download paused.", paused = true)
+        }
 
         // 2. If cached/initial URLs were empty or failed (e.g. HTTP 403), force one fresh stream resolution
         val (freshStreams, freshProgressive, freshHls) = buildDownloadPlan(forceFresh = true)
@@ -3270,11 +3492,19 @@ class MediaApiClient(
                 return@withContext it
             }
         }
+        if (control?.isCancelled() == true) {
+            if (tempFile.exists()) tempFile.delete()
+            return@withContext DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+        }
+        if (control?.isPaused() == true) {
+            return@withContext DownloadResult(ok = false, message = "Download paused.", paused = true)
+        }
         val effectiveHls = if (freshHls.isNotEmpty()) freshHls else hlsCandidates
 
         // 3. Fallback (video MP4): download & stitch HLS segments when progressive MP4 is unavailable
         if (!wantAudio) {
             for (hlsCandidate in effectiveHls.take(2)) {
+                if (control?.isStopped() == true) break
                 val urlCheck = UrlSecurity.validateStrictHttpsUrl(hlsCandidate.url)
                 if (!urlCheck.valid) continue
                 val normalizedUrl = urlCheck.normalizedUrl ?: continue
@@ -3314,7 +3544,7 @@ class MediaApiClient(
         }
 
         // 4. Last-resort fallback (MP3 audio): if all adaptive audio URLs returned 403, try lowest-res muxed MP4
-        if (wantAudio && latestStreams.videoCandidates.isNotEmpty()) {
+        if (wantAudio && latestStreams.videoCandidates.isNotEmpty() && control?.isStopped() != true) {
             val muxedFallbackPlan = DownloadFormatResolver.selectCandidatesForFormat(
                 wantAudio = true,
                 preResolved = emptyList(),
@@ -3330,6 +3560,14 @@ class MediaApiClient(
             }
         }
 
+        if (control?.isCancelled() == true) {
+            if (tempFile.exists()) tempFile.delete()
+            return@withContext DownloadResult(ok = false, message = "Download cancelled.", cancelled = true)
+        }
+        if (control?.isPaused() == true) {
+            return@withContext DownloadResult(ok = false, message = "Download paused.", paused = true)
+        }
+
         if (tempFile.exists()) tempFile.delete()
         if (progressiveCandidates.isEmpty() && freshProgressive.isEmpty() && effectiveHls.isEmpty() && latestStreams.videoCandidates.isEmpty() && latestStreams.audioCandidates.isEmpty()) {
             return@withContext DownloadResult(
@@ -3343,11 +3581,14 @@ class MediaApiClient(
     private data class ChunkDownloadOutcome(
         val ok: Boolean,
         val bytesWritten: Long = 0L,
+        val totalBytes: Long = 0L,
         val contentType: String = "",
         val httpCode: Int = 0,
         val error: String = "",
         val headerSample: ByteArray = ByteArray(0),
-        val headerSampleLen: Int = 0
+        val headerSampleLen: Int = 0,
+        val paused: Boolean = false,
+        val cancelled: Boolean = false
     )
 
     private fun isRejectedMediaContentType(contentType: String): Boolean {
@@ -3400,31 +3641,81 @@ class MediaApiClient(
     }
 
     /**
-     * Downloads a progressive MP4/M4A stream using 2 MB HTTP Range chunks to avoid
-     * googlevideo.com single-request bandwidth throttling and socket drops.
+     * Detects whether the device is currently on unmetered Wi-Fi so Turbo Downloader
+     * and Wi-Fi Smart Playback Backup can tune concurrency and chunk size safely.
      */
-    private fun downloadProgressiveWithRangeChunking(
+    fun isUnmeteredWifi(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }.getOrDefault(false)
+
+    /**
+     * Silent background CDN & thumbnail pre-warmer used by the 5-worker startup bootstrap
+     * so DNS/TLS pools and top thumbnails are hot before the user taps play.
+     */
+    suspend fun prewarmCdnAndThumbnails(thumbnailUrls: List<String>) = withContext(Dispatchers.IO) {
+        val targets = buildList {
+            add("https://www.youtube.com/generate_204")
+            add("https://i.ytimg.com/generate_204")
+            thumbnailUrls
+                .filter { it.startsWith("https://") }
+                .distinct()
+                .take(6)
+                .forEach { add(it) }
+        }
+        coroutineScope {
+            targets.map { targetUrl ->
+                async {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(targetUrl)
+                            .head()
+                            .header("User-Agent", DEFAULT_STREAM_UA)
+                            .build()
+                        httpClient.newCall(req).execute().use { /* keep-alive pool warmed */ }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    /**
+     * Adaptive Turbo Multi-Connection Parallel Range Downloader:
+     * - Probes first slice for Content-Type, magic header bytes, and 206 total length.
+     * - Automatically scales 4 parallel threads (512 KB chunks) on slow/mobile connections
+     *   or 6 parallel threads (1.5 MB chunks) on Wi-Fi, writing concurrently via RandomAccessFile
+     *   with 4x retry + exponential backoff per chunk so slow networks never stall.
+     */
+    private suspend fun downloadProgressiveWithRangeChunking(
         url: String,
         userAgent: String,
         outFile: File,
         onProgress: (Int) -> Unit,
         wantAudio: Boolean = false,
         candidateMime: String = "",
-        mediaId: String = ""
+        mediaId: String = "",
+        context: Context? = null
     ): ChunkDownloadOutcome {
-        val chunkSize = 2L * 1024L * 1024L // 2 MB per ranged request
-        var writtenBytes = 0L
+        val fastWifi = context != null && isUnmeteredWifi(context)
+        val firstProbeSize = if (fastWifi) 1024L * 1024L else 512L * 1024L
+        val turboChunkSize = if (fastWifi) 1536L * 1024L else 512L * 1024L
+        val workerCount = if (fastWifi) 6 else 4
+
+        val writtenAtomic = AtomicLong(0L)
         var totalExpected = -1L
         var detectedRawContentType = ""
-        var lastReportedPct = -1
+        val lastReportedPct = AtomicInteger(-1)
         val headerSample = ByteArray(200)
         var headerSampleLen = 0
 
         fun reportPct(written: Long, total: Long) {
             if (total > 0L) {
                 val pct = ((written * 100L) / total).toInt().coerceIn(0, 99)
-                if (pct >= lastReportedPct + 5 || pct == 99) {
-                    lastReportedPct = pct
+                val prev = lastReportedPct.get()
+                if ((pct >= prev + 2 || pct == 99) && lastReportedPct.compareAndSet(prev, pct)) {
                     onProgress(pct)
                 }
             }
@@ -3432,9 +3723,10 @@ class MediaApiClient(
 
         var shouldFallbackSingleGet = false
         try {
+            var isPartial = false
             FileOutputStream(outFile).use { out ->
-                // First request: 2 MB slice probes range support, real Content-Type (including codecs), and total size
-                val firstRange = "bytes=0-${chunkSize - 1}"
+                // First request: probe range support, real Content-Type, header magic bytes, and total size
+                val firstRange = "bytes=0-${firstProbeSize - 1}"
                 val firstReq = buildMediaRequest(url, userAgent, firstRange)
                 downloadHttpClient.newCall(firstReq).execute().use { res ->
                     val rawContentType = res.header("Content-Type").orEmpty().trim()
@@ -3470,7 +3762,7 @@ class MediaApiClient(
                         return ChunkDownloadOutcome(false, httpCode = res.code, error = "Invalid media type ($cleanMime)")
                     }
                     val body = res.body ?: return ChunkDownloadOutcome(false, error = "Empty response body")
-                    val isPartial = res.code == 206
+                    isPartial = res.code == 206
                     totalExpected = if (isPartial) {
                         parseContentRangeTotal(res.header("Content-Range"))
                     } else {
@@ -3495,17 +3787,18 @@ class MediaApiClient(
                                 }
                             }
                             out.write(buf, 0, read)
-                            writtenBytes += read
-                            reportPct(writtenBytes, totalExpected)
+                            val nowWritten = writtenAtomic.addAndGet(read.toLong())
+                            reportPct(nowWritten, totalExpected)
                         }
                     }
 
-                    // If server returned full 200 OK or full file already fit inside first 2 MB chunk, we are done!
-                    if (!isPartial || (totalExpected > 0L && writtenBytes >= totalExpected)) {
+                    // If server returned full 200 OK or full file already fit inside first probe chunk, we are done!
+                    val initialBytes = writtenAtomic.get()
+                    if (!isPartial || (totalExpected > 0L && initialBytes >= totalExpected)) {
                         onProgress(100)
                         return ChunkDownloadOutcome(
                             ok = true,
-                            bytesWritten = writtenBytes,
+                            bytesWritten = initialBytes,
                             contentType = detectedRawContentType,
                             httpCode = res.code,
                             headerSample = headerSample,
@@ -3513,8 +3806,7 @@ class MediaApiClient(
                         )
                     }
                     if (totalExpected <= 0L) {
-                        // 206 without known total length: finish remaining bytes via open-ended stream
-                        val tailReq = buildMediaRequest(url, userAgent, "bytes=$writtenBytes-")
+                        val tailReq = buildMediaRequest(url, userAgent, "bytes=$initialBytes-")
                         downloadHttpClient.newCall(tailReq).execute().use { tailRes ->
                             if (!tailRes.isSuccessful) {
                                 return ChunkDownloadOutcome(false, httpCode = tailRes.code, error = "Tail returned HTTP ${tailRes.code}")
@@ -3525,14 +3817,14 @@ class MediaApiClient(
                                     val read = input.read(buf)
                                     if (read <= 0) break
                                     out.write(buf, 0, read)
-                                    writtenBytes += read
+                                    writtenAtomic.addAndGet(read.toLong())
                                 }
                             }
                         }
                         onProgress(100)
                         return ChunkDownloadOutcome(
                             ok = true,
-                            bytesWritten = writtenBytes,
+                            bytesWritten = writtenAtomic.get(),
                             contentType = detectedRawContentType,
                             httpCode = 206,
                             headerSample = headerSample,
@@ -3540,87 +3832,517 @@ class MediaApiClient(
                         )
                     }
                 }
-
-                // Loop remaining 2 MB chunks with per-chunk retry
-                var sliceIndex = 1
-                while (writtenBytes < totalExpected) {
-                    sliceIndex += 1
-                    var chunkSuccess = false
-                    var chunkErr = "Chunk transfer interrupted"
-                    var chunkCode = 0
-
-                    for (retry in 0..2) {
-                        val rangeStart = writtenBytes
-                        val rangeEnd = minOf(totalExpected - 1L, rangeStart + chunkSize - 1L)
-                        if (rangeStart >= totalExpected) {
-                            chunkSuccess = true
-                            break
-                        }
-                        try {
-                            val chunkRange = "bytes=$rangeStart-$rangeEnd"
-                            val chunkReq = buildMediaRequest(url, userAgent, chunkRange)
-                            downloadHttpClient.newCall(chunkReq).execute().use { chunkRes ->
-                                chunkCode = chunkRes.code
-                                if (wantAudio) {
-                                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                                        mediaId = mediaId,
-                                        sliceIndex = sliceIndex,
-                                        rangeHeader = chunkRange,
-                                        httpCode = chunkRes.code,
-                                        rawContentType = chunkRes.header("Content-Type").orEmpty().trim(),
-                                        candidateMime = candidateMime,
-                                        contentRange = chunkRes.header("Content-Range").orEmpty(),
-                                        contentLength = chunkRes.header("Content-Length")?.toLongOrNull() ?: -1L,
-                                        accepted = chunkRes.isSuccessful,
-                                        reason = if (chunkRes.isSuccessful) "" else "Chunk HTTP ${chunkRes.code}"
-                                    )
-                                }
-                                if (!chunkRes.isSuccessful) {
-                                    chunkErr = "Chunk HTTP ${chunkRes.code}"
-                                    return@use
-                                }
-                                val cBody = chunkRes.body ?: return@use
-                                var chunkReadTotal = 0L
-                                cBody.byteStream().use { input ->
-                                    val buf = ByteArray(32 * 1024)
-                                    while (true) {
-                                        val read = input.read(buf)
-                                        if (read <= 0) break
-                                        out.write(buf, 0, read)
-                                        writtenBytes += read
-                                        chunkReadTotal += read
-                                        reportPct(writtenBytes, totalExpected)
-                                    }
-                                }
-                                if (chunkReadTotal > 0L) {
-                                    chunkSuccess = true
-                                }
-                            }
-                            if (chunkSuccess) break
-                        } catch (e: Exception) {
-                            chunkErr = e.message ?: "Network timeout"
-                        }
-                    }
-
-                    if (!chunkSuccess) {
-                        return ChunkDownloadOutcome(false, writtenBytes, detectedRawContentType, chunkCode, chunkErr)
-                    }
-                }
             }
+
             if (shouldFallbackSingleGet) {
                 return downloadSingleGetFallback(url, userAgent, outFile, onProgress, wantAudio, candidateMime, mediaId)
             }
+
+            // Build remaining chunk queue for parallel Turbo Range workers
+            val queue = ConcurrentLinkedQueue<Triple<Int, Long, Long>>()
+            var cursor = writtenAtomic.get()
+            var sliceIdx = 1
+            while (cursor < totalExpected) {
+                sliceIdx += 1
+                val end = minOf(totalExpected - 1L, cursor + turboChunkSize - 1L)
+                queue.add(Triple(sliceIdx, cursor, end))
+                cursor = end + 1L
+            }
+
+            val failed = AtomicBoolean(false)
+            val failureCode = AtomicInteger(0)
+            val failureMsg = AtomicReference("Turbo chunk transfer interrupted")
+            val rafLock = Any()
+
+            RandomAccessFile(outFile, "rw").use { raf ->
+                raf.setLength(totalExpected)
+                val activeWorkers = minOf(workerCount, queue.size.coerceAtLeast(1))
+                coroutineScope {
+                    (0 until activeWorkers).map {
+                        async(Dispatchers.IO) {
+                            while (!failed.get()) {
+                                val job = queue.poll() ?: break
+                                val (sIdx, rangeStart, rangeEnd) = job
+                                val expectedLen = (rangeEnd - rangeStart + 1L).toInt()
+                                var chunkOk = false
+                                var lastErr = "Chunk transfer interrupted"
+                                var lastCode = 0
+
+                                for (retry in 0..3) {
+                                    if (failed.get()) break
+                                    try {
+                                        val chunkRange = "bytes=$rangeStart-$rangeEnd"
+                                        val chunkReq = buildMediaRequest(url, userAgent, chunkRange)
+                                        downloadHttpClient.newCall(chunkReq).execute().use { chunkRes ->
+                                            lastCode = chunkRes.code
+                                            if (wantAudio && retry == 0 && sIdx <= 4) {
+                                                AndroidAudioBufferLogger.recordMp3ChunkHeader(
+                                                    mediaId = mediaId,
+                                                    sliceIndex = sIdx,
+                                                    rangeHeader = chunkRange,
+                                                    httpCode = chunkRes.code,
+                                                    rawContentType = chunkRes.header("Content-Type").orEmpty().trim(),
+                                                    candidateMime = candidateMime,
+                                                    contentRange = chunkRes.header("Content-Range").orEmpty(),
+                                                    contentLength = chunkRes.header("Content-Length")?.toLongOrNull() ?: -1L,
+                                                    accepted = chunkRes.isSuccessful,
+                                                    reason = if (chunkRes.isSuccessful) "" else "Chunk HTTP ${chunkRes.code}"
+                                                )
+                                            }
+                                            if (!chunkRes.isSuccessful) {
+                                                lastErr = "Chunk HTTP ${chunkRes.code}"
+                                                return@use
+                                            }
+                                            val bytes = chunkRes.body?.bytes()
+                                            if (bytes != null && bytes.isNotEmpty()) {
+                                                val writeLen = minOf(bytes.size, expectedLen)
+                                                synchronized(rafLock) {
+                                                    raf.seek(rangeStart)
+                                                    raf.write(bytes, 0, writeLen)
+                                                }
+                                                val totalNow = writtenAtomic.addAndGet(writeLen.toLong())
+                                                reportPct(totalNow, totalExpected)
+                                                if (writeLen == expectedLen || rangeEnd == totalExpected - 1L) {
+                                                    chunkOk = true
+                                                }
+                                            }
+                                        }
+                                        if (chunkOk) break
+                                    } catch (e: Exception) {
+                                        lastErr = e.message ?: "Network timeout"
+                                    }
+                                    if (!chunkOk && retry < 3 && !failed.get()) {
+                                        delay(220L * (retry + 1))
+                                    }
+                                }
+
+                                if (!chunkOk) {
+                                    failureCode.set(lastCode)
+                                    failureMsg.set(lastErr)
+                                    failed.set(true)
+                                    break
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+
+            if (failed.get()) {
+                return ChunkDownloadOutcome(
+                    ok = false,
+                    bytesWritten = writtenAtomic.get(),
+                    totalBytes = totalExpected,
+                    contentType = detectedRawContentType,
+                    httpCode = failureCode.get(),
+                    error = failureMsg.get() ?: "Chunk download failed"
+                )
+            }
+
             onProgress(100)
             return ChunkDownloadOutcome(
                 ok = true,
-                bytesWritten = writtenBytes,
+                bytesWritten = outFile.length().coerceAtLeast(writtenAtomic.get()),
+                totalBytes = totalExpected,
                 contentType = detectedRawContentType,
                 httpCode = 206,
                 headerSample = headerSample,
                 headerSampleLen = headerSampleLen
             )
         } catch (e: Exception) {
-            return ChunkDownloadOutcome(false, writtenBytes, detectedRawContentType, 0, e.message ?: "Network error")
+            return ChunkDownloadOutcome(
+                ok = false,
+                bytesWritten = writtenAtomic.get(),
+                contentType = detectedRawContentType,
+                httpCode = 0,
+                error = e.message ?: "Network error"
+            )
+        }
+    }
+
+    /**
+     * Pause/Resume-safe contiguous HTTP Range downloader.
+     * Writes strictly sequential chunks (1 MB on Wi-Fi / 512 KB on mobile) appended to `outFile`
+     * so pausing at any point leaves a byte-exact contiguous `.part` file that resumes with
+     * `Range: bytes=<offset>-` without re-downloading prior bytes.
+     */
+    private suspend fun downloadProgressiveSequentialRange(
+        url: String,
+        userAgent: String,
+        outFile: File,
+        onProgress: (Int) -> Unit,
+        onByteProgress: ((Long, Long, Int) -> Unit)? = null,
+        control: DownloadControlSignal? = null,
+        existingOffset: Long = 0L,
+        knownTotalBytes: Long = 0L,
+        knownContentType: String = "",
+        wantAudio: Boolean = false,
+        candidateMime: String = "",
+        mediaId: String = "",
+        context: Context? = null
+    ): ChunkDownloadOutcome {
+        val fastWifi = context != null && isUnmeteredWifi(context)
+        val chunkSize = if (fastWifi) 1024L * 1024L else 512L * 1024L
+        var written = if (existingOffset > 0L && outFile.exists()) outFile.length() else 0L
+        var totalExpected = if (knownTotalBytes > 0L) knownTotalBytes else -1L
+        var detectedRawContentType = knownContentType
+        val headerSample = ByteArray(200)
+        var headerSampleLen = 0
+        var lastPct = -1
+
+        // Hydrate header magic bytes from existing partial file when resuming
+        if (written > 0L && outFile.exists()) {
+            runCatching {
+                FileInputStream(outFile).use { fis ->
+                    val n = fis.read(headerSample)
+                    if (n > 0) headerSampleLen = n
+                }
+            }
+        }
+
+        fun emitProgress(force: Boolean = false) {
+            val pct = if (totalExpected > 0L) {
+                ((written * 100L) / totalExpected).toInt().coerceIn(0, 99)
+            } else {
+                0
+            }
+            if (force || pct >= lastPct + 1 || lastPct < 0) {
+                lastPct = pct
+                onProgress(pct)
+                onByteProgress?.invoke(written, totalExpected.coerceAtLeast(0L), pct)
+            }
+        }
+
+        if (written > 0L && totalExpected > 0L) {
+            emitProgress(force = true)
+            if (written >= totalExpected) {
+                onProgress(100)
+                onByteProgress?.invoke(written, totalExpected, 100)
+                return ChunkDownloadOutcome(
+                    ok = true,
+                    bytesWritten = written,
+                    totalBytes = totalExpected,
+                    contentType = detectedRawContentType,
+                    httpCode = 206,
+                    headerSample = headerSample,
+                    headerSampleLen = headerSampleLen
+                )
+            }
+        }
+
+        var sliceIdx = 0
+        try {
+            FileOutputStream(outFile, written > 0L).use { out ->
+                while (true) {
+                    if (control?.isCancelled() == true) {
+                        return ChunkDownloadOutcome(
+                            ok = false,
+                            bytesWritten = written,
+                            totalBytes = totalExpected.coerceAtLeast(0L),
+                            contentType = detectedRawContentType,
+                            cancelled = true,
+                            error = "Cancelled"
+                        )
+                    }
+                    if (control?.isPaused() == true) {
+                        out.flush()
+                        return ChunkDownloadOutcome(
+                            ok = false,
+                            bytesWritten = written,
+                            totalBytes = totalExpected.coerceAtLeast(0L),
+                            contentType = detectedRawContentType,
+                            paused = true,
+                            error = "Paused"
+                        )
+                    }
+                    if (totalExpected > 0L && written >= totalExpected) break
+
+                    sliceIdx += 1
+                    val rangeEnd = if (totalExpected > 0L) {
+                        minOf(totalExpected - 1L, written + chunkSize - 1L)
+                    } else {
+                        written + chunkSize - 1L
+                    }
+                    val rangeHeader = "bytes=$written-$rangeEnd"
+
+                    var sliceDone = false
+                    var lastErr = "Chunk transfer interrupted"
+                    var lastCode = 0
+                    var serverReturnedFull200 = false
+
+                    for (retry in 0..3) {
+                        if (control?.isCancelled() == true) {
+                            return ChunkDownloadOutcome(
+                                ok = false,
+                                bytesWritten = written,
+                                totalBytes = totalExpected.coerceAtLeast(0L),
+                                contentType = detectedRawContentType,
+                                cancelled = true,
+                                error = "Cancelled"
+                            )
+                        }
+                        if (control?.isPaused() == true) {
+                            out.flush()
+                            return ChunkDownloadOutcome(
+                                ok = false,
+                                bytesWritten = written,
+                                totalBytes = totalExpected.coerceAtLeast(0L),
+                                contentType = detectedRawContentType,
+                                paused = true,
+                                error = "Paused"
+                            )
+                        }
+
+                        val req = buildMediaRequest(url, userAgent, rangeHeader)
+                        val call = downloadHttpClient.newCall(req)
+                        control?.registerCall(call)
+                        try {
+                            call.execute().use { res ->
+                                lastCode = res.code
+                                val rawCt = res.header("Content-Type").orEmpty().trim()
+                                val cleanMime = rawCt.substringBefore(";").trim().lowercase()
+                                val rejectedCt = isRejectedMediaContentType(cleanMime)
+                                if (wantAudio && retry == 0 && sliceIdx <= 4) {
+                                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
+                                        mediaId = mediaId,
+                                        sliceIndex = sliceIdx,
+                                        rangeHeader = rangeHeader,
+                                        httpCode = res.code,
+                                        rawContentType = rawCt,
+                                        candidateMime = candidateMime,
+                                        contentRange = res.header("Content-Range").orEmpty(),
+                                        contentLength = res.header("Content-Length")?.toLongOrNull() ?: -1L,
+                                        accepted = res.isSuccessful && !rejectedCt,
+                                        reason = when {
+                                            !res.isSuccessful -> "HTTP ${res.code}"
+                                            rejectedCt -> "Invalid media type ($cleanMime)"
+                                            else -> ""
+                                        }
+                                    )
+                                }
+
+                                if (res.code == 416) {
+                                    // Range not satisfiable — if we already have bytes matching total, treat complete
+                                    val rangeTotal = parseContentRangeTotal(res.header("Content-Range"))
+                                    if (rangeTotal > 0L && written >= rangeTotal) {
+                                        totalExpected = rangeTotal
+                                        sliceDone = true
+                                        return@use
+                                    }
+                                    if (written == 0L) {
+                                        return downloadSingleGetFallback(
+                                            url = url,
+                                            userAgent = userAgent,
+                                            outFile = outFile,
+                                            onProgress = onProgress,
+                                            wantAudio = wantAudio,
+                                            candidateMime = candidateMime,
+                                            mediaId = mediaId,
+                                            control = control,
+                                            onByteProgress = onByteProgress
+                                        )
+                                    }
+                                    return ChunkDownloadOutcome(
+                                        ok = false,
+                                        bytesWritten = written,
+                                        totalBytes = totalExpected.coerceAtLeast(0L),
+                                        contentType = detectedRawContentType,
+                                        httpCode = 416,
+                                        error = "Range 416"
+                                    )
+                                }
+
+                                if (!res.isSuccessful) {
+                                    lastErr = "Stream returned HTTP ${res.code}"
+                                    if (res.code == 403 || res.code == 404 || res.code == 410 || res.code == 429) {
+                                        return ChunkDownloadOutcome(
+                                            ok = false,
+                                            bytesWritten = written,
+                                            totalBytes = totalExpected.coerceAtLeast(0L),
+                                            contentType = detectedRawContentType,
+                                            httpCode = res.code,
+                                            error = lastErr
+                                        )
+                                    }
+                                    return@use
+                                }
+
+                                if (rejectedCt) {
+                                    return ChunkDownloadOutcome(
+                                        ok = false,
+                                        bytesWritten = written,
+                                        totalBytes = totalExpected.coerceAtLeast(0L),
+                                        httpCode = res.code,
+                                        error = "Invalid media type ($cleanMime)"
+                                    )
+                                }
+
+                                if (rawCt.isNotBlank()) detectedRawContentType = rawCt
+                                val body = res.body ?: return@use
+
+                                if (res.code == 200 && written > 0L) {
+                                    // Server ignored Range header during resume; caller should restart cleanly
+                                    return ChunkDownloadOutcome(
+                                        ok = false,
+                                        bytesWritten = written,
+                                        totalBytes = totalExpected.coerceAtLeast(0L),
+                                        contentType = detectedRawContentType,
+                                        httpCode = 200,
+                                        error = "Server does not support Range resume"
+                                    )
+                                }
+
+                                if (res.code == 206) {
+                                    val parsedTotal = parseContentRangeTotal(res.header("Content-Range"))
+                                    if (parsedTotal > 0L) totalExpected = parsedTotal
+                                } else if (res.code == 200) {
+                                    serverReturnedFull200 = true
+                                    val cl = res.header("Content-Length")?.toLongOrNull() ?: body.contentLength()
+                                    if (cl > 0L) totalExpected = cl
+                                }
+
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(32 * 1024)
+                                    var checkedHeader = written > 0L
+                                    var bytesThisSlice = 0L
+                                    while (true) {
+                                        if (control?.isCancelled() == true) {
+                                            return ChunkDownloadOutcome(
+                                                ok = false,
+                                                bytesWritten = written,
+                                                totalBytes = totalExpected.coerceAtLeast(0L),
+                                                contentType = detectedRawContentType,
+                                                cancelled = true,
+                                                error = "Cancelled"
+                                            )
+                                        }
+                                        if (control?.isPaused() == true) {
+                                            out.flush()
+                                            return ChunkDownloadOutcome(
+                                                ok = false,
+                                                bytesWritten = written,
+                                                totalBytes = totalExpected.coerceAtLeast(0L),
+                                                contentType = detectedRawContentType,
+                                                paused = true,
+                                                error = "Paused"
+                                            )
+                                        }
+                                        val read = input.read(buf)
+                                        if (read <= 0) break
+                                        if (headerSampleLen < headerSample.size) {
+                                            val toCopy = minOf(read, headerSample.size - headerSampleLen)
+                                            System.arraycopy(buf, 0, headerSample, headerSampleLen, toCopy)
+                                            headerSampleLen += toCopy
+                                        }
+                                        if (!checkedHeader) {
+                                            checkedHeader = true
+                                            if (looksLikeTextOrPlaylist(buf, read)) {
+                                                return ChunkDownloadOutcome(
+                                                    ok = false,
+                                                    bytesWritten = written,
+                                                    error = "Received playlist/HTML instead of media"
+                                                )
+                                            }
+                                        }
+                                        out.write(buf, 0, read)
+                                        written += read
+                                        bytesThisSlice += read
+                                        emitProgress()
+                                    }
+                                    out.flush()
+                                    if (bytesThisSlice > 0L || (totalExpected > 0L && written >= totalExpected)) {
+                                        sliceDone = true
+                                    }
+                                }
+                            }
+                            if (sliceDone) break
+                        } catch (e: Exception) {
+                            if (control?.isCancelled() == true) {
+                                return ChunkDownloadOutcome(
+                                    ok = false,
+                                    bytesWritten = written,
+                                    totalBytes = totalExpected.coerceAtLeast(0L),
+                                    contentType = detectedRawContentType,
+                                    cancelled = true,
+                                    error = "Cancelled"
+                                )
+                            }
+                            if (control?.isPaused() == true) {
+                                runCatching { out.flush() }
+                                return ChunkDownloadOutcome(
+                                    ok = false,
+                                    bytesWritten = written,
+                                    totalBytes = totalExpected.coerceAtLeast(0L),
+                                    contentType = detectedRawContentType,
+                                    paused = true,
+                                    error = "Paused"
+                                )
+                            }
+                            lastErr = e.message ?: "Network error"
+                        } finally {
+                            control?.unregisterCall(call)
+                        }
+
+                        if (!sliceDone && retry < 3 && control?.isStopped() != true) {
+                            delay(250L * (retry + 1))
+                        }
+                    }
+
+                    if (!sliceDone) {
+                        return ChunkDownloadOutcome(
+                            ok = false,
+                            bytesWritten = written,
+                            totalBytes = totalExpected.coerceAtLeast(0L),
+                            contentType = detectedRawContentType,
+                            httpCode = lastCode,
+                            error = lastErr
+                        )
+                    }
+
+                    if (serverReturnedFull200) break
+                    if (totalExpected <= 0L) break
+                }
+            }
+
+            onProgress(100)
+            onByteProgress?.invoke(written, totalExpected.coerceAtLeast(written), 100)
+            return ChunkDownloadOutcome(
+                ok = true,
+                bytesWritten = outFile.length().coerceAtLeast(written),
+                totalBytes = totalExpected.coerceAtLeast(written),
+                contentType = detectedRawContentType,
+                httpCode = 206,
+                headerSample = headerSample,
+                headerSampleLen = headerSampleLen
+            )
+        } catch (e: Exception) {
+            if (control?.isCancelled() == true) {
+                return ChunkDownloadOutcome(
+                    ok = false,
+                    bytesWritten = written,
+                    totalBytes = totalExpected.coerceAtLeast(0L),
+                    contentType = detectedRawContentType,
+                    cancelled = true,
+                    error = "Cancelled"
+                )
+            }
+            if (control?.isPaused() == true) {
+                return ChunkDownloadOutcome(
+                    ok = false,
+                    bytesWritten = written,
+                    totalBytes = totalExpected.coerceAtLeast(0L),
+                    contentType = detectedRawContentType,
+                    paused = true,
+                    error = "Paused"
+                )
+            }
+            return ChunkDownloadOutcome(
+                ok = false,
+                bytesWritten = written,
+                totalBytes = totalExpected.coerceAtLeast(0L),
+                contentType = detectedRawContentType,
+                error = e.message ?: "Network error"
+            )
         }
     }
 
@@ -3631,12 +4353,19 @@ class MediaApiClient(
         onProgress: (Int) -> Unit,
         wantAudio: Boolean = false,
         candidateMime: String = "",
-        mediaId: String = ""
+        mediaId: String = "",
+        control: DownloadControlSignal? = null,
+        onByteProgress: ((Long, Long, Int) -> Unit)? = null
     ): ChunkDownloadOutcome {
+        val req = buildMediaRequest(url, userAgent, null)
+        val call = downloadHttpClient.newCall(req)
+        control?.registerCall(call)
+        var written = 0L
+        var total = -1L
+        var rawCt = ""
         return try {
-            val req = buildMediaRequest(url, userAgent, null)
-            downloadHttpClient.newCall(req).execute().use { res ->
-                val rawCt = res.header("Content-Type").orEmpty().trim()
+            call.execute().use { res ->
+                rawCt = res.header("Content-Type").orEmpty().trim()
                 val cleanMime = rawCt.substringBefore(";").trim().lowercase()
                 val rejectedCt = isRejectedMediaContentType(cleanMime)
                 if (wantAudio) {
@@ -3664,8 +4393,7 @@ class MediaApiClient(
                     return ChunkDownloadOutcome(false, httpCode = res.code, error = "Invalid media type ($cleanMime)")
                 }
                 val body = res.body ?: return ChunkDownloadOutcome(false, error = "Empty body")
-                val total = body.contentLength()
-                var written = 0L
+                total = body.contentLength()
                 val headerSample = ByteArray(200)
                 var headerSampleLen = 0
                 FileOutputStream(outFile).use { out ->
@@ -3673,6 +4401,13 @@ class MediaApiClient(
                         val buf = ByteArray(32 * 1024)
                         var checkedHeader = false
                         while (true) {
+                            if (control?.isCancelled() == true) {
+                                return ChunkDownloadOutcome(false, bytesWritten = written, totalBytes = total.coerceAtLeast(0L), contentType = rawCt, cancelled = true, error = "Cancelled")
+                            }
+                            if (control?.isPaused() == true) {
+                                out.flush()
+                                return ChunkDownloadOutcome(false, bytesWritten = written, totalBytes = total.coerceAtLeast(0L), contentType = rawCt, paused = true, error = "Paused")
+                            }
                             val read = input.read(buf)
                             if (read <= 0) break
                             if (headerSampleLen < headerSample.size) {
@@ -3688,14 +4423,20 @@ class MediaApiClient(
                             }
                             out.write(buf, 0, read)
                             written += read
-                            if (total > 0L) onProgress(((written * 100L) / total).toInt().coerceIn(0, 99))
+                            if (total > 0L) {
+                                val pct = ((written * 100L) / total).toInt().coerceIn(0, 99)
+                                onProgress(pct)
+                                onByteProgress?.invoke(written, total, pct)
+                            }
                         }
                     }
                 }
                 onProgress(100)
+                onByteProgress?.invoke(written, total.coerceAtLeast(written), 100)
                 ChunkDownloadOutcome(
                     ok = true,
                     bytesWritten = written,
+                    totalBytes = total.coerceAtLeast(written),
                     contentType = rawCt,
                     httpCode = res.code,
                     headerSample = headerSample,
@@ -3703,7 +4444,15 @@ class MediaApiClient(
                 )
             }
         } catch (e: Exception) {
-            ChunkDownloadOutcome(false, error = e.message ?: "Download error")
+            if (control?.isCancelled() == true) {
+                ChunkDownloadOutcome(false, bytesWritten = written, totalBytes = total.coerceAtLeast(0L), contentType = rawCt, cancelled = true, error = "Cancelled")
+            } else if (control?.isPaused() == true) {
+                ChunkDownloadOutcome(false, bytesWritten = written, totalBytes = total.coerceAtLeast(0L), contentType = rawCt, paused = true, error = "Paused")
+            } else {
+                ChunkDownloadOutcome(false, error = e.message ?: "Download error")
+            }
+        } finally {
+            control?.unregisterCall(call)
         }
     }
 

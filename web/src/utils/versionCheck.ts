@@ -1,7 +1,7 @@
 import type { AppUpdateManifest } from '../types';
 
-export const CURRENT_APP_VERSION = '1.0.0';
-export const CURRENT_VERSION_CODE = 1;
+export const CURRENT_APP_VERSION = '2.6.0';
+export const CURRENT_VERSION_CODE = 26;
 
 export const DEFAULT_PUBLIC_API_BASE = 'https://trick-a4if.vercel.app';
 export const DEFAULT_GITHUB_MANIFEST_URL =

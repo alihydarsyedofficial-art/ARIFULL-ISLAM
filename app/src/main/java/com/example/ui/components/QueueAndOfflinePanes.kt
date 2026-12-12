@@ -71,6 +71,7 @@ import com.example.data.MediaApiClient
 import com.example.data.OfflineMediaEntity
 import com.example.data.PlaylistWithItems
 import com.example.data.WatchHistoryEntity
+import com.example.model.DownloadQueueTask
 import com.example.model.MediaItem
 
 private enum class OfflineFilter(val label: String) {
@@ -334,6 +335,13 @@ fun OfflineLibraryPane(
     onDeleteMultipleOffline: (List<OfflineMediaEntity>) -> Unit = {},
     onExportOffline: (OfflineMediaEntity) -> Unit = {},
     onExportLibraryBackup: (List<OfflineMediaEntity>) -> Unit = {},
+    downloadQueue: List<DownloadQueueTask> = emptyList(),
+    onPauseDownload: (String) -> Unit = {},
+    onResumeDownload: (String) -> Unit = {},
+    onRetryDownload: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onClearCompletedDownloads: () -> Unit = {},
+    onPlayCompletedDownload: (MediaItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var filter by remember { mutableStateOf(OfflineFilter.ALL) }
@@ -476,6 +484,18 @@ fun OfflineLibraryPane(
                     Text("Import", style = MaterialTheme.typography.labelMedium)
                 }
             }
+        }
+
+        if (downloadQueue.isNotEmpty()) {
+            DownloadQueuePanel(
+                queue = downloadQueue,
+                onPause = onPauseDownload,
+                onResume = onResumeDownload,
+                onRetry = onRetryDownload,
+                onCancel = onCancelDownload,
+                onClearCompleted = onClearCompletedDownloads,
+                onPlayCompleted = onPlayCompletedDownload
+            )
         }
 
         if (isSelectionMode && offlineItems.isNotEmpty()) {

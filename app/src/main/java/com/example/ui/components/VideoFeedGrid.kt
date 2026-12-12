@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +35,9 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
@@ -71,11 +76,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.firebase.AppControllerConfig
 import com.example.firebase.AppFeatureFlags
 import com.example.model.AutoDubState
@@ -191,8 +198,12 @@ fun VideoFeedGrid(
     onAskAiAboutVideo: (MediaItem) -> Unit = {},
     cardVerifications: Map<String, MovieVerificationState> = emptyMap(),
     onVerifyMovieCard: (MediaItem) -> Unit = {},
+    reportedFakeVideoIds: Set<String> = emptySet(),
+    onReportFakeMovie: (MediaItem) -> Unit = {},
     topContentSpacerDp: androidx.compose.ui.unit.Dp = 0.dp,
     bottomExtraPaddingDp: androidx.compose.ui.unit.Dp = 0.dp,
+    scrollToTopNonce: Int = 0,
+    onScrollAwayFromPlayerChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val features = controllerConfig.features
@@ -230,6 +241,26 @@ fun VideoFeedGrid(
             }
     }
 
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            runCatching { gridState.animateScrollToItem(0) }
+        }
+    }
+
+    LaunchedEffect(gridState, currentMedia?.id) {
+        if (currentMedia == null) {
+            onScrollAwayFromPlayerChanged(false)
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            gridState.firstVisibleItemIndex >= 1 || gridState.firstVisibleItemScrollOffset > 180
+        }
+            .distinctUntilChanged()
+            .collect { scrolledAway ->
+                onScrollAwayFromPlayerChanged(scrolledAway)
+            }
+    }
+
     Column(
         modifier = modifier.fillMaxSize()
     ) {
@@ -247,6 +278,39 @@ fun VideoFeedGrid(
                 onSelectZone = onSelectZone,
                 onRefreshFeed = onRefreshFeed
             )
+        }
+
+        // Live Sleep Timer indicator banner while browsing the feed
+        if (sleepTimerRemainingSec != null && sleepTimerRemainingSec > 0) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("feed_sleep_timer_badge")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Timer,
+                        contentDescription = "Active sleep timer",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Sleep Timer active · Auto-pause in ${
+                            com.example.data.MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong())
+                        }",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
         }
 
         // Dedicated New Movies & Natok info strip explaining auto-shifted latest uploads + AI verification
@@ -471,7 +535,9 @@ fun VideoFeedGrid(
                             isAvailableOffline = item.id in offlineMediaIds,
                             verificationState = cardVerifications[item.id],
                             showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
+                            onReportFake = { onReportFakeMovie(item) },
                             onTogglePriority = { onTogglePriorityChannel(item.channel) },
                             onToggleSubscribe = { onToggleSubscribeChannel(item.channel) },
                             onPlay = { onPlayMedia(item) },
@@ -515,7 +581,9 @@ fun VideoFeedGrid(
                             isAvailableOffline = item.id in offlineMediaIds,
                             verificationState = cardVerifications[item.id],
                             showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
+                            onReportFake = { onReportFakeMovie(item) },
                             onTogglePriority = { onTogglePriorityChannel(item.channel) },
                             onToggleSubscribe = { onToggleSubscribeChannel(item.channel) },
                             onPlay = { onPlayMedia(item) },
@@ -559,7 +627,9 @@ fun VideoFeedGrid(
                             isAvailableOffline = item.id in offlineMediaIds,
                             verificationState = cardVerifications[item.id],
                             showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
+                            onReportFake = { onReportFakeMovie(item) },
                             onTogglePriority = { onTogglePriorityChannel(item.channel) },
                             onToggleSubscribe = { onToggleSubscribeChannel(item.channel) },
                             onPlay = { onPlayMedia(item) },
@@ -934,6 +1004,7 @@ private fun YouTubeShortCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun YouTubeVideoFeedCard(
     item: MediaItem,
@@ -944,7 +1015,9 @@ private fun YouTubeVideoFeedCard(
     isAvailableOffline: Boolean = false,
     verificationState: MovieVerificationState? = null,
     showQuickVerifyChip: Boolean = false,
+    isReportedFake: Boolean = false,
     onVerifyMovie: () -> Unit = {},
+    onReportFake: () -> Unit = {},
     onTogglePriority: () -> Unit,
     onToggleSubscribe: () -> Unit = {},
     onPlay: () -> Unit,
@@ -1091,11 +1164,15 @@ private fun YouTubeVideoFeedCard(
                 val isAiVerifiedReal = aiVerdict == MovieVerifyVerdict.VERIFIED_REAL
                 val isAiNonVerified = aiVerdict == MovieVerifyVerdict.NON_VERIFIED_FAKE
                 val isAiChecking = verificationState?.isLoading == true
+                val communityReports = verificationState?.communityFakeReports ?: 0
+                val isCommunityFlagged = verificationState?.communityFlagged == true || communityReports >= 3
+                val isFromCloudCache = verificationState?.fromCloudCache == true
+                val showReportChip = showQuickVerifyChip || verificationState != null || isReportedFake
 
-                if (isAiVerifiedReal || isAiNonVerified || isAiChecking || showQuickVerifyChip || item.isVerifiedChannel || item.isOfficialChannel || item.possibleFakeMismatch) {
-                    Row(
+                if (isAiVerifiedReal || isAiNonVerified || isAiChecking || showQuickVerifyChip || item.isVerifiedChannel || item.isOfficialChannel || item.possibleFakeMismatch || isCommunityFlagged || communityReports > 0 || isReportedFake) {
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         when {
                             isAiChecking -> {
@@ -1138,6 +1215,46 @@ private fun YouTubeVideoFeedCard(
                                         color = Color(0xFFF87171),
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
+                                }
+                                if (verificationState?.channelReputation?.status == com.example.model.ChannelTrustStatus.FAKE_UPLOADER_CHANNEL) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0x33991B1B)
+                                    ) {
+                                        Text(
+                                            text = "🚫 Fake Channel",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFFFCA5A5),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (verificationState?.heroMismatchDetected == true || verificationState?.thumbnailVsVideoMismatch == true) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0x2AD97706)
+                                    ) {
+                                        Text(
+                                            text = "⚠ Hero Mismatch",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFFBBF24),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (verificationState?.isNonMovieBlogOrVlog == true) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0x2AD97706)
+                                    ) {
+                                        Text(
+                                            text = "⚠ Vlog/Blog",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFFBBF24),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                             else -> {
@@ -1201,6 +1318,82 @@ private fun YouTubeVideoFeedCard(
                                 }
                             }
                         }
+
+                        if (isFromCloudCache) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0x220EA5E9)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Cloud,
+                                        contentDescription = stringResource(R.string.cd_cloud_cache_badge),
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        text = "Cloud",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isCommunityFlagged || communityReports > 0) {
+                            val reportBadgeText = if (isCommunityFlagged) {
+                                "🚩 Community Flagged (${communityReports.coerceAtLeast(1)})"
+                            } else {
+                                "🚩 $communityReports Report${if (communityReports == 1) "" else "s"}"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0x28EA580C)
+                            ) {
+                                Text(
+                                    text = reportBadgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFFFB923C),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        if (showReportChip) {
+                            Surface(
+                                onClick = onReportFake,
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isReportedFake) Color(0x28DC2626) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.testTag("report_fake_card_btn_${item.id}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Flag,
+                                        contentDescription = stringResource(R.string.cd_report_fake_icon),
+                                        tint = if (isReportedFake) Color(0xFFF87171) else MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (isReportedFake) R.string.report_fake_reported else R.string.report_fake_action
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isReportedFake) Color(0xFFF87171) else MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (verificationState != null &&
@@ -1219,6 +1412,15 @@ private fun YouTubeVideoFeedCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (verificationState != null &&
+                    verificationState.verdict != MovieVerifyVerdict.UNKNOWN &&
+                    (verificationState.comments.isNotEmpty() ||
+                        verificationState.realCommentCount > 0 ||
+                        verificationState.fakeCommentCount > 0)
+                ) {
+                    Spacer(Modifier.height(4.dp))
+                    AudienceSentimentRadarCard(verificationState = verificationState)
                 }
             }
 
@@ -1244,6 +1446,7 @@ private fun YouTubeVideoFeedCard(
                     features = features,
                     isPriorityChannel = isPriorityChannel,
                     isSubscribedChannel = isSubscribedChannel,
+                    isReportedFake = isReportedFake,
                     onPlayMp4 = onPlay,
                     onPlayMp3 = onPlayMp3,
                     onDownloadMp4 = onDownloadMp4,
@@ -1252,7 +1455,8 @@ private fun YouTubeVideoFeedCard(
                     onAddToPlaylist = onAddToPlaylist,
                     onTogglePriority = onTogglePriority,
                     onToggleSubscribe = onToggleSubscribe,
-                    onAskAi = onAskAi
+                    onAskAi = onAskAi,
+                    onReportFake = onReportFake
                 )
             }
         }
@@ -1267,6 +1471,7 @@ private fun VideoActionDropdownMenu(
     features: AppFeatureFlags,
     isPriorityChannel: Boolean,
     isSubscribedChannel: Boolean = false,
+    isReportedFake: Boolean = false,
     onPlayMp4: () -> Unit,
     onPlayMp3: () -> Unit,
     onDownloadMp4: () -> Unit,
@@ -1275,7 +1480,8 @@ private fun VideoActionDropdownMenu(
     onAddToPlaylist: () -> Unit,
     onTogglePriority: () -> Unit,
     onToggleSubscribe: () -> Unit = {},
-    onAskAi: () -> Unit = {}
+    onAskAi: () -> Unit = {},
+    onReportFake: () -> Unit = {}
 ) {
     val context = LocalContext.current
     DropdownMenu(
@@ -1398,6 +1604,31 @@ private fun VideoActionDropdownMenu(
             onClick = {
                 onDismiss()
                 onTogglePriority()
+            }
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isReportedFake) {
+                        stringResource(R.string.report_fake_reported)
+                    } else {
+                        stringResource(R.string.report_fake_menu_item)
+                    },
+                    color = Color(0xFFEF4444),
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Flag,
+                    contentDescription = stringResource(R.string.cd_report_fake_icon),
+                    tint = Color(0xFFEF4444)
+                )
+            },
+            onClick = {
+                onDismiss()
+                onReportFake()
             }
         )
     }

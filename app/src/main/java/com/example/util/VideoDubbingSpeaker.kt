@@ -2,9 +2,13 @@ package com.example.util
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import com.example.model.DubbingLanguage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 private const val TAG = "VideoDubbingSpeaker"
@@ -14,6 +18,11 @@ class VideoDubbingSpeaker(context: Context) {
     @Volatile
     private var isReady: Boolean = false
     private var lastLocaleVoiceKey: String = ""
+    @Volatile
+    private var activeUtteranceId: String? = null
+
+    private val _isSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
     private val femaleVoiceHints = listOf(
         "female", "woman", "sfg", "sfb", "tpf", "bng-local", "ind-local", "network",
@@ -27,7 +36,40 @@ class VideoDubbingSpeaker(context: Context) {
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             isReady = (status == TextToSpeech.SUCCESS)
-            if (!isReady) {
+            if (isReady) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                            _isSpeaking.value = true
+                        }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                            _isSpeaking.value = false
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                            _isSpeaking.value = false
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                            _isSpeaking.value = false
+                        }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                            _isSpeaking.value = false
+                        }
+                    }
+                })
+            } else {
                 Log.w(TAG, "TextToSpeech engine initialization failed with status=$status")
             }
         }
@@ -98,16 +140,27 @@ class VideoDubbingSpeaker(context: Context) {
         val targetPitch = if (normalizedGender == "female") 1.15f else 0.86f
         engine.setSpeechRate(targetRate)
         engine.setPitch(targetPitch)
-        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "dub_${System.nanoTime()}")
+        val utteranceId = "dub_${System.nanoTime()}"
+        activeUtteranceId = utteranceId
+        _isSpeaking.value = true
+        val speakStatus = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (speakStatus != TextToSpeech.SUCCESS) {
+            _isSpeaking.value = false
+        }
     }
 
     fun stop() {
+        activeUtteranceId = null
+        _isSpeaking.value = false
         runCatching { tts?.stop() }
     }
 
     fun shutdown() {
         isReady = false
+        activeUtteranceId = null
+        _isSpeaking.value = false
         runCatching {
+            tts?.setOnUtteranceProgressListener(null)
             tts?.stop()
             tts?.shutdown()
         }

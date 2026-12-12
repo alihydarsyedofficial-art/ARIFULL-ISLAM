@@ -85,6 +85,18 @@ export interface UiStrings {
   adminTrainSave: string;
   adminTrainTest: string;
   adminTrainClear: string;
+  downloadQueueTitle: string;
+  downloadClearDone: string;
+  downloadPause: string;
+  downloadResume: string;
+  downloadRetry: string;
+  downloadCancel: string;
+  watchHistoryTitle: string;
+  watchHistoryClear: string;
+  sleepTimerTitle: string;
+  sleepTimerOff: string;
+  sleepTimerEndOfVideo: string;
+  sleepTimerExtend5m: string;
 }
 
 const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
@@ -141,6 +153,18 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     adminTrainSave: 'Save Training',
     adminTrainTest: 'Test Trained AI',
     adminTrainClear: 'Clear',
+    downloadQueueTitle: 'Download Queue',
+    downloadClearDone: 'Clear Done',
+    downloadPause: 'Pause',
+    downloadResume: 'Resume',
+    downloadRetry: 'Retry',
+    downloadCancel: 'Cancel',
+    watchHistoryTitle: 'Watch History',
+    watchHistoryClear: 'Clear History',
+    sleepTimerTitle: 'Sleep Timer',
+    sleepTimerOff: 'Off',
+    sleepTimerEndOfVideo: 'End of Video',
+    sleepTimerExtend5m: '+5 min',
   },
   bn: {
     explore: 'এক্সপ্লোর',
@@ -195,6 +219,18 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     adminTrainSave: 'ট্রেইনিং সেভ করুন',
     adminTrainTest: 'AI টেস্ট করুন',
     adminTrainClear: 'ক্লিয়ার',
+    downloadQueueTitle: 'ডাউনলোড কিউ',
+    downloadClearDone: 'সম্পন্ন মুছুন',
+    downloadPause: 'বিরতি',
+    downloadResume: 'চালু করুন',
+    downloadRetry: 'আবার চেষ্টা',
+    downloadCancel: 'বাতিল',
+    watchHistoryTitle: 'দেখার ইতিহাস',
+    watchHistoryClear: 'ইতিহাস মুছুন',
+    sleepTimerTitle: 'স্লিপ টাইমার',
+    sleepTimerOff: 'বন্ধ',
+    sleepTimerEndOfVideo: 'ভিডিও শেষে',
+    sleepTimerExtend5m: '+৫ মিনিট',
   },
   hi: {
     explore: 'एक्सप्लोर',
@@ -249,6 +285,18 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     adminTrainSave: 'ट्रेनिंग सेव करें',
     adminTrainTest: 'AI टेस्ट करें',
     adminTrainClear: 'साफ़ करें',
+    downloadQueueTitle: 'डाउनलोड क्यू',
+    downloadClearDone: 'पूर्ण हटाएं',
+    downloadPause: 'रोकें',
+    downloadResume: 'जारी रखें',
+    downloadRetry: 'पुनः प्रयास',
+    downloadCancel: 'रद्द करें',
+    watchHistoryTitle: 'वॉच हिस्ट्री',
+    watchHistoryClear: 'हिस्ट्री साफ़ करें',
+    sleepTimerTitle: 'स्लीप टाइमर',
+    sleepTimerOff: 'बंद',
+    sleepTimerEndOfVideo: 'वीडियो के अंत में',
+    sleepTimerExtend5m: '+5 मिनट',
   },
   ur: {
     explore: 'ایکسپلور',
@@ -303,6 +351,18 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     adminTrainSave: 'ٹریننگ محفوظ کریں',
     adminTrainTest: 'AI ٹیسٹ کریں',
     adminTrainClear: 'صاف کریں',
+    downloadQueueTitle: 'ڈاؤن لوڈ قطار',
+    downloadClearDone: 'مکمل صاف کریں',
+    downloadPause: 'روکیں',
+    downloadResume: 'جاری رکھیں',
+    downloadRetry: 'دوبارہ کوشش',
+    downloadCancel: 'منسوخ',
+    watchHistoryTitle: 'واچ ہسٹری',
+    watchHistoryClear: 'ہسٹری صاف کریں',
+    sleepTimerTitle: 'سلیپ ٹائمر',
+    sleepTimerOff: 'بند',
+    sleepTimerEndOfVideo: 'ویڈیو کے آخر میں',
+    sleepTimerExtend5m: '+5 منٹ',
   },
 };
 

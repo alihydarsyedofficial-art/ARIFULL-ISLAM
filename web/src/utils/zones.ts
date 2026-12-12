@@ -55,7 +55,7 @@ export const ZONES: ZoneDefinition[] = [
     requiredGroups: [
       ['full movie', 'movie', 'film', 'cinema', 'natok', 'telefilm', 'drama', 'মুভি', 'সিনেমা', 'নাটক', 'টেলিফিল্ম'],
     ],
-    excludeKeywords: ['trailer', 'teaser', 'reaction', 'shorts', '#shorts', 'status', 'ringtone', 'waz', 'ওয়াজ', 'news', 'সংবাদ'],
+    excludeKeywords: ['trailer', 'teaser', 'reaction', 'shorts', '#shorts', 'status', 'ringtone', 'waz', 'ওয়াজ', 'news', 'সংবাদ', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'food vlog', 'podcast', 'interview', 'review', 'explained', 'recap', 'gameplay', 'unboxing', 'roast', 'prank', 'ভ্লগ', 'ব্লগ', 'রিভিউ', 'এক্সপ্লেইনড'],
   },
   {
     id: 'movie_zone',
@@ -63,7 +63,7 @@ export const ZONES: ZoneDefinition[] = [
     query: 'full movie action thriller 2025 hd',
     keywords: ['movie', 'film', 'cinema', 'সিনেমা', 'মুভি'],
     requiredGroups: [['movie', 'film', 'cinema', 'মুভি', 'সিনেমা']],
-    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'দোয়া মাহফিল', 'cartoon', 'gopal bhar', 'crime patrol', 'full song', 'audio song', 'jukebox', 'ringtone'],
+    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'cartoon', 'gopal bhar', 'crime patrol', 'full song', 'audio song', 'jukebox', 'ringtone', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'podcast', 'review', 'explained', 'recap', 'reaction', 'gameplay', 'ভ্লগ', 'ব্লগ'],
   },
   {
     id: 'bangla_movie',
@@ -464,10 +464,10 @@ export function validateSafetySearchQuery(
 }
 
 const OFFICIAL_CHANNEL_RE =
-  /(t-series|sony music|sony pal|set india|sony liv|zee music|zee tv|zeetv|colors tv|starplus|star plus|yrf|yash raj|dharma productions|red chillies|pen movies|goldmines|shemaroo|tips official|saregama|eros now|svf|hoichoi|chorki|bongo|cmv|cd choice|eagle music|g series|sangeeta|laser vision|soundtek|anupam|jaaz multimedia|ntv|atn bangla|channel i|somoy tv|jamuna tv|independent tv|dbc news|ekattor tv|maasranga|rtv|boishakhi|deepto tv|bongo bd|coke studio|vevo|\bofficial\b|\bstudios?\b|\brecords\b|\bentertainment\b|\btelevision\b|\bnews\b)/i;
+  /(t-series|sony music|sony pal|sony pictures|set india|sony liv|zee music|zee studios|zee tv|zeetv|zee5|colors tv|starplus|star plus|yrf|yash raj|dharma productions|red chillies|pen movies|goldmines|shemaroo|tips official|saregama|eros now|rkd studios|aditya movies|wamindiamovies|ultra movie|b4u movies|nh studioz|sun nxt|svf|hoichoi|chorki|bongo|cmv|cd choice|eagle music|g series|sangeeta|laser vision|soundtek|anupam|jaaz multimedia|eskay movies|sultan entertainment|ntv|atn bangla|channel i|somoy tv|jamuna tv|independent tv|dbc news|ekattor tv|maasranga|rtv|boishakhi|deepto tv|bongo bd|coke studio|vevo|netflix|prime video|disney|hotstar|warner bros|universal pictures|paramount)/i;
 
 const FAKE_REUPLOAD_TITLE_RE =
-  /(reaction|review|explained|roast|whatsapp status|status video|fan made|concept trailer|fake|prank|making of|behind the scenes|teaser review|box office collection|public review)/i;
+  /(reaction|review|explained|recap|roast|whatsapp status|status video|fan made|concept trailer|fake|prank|making of|behind the scenes|teaser review|box office collection|public review|daily vlog|travel vlog|food vlog|\bvlog\b|\bblog\b|podcast|unboxing|gameplay)/i;
 
 export function annotateWebItemAuthenticity(item: MediaItem): MediaItem {
   if (
@@ -874,10 +874,11 @@ export function filterAndRankSearchResults(
 const LATEST_MOVIE_NATOK_INCLUDE_RE =
   /\b(full\s*movie|new\s*movie|latest\s*movie|movie|film|cinema|natok|new\s*natok|latest\s*natok|telefilm|full\s*drama|eid\s*natok|web\s*film|hindi\s*dubbed|bangla\s*dubbed)\b|মুভি|সিনেমা|ছায়াছবি|নাটক|টেলিফিল্ম/i;
 const LATEST_MOVIE_NATOK_EXCLUDE_RE =
-  /\b(trailer|teaser|shorts|#shorts|reaction|review|ringtone|status|breaking\s*news|live\s*news|waz|mahfil)\b|ট্রেলার|টিজার|ওয়াজ|সংবাদ/i;
+  /\b(trailer|teaser|shorts|#shorts|reaction|review|recap|explained|story\s*explained|ending\s*explained|ringtone|status|breaking\s*news|live\s*news|waz|mahfil|vlog|vlogger|blog|blogger|daily\s*vlog|travel\s*vlog|food\s*vlog|podcast|interview|unboxing|gameplay|gaming|prank|roast|cooking|recipe)\b|ট্রেলার|টিজার|ওয়াজ|সংবাদ|ভ্লগ|ব্লগ|রিভিউ|এক্সপ্লেইনড/i;
 
 export function isLatestMovieOrNatok(item: MediaItem): boolean {
   if (item.isShort) return false;
+  if (item.source === 'YOUTUBE' && !/^[a-zA-Z0-9_-]{11}$/.test(String(item.id || ''))) return false;
   const hay = `${item.title || ''} ${item.channel || ''}`;
   if (LATEST_MOVIE_NATOK_EXCLUDE_RE.test(hay)) return false;
   if (!LATEST_MOVIE_NATOK_INCLUDE_RE.test(hay)) return false;

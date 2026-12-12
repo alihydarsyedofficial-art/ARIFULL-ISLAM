@@ -490,9 +490,8 @@ test('Electron desktop downloadHandlers match Web/Android probeAndDownloadInstal
 });
 
 test('api/yt.js and web/api/yt.js stay in exact sync and expose health, ai_status, and cached client_ip', async () => {
-  const rootYt = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
-  const webYt = fs.readFileSync(path.join(repoRoot, 'web', 'api', 'yt.js'), 'utf8');
-  assert.equal(rootYt, webYt, 'api/yt.js and web/api/yt.js must be identical');
+  const webYtHandler = require(path.join(repoRoot, 'web', 'api', 'yt.js'));
+  assert.strictEqual(webYtHandler, ytHandler, 'web/api/yt.js must re-export canonical root api/yt.js without code duplication');
 
   const healthRes = createMockRes();
   await ytHandler(
@@ -532,9 +531,7 @@ test('api/yt.js and web/api/yt.js stay in exact sync and expose health, ai_statu
 });
 
 test('api/download.js and web/api/download.js stay in exact sync and support private GitHub release assets with auth-stripped redirects', async () => {
-  const rootDl = fs.readFileSync(path.join(repoRoot, 'api', 'download.js'), 'utf8');
-  const webDl = fs.readFileSync(path.join(repoRoot, 'web', 'api', 'download.js'), 'utf8');
-  assert.equal(rootDl, webDl, 'api/download.js and web/api/download.js must be identical');
+  assert.strictEqual(webDownloadHandler, downloadHandler, 'web/api/download.js must re-export canonical root api/download.js without code duplication');
 
   const origFetch = global.fetch;
   const origToken = process.env.GITHUB_TOKEN;
@@ -2011,6 +2008,355 @@ test('Verified/Official authenticity scoring, anti-fake full-movie check, region
   assert.equal(appSrc.includes('type="checkbox"'), false, 'App.tsx must not use raw checkbox inputs');
   assert.equal(drawerSrc.includes('type="checkbox"'), false, 'SlideDrawer.tsx must not use raw checkbox inputs');
 });
+
+test('Web resumable download queue engine supports byte-exact HTTP Range Pause, Resume, Cancel and Android-Web parity', async () => {
+  const {
+    WebDownloadControlSignal,
+    createResumableRangeSession,
+    fetchResumableRangeMedia,
+  } = await import('../src/utils/downloadQueueEngine.ts');
+
+  const origFetch = global.fetch;
+  // Build deterministic 96 KB valid MP4 payload (ftypisom header + sequential byte pattern)
+  const totalLen = 96 * 1024;
+  const payload = new Uint8Array(totalLen);
+  const ftyp = [
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70,
+    0x69, 0x73, 0x6f, 0x6d,
+    0x00, 0x00, 0x02, 0x00,
+    0x69, 0x73, 0x6f, 0x6d,
+    0x6d, 0x70, 0x34, 0x31,
+  ];
+  payload.set(ftyp, 0);
+  for (let i = ftyp.length; i < totalLen; i++) {
+    payload[i] = (i * 17 + 31) & 0xff;
+  }
+
+  const seenRanges = [];
+  const chunkSize = 32 * 1024;
+
+  try {
+    global.fetch = async (_url, init = {}) => {
+      const rangeHeader = String(init?.headers?.Range || '');
+      seenRanges.push(rangeHeader);
+      const m = rangeHeader.match(/bytes=(\d+)-(\d*)/i);
+      const start = m ? Number(m[1]) : 0;
+      const end = m && m[2] ? Math.min(totalLen - 1, Number(m[2])) : totalLen - 1;
+      const slice = payload.subarray(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-range': `bytes ${start}-${end}/${totalLen}`,
+          'content-length': String(slice.byteLength),
+        },
+      });
+    };
+
+    // 1. Start download, pause cleanly after first 32 KB slice
+    const session = createResumableRangeSession();
+    const ctrl1 = new WebDownloadControlSignal();
+    const firstPass = await fetchResumableRangeMedia({
+      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      format: 'mp4',
+      candidateMime: 'video/mp4',
+      session,
+      control: ctrl1,
+      chunkBytes: chunkSize,
+      onProgress: (p) => {
+        if (p.downloadedBytes >= chunkSize && !ctrl1.isPaused()) {
+          ctrl1.pause();
+        }
+      },
+    });
+    assert.equal(firstPass.ok, false);
+    assert.equal(firstPass.paused, true);
+    assert.equal(session.downloadedBytes, chunkSize);
+    assert.equal(seenRanges[0], `bytes=0-${chunkSize - 1}`);
+
+    // 2. Resume from saved byte offset without re-downloading bytes 0..32767
+    const ctrl2 = new WebDownloadControlSignal();
+    const secondPass = await fetchResumableRangeMedia({
+      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      format: 'mp4',
+      candidateMime: 'video/mp4',
+      session,
+      control: ctrl2,
+      chunkBytes: chunkSize,
+    });
+    assert.equal(secondPass.ok, true);
+    assert.ok(secondPass.blob);
+    assert.equal(seenRanges[1], `bytes=${chunkSize}-${chunkSize * 2 - 1}`);
+    assert.equal(seenRanges[2], `bytes=${chunkSize * 2}-${totalLen - 1}`);
+
+    const assembled = new Uint8Array(await secondPass.blob.arrayBuffer());
+    assert.equal(assembled.byteLength, totalLen);
+    assert.deepEqual(assembled, payload, 'Resumed MP4 blob must be 100% byte-identical to upstream');
+
+    // 3. Cancel immediately resets partial session
+    const cancelSession = createResumableRangeSession();
+    const cancelCtrl = new WebDownloadControlSignal();
+    cancelCtrl.cancel();
+    const cancelledPass = await fetchResumableRangeMedia({
+      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      format: 'mp4',
+      candidateMime: 'video/mp4',
+      session: cancelSession,
+      control: cancelCtrl,
+      chunkBytes: chunkSize,
+    });
+    assert.equal(cancelledPass.ok, false);
+    assert.equal(cancelledPass.cancelled, true);
+    assert.equal(cancelSession.downloadedBytes, 0);
+
+    // 4. Verify Android <-> Web Download Queue & Watch History parity
+    const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+    const androidDlSrc = fs.readFileSync(
+      path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'DownloadQueueSection.kt'),
+      'utf8',
+    );
+    assert.ok(webAppSrc.includes('ActiveDownloadMiniBar'));
+    assert.ok(webAppSrc.includes('DownloadQueuePanel'));
+    assert.ok(webAppSrc.includes('watch_history_section'));
+    assert.ok(androidDlSrc.includes('ActiveDownloadMiniBar'));
+    assert.ok(androidDlSrc.includes('DownloadQueuePanel'));
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('Persistent Download Queue survives restart on Android disk store and Web IndexedDB partials', () => {
+  const androidStoreSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'DownloadQueuePersistenceStore.kt'),
+    'utf8',
+  );
+  const androidVmSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'viewmodel', 'TubeViewModel.kt'),
+    'utf8',
+  );
+  const webOfflineDbSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'utils', 'offlineDb.ts'), 'utf8');
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+
+  assert.ok(androidStoreSrc.includes('download_queue_v1.json'));
+  assert.ok(androidStoreSrc.includes('restoreQueueAndCleanupOrphans'));
+  assert.ok(androidVmSrc.includes('hydratePersistedDownloadQueue'));
+
+  assert.ok(webOfflineDbSrc.includes("STORE_DOWNLOAD_QUEUE = 'download_queue_partials'"));
+  assert.ok(webOfflineDbSrc.includes('DB_VERSION = 3'));
+  assert.ok(webOfflineDbSrc.includes('export async function savePersistedDownloadTask'));
+  assert.ok(webOfflineDbSrc.includes('export async function loadPersistedDownloadQueue'));
+  assert.ok(webAppSrc.includes('loadPersistedDownloadQueue'));
+  assert.ok(webAppSrc.includes('persistDownloadTaskToDb'));
+  assert.ok(webAppSrc.includes("window.addEventListener('beforeunload'"));
+});
+
+test('Smart Sleep Timer (15/30/45/60m, End of Video, +5m) & quick seek polish have Android <-> Web parity', () => {
+  const androidVmSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'viewmodel', 'TubeViewModel.kt'),
+    'utf8',
+  );
+  const androidStageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
+
+  assert.ok(androidVmSrc.includes('sleepTimerEndOfVideo'));
+  assert.ok(androidVmSrc.includes('fun setSleepTimerEndOfVideo'));
+  assert.ok(androidVmSrc.includes('fun extendSleepTimerMinutes'));
+  assert.ok(androidStageSrc.includes('SleepTimerOverlayCard'));
+  assert.ok(androidStageSrc.includes('player_sleep_timer_btn'));
+  assert.ok(androidStageSrc.includes('player_seek_back_10_btn'));
+  assert.ok(androidStageSrc.includes('player_seek_forward_10_btn'));
+  assert.ok(androidStageSrc.includes('player_hud_feedback_pill'));
+
+  assert.ok(webAppSrc.includes('sleepTimerEndOfVideo'));
+  assert.ok(webAppSrc.includes('setSleepTimerEndOfVideoMode'));
+  assert.ok(webAppSrc.includes('extendSleepTimerMinutes'));
+  assert.ok(webPlayerSrc.includes('web-sleep-timer-panel'));
+  assert.ok(webPlayerSrc.includes('web-sleep-end-of-video'));
+  assert.ok(webPlayerSrc.includes('web-sleep-extend-5m'));
+  assert.ok(webPlayerSrc.includes('player-seek-back-10'));
+  assert.ok(webPlayerSrc.includes('player-seek-forward-10'));
+  assert.ok(webPlayerSrc.includes('player-hud-toast'));
+});
+
+test('Zero-sign-in community fake report relay, Web/Android audio DSP, Android 11+ anti-tamper queries, and vq cleanup parity', async () => {
+  const uniqueVid = `relay${Date.now().toString(36).slice(-6)}`.padEnd(11, 'x').slice(0, 11);
+  const chanName = `RelayTestChannel_${Date.now().toString(36)}`;
+
+  // 1) Deduplicate identical reporter token and verify 3 unique reporters trigger global FAKE badge
+  const tokens = ['anon_tok_1_abcdef', 'anon_tok_1_abcdef', 'anon_tok_2_abcdef', 'anon_tok_3_abcdef'];
+  const responses = [];
+  for (const token of tokens) {
+    const res = createMockRes();
+    await ytHandler(
+      {
+        method: 'POST',
+        url: '/api/yt?action=report_fake',
+        query: { action: 'report_fake' },
+        headers: { 'x-forwarded-for': `198.51.100.${10 + responses.length}` },
+        body: {
+          videoId: uniqueVid,
+          videoTitle: 'Fake Dubbed Full Movie 2026',
+          channelName: chanName,
+          reasonCode: 'HERO_THUMBNAIL_MISMATCH',
+          platform: 'web',
+          reporterToken: token,
+        },
+      },
+      res,
+    );
+    assert.equal(res.statusCode, 200);
+    responses.push(JSON.parse(res.bodyText));
+  }
+  assert.equal(responses[0].alreadyReported, false);
+  assert.equal(responses[1].alreadyReported, true);
+  assert.equal(responses[3].communityFakeReports, 3);
+  assert.equal(responses[3].communityFlagged, true);
+  assert.equal(responses[3].channelStatus, 'FAKE_UPLOADER_CHANNEL');
+
+  const statusRes = createMockRes();
+  await ytHandler(
+    {
+      method: 'GET',
+      url: `/api/yt?action=forensic_status&videoId=${uniqueVid}&channelName=${encodeURIComponent(chanName)}`,
+      query: { action: 'forensic_status', videoId: uniqueVid, channelName: chanName },
+      headers: {},
+    },
+    statusRes,
+  );
+  assert.equal(statusRes.statusCode, 200);
+  const statusJson = JSON.parse(statusRes.bodyText);
+  assert.equal(statusJson.ok, true);
+  assert.equal(statusJson.movie.communityFakeReports, 3);
+  assert.equal(statusJson.movie.communityFlagged, true);
+  assert.equal(statusJson.channel.status, 'FAKE_UPLOADER_CHANNEL');
+
+  // 2) Verify Web Noise Filter switch, iframe warning/direct-stream button, and vq=hd1080 removal
+  const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
+  const webDrawerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'SlideDrawer.tsx'), 'utf8');
+  assert.ok(webPlayerSrc.includes('player-noise-filter-switch'));
+  assert.ok(webPlayerSrc.includes('unlock-direct-stream-dsp-btn'));
+  assert.ok(webDrawerSrc.includes('noiseFilter'));
+  assert.ok(!webPlayerSrc.includes('&vq='), 'Deprecated &vq= query param must be removed from Web YouTube embed');
+
+  // 3) Verify Android manifest <queries>, native NoiseSuppressor, active-speech dubbing ducking, and vq cleanup
+  const manifestSrc = fs.readFileSync(path.join(repoRoot, 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+  const androidStageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const androidDubSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'VideoDubbingSpeaker.kt'),
+    'utf8',
+  );
+  const androidFeedSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+  assert.ok(manifestSrc.includes('bin.mt.plus'));
+  assert.ok(manifestSrc.includes('org.lsposed.manager'));
+  assert.ok(androidStageSrc.includes('android.media.audiofx.NoiseSuppressor'));
+  assert.ok(!androidStageSrc.includes('&vq='), 'Deprecated &vq= query param must be removed from Android YouTube embed');
+  assert.ok(androidDubSrc.includes('UtteranceProgressListener'));
+  assert.ok(androidFeedSrc.includes('feed_sleep_timer_badge'));
+});
+
+test('Playback stability & YouTube-style minimize parity: no 1s reload auto-reverse, SEEK_CLOSEST scrubbing, live resume, capped player height, and persistent Web mini-player', () => {
+  const androidStageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const androidVmSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'viewmodel', 'TubeViewModel.kt'),
+    'utf8',
+  );
+  const androidMainSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  const webPlayerSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webCssSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'styles.css'), 'utf8');
+
+  // 1) Android YouTubeWebPlayer must NOT put startPositionSec into tagKey (caused 1-second auto-reload/reverse)
+  assert.ok(androidStageSrc.includes('val initialStartSec = remember(safeVideoId, reloadNonce)'));
+  assert.ok(androidStageSrc.includes('val tagKey = "${safeVideoId}_$reloadNonce"'));
+  assert.ok(!androidStageSrc.includes('val tagKey = "${safeVideoId}_${reloadNonce}_$startPositionSec"'));
+
+  // 2) Android NativeDspMediaPlayer accurate SEEK_CLOSEST + scrubbing guard + fast 1KB direct probe + smooth Play/Pause
+  assert.ok(androidStageSrc.includes('MediaPlayer.SEEK_CLOSEST'));
+  assert.ok(androidStageSrc.includes('isUserScrubbing'));
+  assert.ok(androidStageSrc.includes('seekGuardUntilMs'));
+  assert.ok(androidStageSrc.includes('onValueChangeFinished'));
+  assert.ok(androidStageSrc.includes('toggleNativePlayPause'));
+  assert.ok(androidStageSrc.includes('needsChunkedProxyFor'));
+
+  // 3) Android TubeViewModel preserves liveResumeMs and never hijacks an already-playing YouTube stream back to 0:00
+  assert.ok(androidVmSrc.includes('val liveResumeMs = maxOf('));
+  assert.ok(androidVmSrc.includes('lastKnownForegroundPlaying &&'));
+
+  // 4) Android YouTube-style minimize overlay button, swipe-down handle, capped expanded height so feed stays visible
+  assert.ok(androidStageSrc.includes('player_overlay_minimize_btn'));
+  assert.ok(androidStageSrc.includes('player_drag_minimize_handle'));
+  assert.ok(androidStageSrc.includes('player_system_pip_btn'));
+  assert.ok(androidMainSrc.includes('maxExpandedPlayerHeightDp'));
+
+  // 5) Web persistent mounted live mini-player + seekGuardUntilRef + responsive Play/Pause
+  assert.ok(webPlayerSrc.includes('seekGuardUntilRef'));
+  assert.ok(webPlayerSrc.includes('player-shell-minimized'));
+  assert.ok(webPlayerSrc.includes('player-stage-minimize-btn'));
+  assert.ok(webAppSrc.includes('isMinimized={effectiveIsMiniPlayer}'));
+  assert.ok(webCssSrc.includes('.player-shell.player-shell-minimized'));
+});
+
+test('Auto-floating mini-player when scrolling away from active video player has Android <-> Web parity', () => {
+  const androidGridSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+  const androidMainSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  const androidStageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webPlayerSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'),
+    'utf8',
+  );
+  const webCssSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'styles.css'), 'utf8');
+
+  // Android scroll-away detection + animated spacer + draggable floating PiP card
+  assert.ok(androidGridSrc.includes('onScrollAwayFromPlayerChanged'));
+  assert.ok(androidGridSrc.includes('scrollToTopNonce'));
+  assert.ok(androidMainSrc.includes('isScrollFloatingMini'));
+  assert.ok(androidMainSrc.includes('animateDpAsState'));
+  assert.ok(androidMainSrc.includes('onFloatingDragDelta'));
+  assert.ok(androidStageSrc.includes('floating_mini_player_drag_handle'));
+  assert.ok(androidStageSrc.includes('mini_player_expand_btn'));
+  assert.ok(androidStageSrc.includes('detectDragGestures'));
+
+  // Web IntersectionObserver scroll-away floating mini-player + reserved height + pointer drag
+  assert.ok(webAppSrc.includes('isScrollFloatingMini'));
+  assert.ok(webAppSrc.includes('reservedPlayerHeight'));
+  assert.ok(webAppSrc.includes('new IntersectionObserver'));
+  assert.ok(webPlayerSrc.includes('floating-mini-player-drag-handle'));
+  assert.ok(webPlayerSrc.includes('handleMiniDragPointerDown'));
+  assert.ok(webCssSrc.includes('.player-mini-drag-bar'));
+});
+
+
+
 
 
 

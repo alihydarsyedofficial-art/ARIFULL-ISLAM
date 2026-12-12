@@ -1,4 +1,4 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -7,6 +7,8 @@ import {
   Bot,
   CheckCircle2,
   CheckSquare,
+  Clock,
+  Cloud,
   CloudUpload,
   Compass,
   Copy,
@@ -16,6 +18,7 @@ import {
   EyeOff,
   Film,
   Filter,
+  Flag,
   FolderOpen,
   HardDrive,
   Headphones,
@@ -53,17 +56,59 @@ import {
 } from 'lucide-react';
 import { PlayerHost, ensureYouTubeIframeApi, safeDestroyYtPlayer } from './components/PlayerHost';
 import { SlideDrawer } from './components/SlideDrawer';
-import { FullScreenAiBotModal } from './components/FullScreenAiBotModal';
 import { loadPersistedAiChat, loadUserAiMemory } from './utils/userAiMemory';
-import { AdminAccessPanel } from './components/AdminAccessPanel';
-import {
-  AdminBackupsPanel,
-  AdminHealthPanel,
-  AdminPlatformsPanel,
-} from './components/AdminOpsPanel';
-import { AdminAiSupportPanel } from './components/AdminAiSupportPanel';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { CountryRegionSelector } from './components/CountryRegionSelector';
+import { ActiveDownloadMiniBar, DownloadQueuePanel } from './components/DownloadQueuePanel';
+import {
+  WebDownloadControlSignal,
+  createResumableRangeSession,
+  fetchResumableHlsMedia,
+  fetchResumableRangeMedia,
+  resetResumableSession,
+  type ResumableRangeSession,
+} from './utils/downloadQueueEngine';
+
+const AudienceSentimentSummary = lazy(() =>
+  import('./components/AudienceSentimentSummary').then((m) => ({
+    default: m.AudienceSentimentSummary,
+  })),
+);
+const FullScreenAiBotModal = lazy(() =>
+  import('./components/FullScreenAiBotModal').then((m) => ({
+    default: m.FullScreenAiBotModal,
+  })),
+);
+const AdminAccessPanel = lazy(() =>
+  import('./components/AdminAccessPanel').then((m) => ({
+    default: m.AdminAccessPanel,
+  })),
+);
+const AdminBackupsPanel = lazy(() =>
+  import('./components/AdminOpsPanel').then((m) => ({
+    default: m.AdminBackupsPanel,
+  })),
+);
+const AdminHealthPanel = lazy(() =>
+  import('./components/AdminOpsPanel').then((m) => ({
+    default: m.AdminHealthPanel,
+  })),
+);
+const AdminPlatformsPanel = lazy(() =>
+  import('./components/AdminOpsPanel').then((m) => ({
+    default: m.AdminPlatformsPanel,
+  })),
+);
+const AdminAiSupportPanel = lazy(() =>
+  import('./components/AdminAiSupportPanel').then((m) => ({
+    default: m.AdminAiSupportPanel,
+  })),
+);
+const CommunityFakeReportModal = lazy(() =>
+  import('./components/CommunityFakeReportModal').then((m) => ({
+    default: m.CommunityFakeReportModal,
+  })),
+);
 import {
   DEFAULT_MIRROR_PROBE_STATUS,
   buildStreamProxyUrl,
@@ -99,7 +144,9 @@ import type {
   AutoDubState,
   BackgroundPlaybackState,
   CommentSentimentAnalysis,
+  CommunityFakeReasonCode,
   CountryFilter,
+  DownloadQueueTask,
   DubVoiceGender,
   DubbingLangCode,
   DurationFilter,
@@ -114,6 +161,7 @@ import type {
   SearchSortOption,
   SponsorSegment,
   StreamCandidate,
+  WatchHistoryEntry,
 } from './types';
 import {
   ACCENT_COLOR_PRESETS,
@@ -150,8 +198,11 @@ import {
 import {
   DEFAULT_AI_CONFIG,
   DEFAULT_SAFETY,
+  clearCompletedPersistedDownloads,
+  clearWatchHistory,
   deleteOfflineMedia,
   deleteOfflineMediaBatch,
+  deletePersistedDownloadTask,
   exportAllOfflineMediaAsZip,
   exportOfflineMediaItem,
   formatBytes,
@@ -159,15 +210,21 @@ import {
   getStorageEstimate,
   loadAiConfig,
   loadAppLanguage,
+  loadPersistedDownloadQueue,
   loadPlaylists,
   loadSafetySettings,
   loadTopicLock,
+  loadWatchHistory,
+  recordWatchHistoryItem,
   saveAiConfig,
   saveAppLanguage,
   saveOfflineMedia,
+  savePersistedDownloadTask,
   savePlaylists,
   saveSafetySettings,
   saveTopicLock,
+  saveWatchHistory,
+  type PersistedDownloadQueueRecord,
   type StorageEstimateInfo,
 } from './utils/offlineDb';
 import {
@@ -221,8 +278,20 @@ import {
 } from './utils/zones';
 import {
   analyzeVideoCommentsSentiment,
+  getChannelTrustReputation,
+  loadAllCachedMovieVerifications,
+  patchCachedMovieCommunityReport,
   verifyMovieWithAiWrapper,
 } from './utils/movieVerifyApi';
+import {
+  getLocalReportedFakeVideoMap,
+  type CommunityReportSubmissionResult,
+} from './utils/cloudForensicRegistry';
+import {
+  detectNetworkProfile,
+  maybeBackupPlayingVideoOnWifi,
+  prewarmThumbnailsBackground,
+} from './utils/turboDownloader';
 import {
   getFaceBlurLabel,
   needsAutoFaceDetection,
@@ -237,6 +306,36 @@ import { detectCueSpeakerGender } from './utils/aiIntent';
 const LATEST_MOVIES: MainTab = 'LATEST_MOVIES';
 const LATEST_UPLOAD_CUTOFF_DAYS_DEFAULT = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const LATEST_MOVIES_SMART_REFRESH_COOLDOWN_MS = 3 * 60 * 1000; // 3-minute minimum freshness window
+
+function fisherYatesShuffle<T>(items: readonly T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+const LATEST_MOVIES_SMART_REFRESH_TICK_MS = 60 * 1000; // check foreground freshness every 60s
+const LATEST_MOVIES_LAST_FETCH_STORAGE_KEY = 'tricka4if_latest_movies_last_fetch_ms';
+
+function readLastLatestMoviesFetchAt(): number {
+  try {
+    const raw = window.sessionStorage.getItem(LATEST_MOVIES_LAST_FETCH_STORAGE_KEY);
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastLatestMoviesFetchAt(ts: number): void {
+  try {
+    window.sessionStorage.setItem(LATEST_MOVIES_LAST_FETCH_STORAGE_KEY, String(ts));
+  } catch {
+    // ignore storage quota
+  }
+}
 
 function isMarkedLatestByTimestamp(item: MediaItem, maxAgeDays: number, nowMs: number): boolean {
   const ts = Number(item.uploadedTimestamp) || 0;
@@ -488,6 +587,8 @@ interface VideoCardProps {
   isAnalyzingComments?: boolean;
   showAnalyzeCommentsBtn?: boolean;
   onAnalyzeComments?: (item: MediaItem) => void;
+  isReportedFake?: boolean;
+  onReportFake?: (item: MediaItem) => void;
 }
 
 const VideoActionMenu = React.memo(function VideoActionMenu({
@@ -504,6 +605,7 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
   onAddToQueue,
   onAskAi,
   onShare,
+  onReportFake,
 }: {
   item: MediaItem;
   isPriority: boolean;
@@ -518,6 +620,7 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
   onAddToQueue: (item: MediaItem) => void;
   onAskAi?: (item: MediaItem) => void;
   onShare?: (item: MediaItem) => void;
+  onReportFake?: (item: MediaItem) => void;
 }) {
   return (
     <div
@@ -645,6 +748,19 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
         <Star size={14} fill={isPriority ? 'currentColor' : 'none'} />
         {isPriority ? 'Unpin Priority Channel' : 'Pin Priority Channel'}
       </button>
+      {onReportFake && (
+        <button
+          type="button"
+          className="yt-menu-item"
+          style={{ color: '#fca5a5' }}
+          onClick={() => {
+            onClose();
+            onReportFake(item);
+          }}
+        >
+          <Flag size={14} /> Report Fake Movie / Channel
+        </button>
+      )}
     </div>
   );
 });
@@ -673,9 +789,14 @@ const VideoCard = React.memo(function VideoCard({
   isAnalyzingComments = false,
   showAnalyzeCommentsBtn = false,
   onAnalyzeComments,
+  isReportedFake = false,
+  onReportFake,
 }: VideoCardProps) {
   const isAiVerifiedReal = movieVerification?.verdict === 'VERIFIED_REAL';
   const isAiNonVerified = movieVerification?.verdict === 'NON_VERIFIED_FAKE';
+  const channelRep =
+    movieVerification?.channelReputation || getChannelTrustReputation(item.channel);
+  const isFakeUploaderChannel = channelRep?.status === 'FAKE_UPLOADER_CHANNEL';
   const verdictChipStyle =
     commentAnalysis?.audienceVerdict === 'Popular'
       ? {
@@ -721,6 +842,22 @@ const VideoCard = React.memo(function VideoCard({
               {isPriority ? '★ ' : ''}
               {item.channel}
             </span>
+            {isFakeUploaderChannel && (
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  background: 'rgba(185,28,28,0.32)',
+                  border: '1px solid rgba(248,113,113,0.55)',
+                  color: '#fecaca',
+                }}
+                title={channelRep?.reason || 'Flagged Fake Uploader Channel: uploads fake/mismatched movies'}
+              >
+                🚫 Fake Channel
+              </span>
+            )}
             {isVerifyingMovie ? (
               <span
                 style={{
@@ -732,7 +869,7 @@ const VideoCard = React.memo(function VideoCard({
                   color: '#7dd3fc',
                 }}
               >
-                AI Checking…
+                AI Auditing…
               </span>
             ) : isAiVerifiedReal ? (
               <span
@@ -744,7 +881,7 @@ const VideoCard = React.memo(function VideoCard({
                   background: 'rgba(22,163,74,0.22)',
                   color: '#4ade80',
                 }}
-                title="AI verified title, thumbnail, web & viewer comments match 100%"
+                title="4-frame AI verified thumbnail matches inside-video frames, studio & viewer comments"
               >
                 ✓ Verified • Real
               </span>
@@ -758,9 +895,16 @@ const VideoCard = React.memo(function VideoCard({
                   background: 'rgba(220,38,38,0.24)',
                   color: '#f87171',
                 }}
-                title="AI detected fake/clickbait title or thumbnail mismatch"
+                title={
+                  movieVerification?.thumbnailMatchSummary ||
+                  'AI detected hero thumbnail swap, fake title, or non-movie mismatch'
+                }
               >
-                ⚠ Non-Verified
+                {movieVerification?.isNonMovieBlogOrVlog
+                  ? '⚠ Non-Movie Vlog'
+                  : movieVerification?.thumbnailVsVideoMismatch
+                    ? '⚠ Hero/Video Mismatch'
+                    : '⚠ Non-Verified'}
               </span>
             ) : (
               <>
@@ -801,6 +945,78 @@ const VideoCard = React.memo(function VideoCard({
                   </button>
                 )}
               </>
+            )}
+            {movieVerification?.fromCloudCache && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  background: 'rgba(56,189,248,0.14)',
+                  border: '1px solid rgba(56,189,248,0.32)',
+                  color: '#7dd3fc',
+                }}
+                title="Instant result synced from Global Cloud Forensic Registry"
+              >
+                <Cloud size={9} /> Cloud
+              </span>
+            )}
+            {((movieVerification?.communityFakeReports || 0) > 0 ||
+              movieVerification?.communityFlagged) && (
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  background: movieVerification?.communityFlagged
+                    ? 'rgba(220,38,38,0.28)'
+                    : 'rgba(245,158,11,0.22)',
+                  border: movieVerification?.communityFlagged
+                    ? '1px solid rgba(248,113,113,0.5)'
+                    : '1px solid rgba(251,191,36,0.45)',
+                  color: movieVerification?.communityFlagged ? '#fecaca' : '#fde68a',
+                }}
+                title="Community fake movie reports recorded for this upload"
+              >
+                🚩{' '}
+                {movieVerification?.communityFlagged
+                  ? `Community Flagged (${movieVerification.communityFakeReports || 3})`
+                  : `${movieVerification?.communityFakeReports || 1} Report${(movieVerification?.communityFakeReports || 1) > 1 ? 's' : ''}`}
+              </span>
+            )}
+            {(showQuickVerifyChip || Boolean(movieVerification)) && onReportFake && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReportFake(item);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  border: isReportedFake
+                    ? '1px solid rgba(251,191,36,0.4)'
+                    : '1px solid rgba(248,113,113,0.4)',
+                  background: isReportedFake
+                    ? 'rgba(245,158,11,0.16)'
+                    : 'rgba(220,38,38,0.16)',
+                  color: isReportedFake ? '#fde68a' : '#fecaca',
+                  cursor: 'pointer',
+                }}
+                title="Report fake thumbnail, clickbait title, or wrong movie inside (no sign-in required)"
+              >
+                <Flag size={9} /> {isReportedFake ? 'Reported ✓' : 'Report Fake'}
+              </button>
             )}
             {item.viewsText ? <span>• {item.viewsText}</span> : null}
           </div>
@@ -885,47 +1101,25 @@ const VideoCard = React.memo(function VideoCard({
                 )}
               </div>
               {commentAnalysis && (
-                <div
-                  style={{
-                    fontSize: 11,
-                    lineHeight: 1.38,
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    background: 'rgba(15,23,42,0.55)',
-                    border: '1px solid rgba(148,163,184,0.22)',
-                    color: '#cbd5e1',
-                  }}
-                >
-                  <div>{commentAnalysis.sentimentSummary}</div>
-                  {commentAnalysis.recurringFeedback.length > 0 && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: 4,
-                        marginTop: 5,
-                      }}
-                    >
-                      {commentAnalysis.recurringFeedback.slice(0, 3).map((point, idx) => (
-                        <span
-                          key={idx}
-                          style={{
-                            fontSize: 10,
-                            padding: '1px 6px',
-                            borderRadius: 6,
-                            background: 'rgba(148,163,184,0.16)',
-                            color: '#e2e8f0',
-                          }}
-                        >
-                          • {point}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <Suspense fallback={null}>
+                  <AudienceSentimentSummary
+                    commentAnalysis={commentAnalysis}
+                    movieVerification={movieVerification}
+                  />
+                </Suspense>
               )}
             </div>
           )}
+          {!commentAnalysis &&
+            movieVerification &&
+            movieVerification.verdict !== 'UNKNOWN' &&
+            ((movieVerification.comments?.length || 0) > 0 ||
+              movieVerification.realCommentCount > 0 ||
+              movieVerification.fakeCommentCount > 0) && (
+              <Suspense fallback={null}>
+                <AudienceSentimentSummary movieVerification={movieVerification} />
+              </Suspense>
+            )}
         </div>
         <div className="yt-menu-anchor">
           <button
@@ -955,6 +1149,7 @@ const VideoCard = React.memo(function VideoCard({
               onAddToQueue={onAddToQueue}
               onAskAi={onAskAi}
               onShare={onShare}
+              onReportFake={onReportFake}
             />
           )}
         </div>
@@ -1055,6 +1250,8 @@ interface VideoGridProps {
   commentAnalyses?: Record<string, CommentSentimentAnalysis>;
   analyzingCommentIds?: Record<string, boolean>;
   onAnalyzeComments?: (item: MediaItem) => void;
+  reportedFakeVideoIds?: Record<string, boolean>;
+  onReportFake?: (item: MediaItem) => void;
 }
 
 const VideoGrid = React.memo(function VideoGrid({
@@ -1082,6 +1279,8 @@ const VideoGrid = React.memo(function VideoGrid({
   commentAnalyses = {},
   analyzingCommentIds = {},
   onAnalyzeComments,
+  reportedFakeVideoIds = {},
+  onReportFake,
 }: VideoGridProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const priorityChannelSet = useMemo(
@@ -1176,6 +1375,8 @@ const VideoGrid = React.memo(function VideoGrid({
               isAnalyzingComments={Boolean(analyzingCommentIds[item.id])}
               showAnalyzeCommentsBtn={isLatestMoviesTab}
               onAnalyzeComments={onAnalyzeComments}
+              isReportedFake={Boolean(reportedFakeVideoIds[item.id])}
+              onReportFake={onReportFake}
             />
           ))}
         </div>
@@ -1249,6 +1450,8 @@ const VideoGrid = React.memo(function VideoGrid({
               isAnalyzingComments={Boolean(analyzingCommentIds[item.id])}
               showAnalyzeCommentsBtn={isLatestMoviesTab}
               onAnalyzeComments={onAnalyzeComments}
+              isReportedFake={Boolean(reportedFakeVideoIds[item.id])}
+              onReportFake={onReportFake}
             />
           ))}
         </div>
@@ -1428,8 +1631,19 @@ export default function App() {
   const [language, setLanguage] = useState<AppLanguage>(() => loadAppLanguage());
   const [playlists, setPlaylists] = useState<PlaylistModel[]>(() => loadPlaylists());
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
-  const [movieVerifications, setMovieVerifications] = useState<Record<string, MovieVerificationResult>>({});
+  const [movieVerifications, setMovieVerifications] = useState<
+    Record<string, MovieVerificationResult>
+  >(() => loadAllCachedMovieVerifications());
   const [verifyingMovieIds, setVerifyingMovieIds] = useState<Record<string, boolean>>({});
+  const [reportFakeTarget, setReportFakeTarget] = useState<MediaItem | null>(null);
+  const [reportedFakeVideoIds, setReportedFakeVideoIds] = useState<Record<string, boolean>>(() => {
+    const map = getLocalReportedFakeVideoMap();
+    const out: Record<string, boolean> = {};
+    for (const id of Object.keys(map)) {
+      out[id] = true;
+    }
+    return out;
+  });
   const [commentAnalyses, setCommentAnalyses] = useState<Record<string, CommentSentimentAnalysis>>({});
   const [analyzingCommentIds, setAnalyzingCommentIds] = useState<Record<string, boolean>>({});
   const discoveredLatestMoviesRef = useRef<Map<string, MediaItem>>(new Map());
@@ -1487,6 +1701,41 @@ export default function App() {
     [apiBase, language, movieVerifications],
   );
 
+  const handleCommunityFakeReportSubmitted = useCallback(
+    (
+      item: MediaItem,
+      result: CommunityReportSubmissionResult,
+      reasonCode: CommunityFakeReasonCode,
+      runReAuditNow: boolean,
+    ) => {
+      setReportedFakeVideoIds((prev) => ({ ...prev, [item.id]: true }));
+      const reasonSummary = `Viewer reported (${reasonCode.toLowerCase().replace(/_/g, ' ')}).`;
+      const patched = patchCachedMovieCommunityReport(
+        item.id,
+        item.channel,
+        movieVerifications[item.id]?.channelId || '',
+        result.communityFakeReports,
+        result.communityFlagged,
+        result.channelStatus,
+        item.title,
+        reasonSummary,
+      );
+      setMovieVerifications((prev) => ({ ...prev, [item.id]: patched }));
+      const shouldReAudit = result.communityFlagged || runReAuditNow;
+      setStatusBanner(
+        result.communityFlagged
+          ? `Community Flagged (${result.communityFakeReports} reports): triggering automatic AI forensic re-audit for "${item.title.slice(0, 48)}"…`
+          : shouldReAudit
+            ? `Fake report recorded — running fresh AI forensic re-audit…`
+            : `Fake report recorded for "${item.title.slice(0, 48)}".`,
+      );
+      if (shouldReAudit) {
+        void verifyMovieCardWeb(item, true);
+      }
+    },
+    [movieVerifications, verifyMovieCardWeb],
+  );
+
   const analyzeMovieCommentsWeb = useCallback(
     async (item: MediaItem, forceRefresh = false) => {
       if (!item?.id) return;
@@ -1512,9 +1761,41 @@ export default function App() {
     [apiBase, effectiveApiBase, language],
   );
 
+  const lastLatestMoviesFetchAtRef = useRef<number>(readLastLatestMoviesFetchAt());
+  const latestMoviesFetchInFlightRef = useRef<boolean>(false);
+  const [lastLatestMoviesFetchedAt, setLastLatestMoviesFetchedAt] = useState<number>(
+    () => lastLatestMoviesFetchAtRef.current,
+  );
+
   const loadLatestMoviesCatalog = useCallback(
-    async (forceRefresh = false) => {
-      if (!forceRefresh && discoveredLatestMoviesRef.current.size >= 8) {
+    async (
+      forceRefresh = false,
+      options?: { ignoreCooldown?: boolean; requireForeground?: boolean },
+    ) => {
+      const ignoreCooldown = Boolean(options?.ignoreCooldown);
+      const requireForeground = Boolean(options?.requireForeground);
+
+      if (
+        requireForeground &&
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible'
+      ) {
+        return;
+      }
+      if (latestMoviesFetchInFlightRef.current) return;
+
+      const nowMs = Date.now();
+      const elapsedSinceLastFetch = nowMs - (lastLatestMoviesFetchAtRef.current || 0);
+      const hasFreshCatalog =
+        lastLatestMoviesFetchAtRef.current > 0 &&
+        elapsedSinceLastFetch < LATEST_MOVIES_SMART_REFRESH_COOLDOWN_MS;
+
+      // Timestamped last-fetch guard prevents redundant API calls when catalog is still fresh
+      if (!ignoreCooldown && hasFreshCatalog && discoveredLatestMoviesRef.current.size > 0) {
+        return;
+      }
+
+      if (!forceRefresh && discoveredLatestMoviesRef.current.size >= 8 && hasFreshCatalog) {
         const topUnverified = Array.from(discoveredLatestMoviesRef.current.values())
           .sort((a, b) => (b.uploadedTimestamp || 0) - (a.uploadedTimestamp || 0))
           .slice(0, 4);
@@ -1525,6 +1806,8 @@ export default function App() {
         })();
         return;
       }
+
+      latestMoviesFetchInFlightRef.current = true;
       setIsLoadingLatestMovies(true);
       try {
         const params = new URLSearchParams();
@@ -1543,6 +1826,10 @@ export default function App() {
         const incoming: MediaItem[] = Array.isArray(data?.items)
           ? (data.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it))
           : [];
+        const completedAt = Date.now();
+        lastLatestMoviesFetchAtRef.current = completedAt;
+        writeLastLatestMoviesFetchAt(completedAt);
+        setLastLatestMoviesFetchedAt(completedAt);
         collectLatestMoviesForAutoShift(incoming);
         const topToVerify = incoming.filter((it) => isLatestMovieOrNatok(it)).slice(0, 4);
         void (async () => {
@@ -1553,6 +1840,7 @@ export default function App() {
       } catch {
         // Keep previously discovered latest movies cleanly
       } finally {
+        latestMoviesFetchInFlightRef.current = false;
         setIsLoadingLatestMovies(false);
       }
     },
@@ -1567,6 +1855,50 @@ export default function App() {
       verifyMovieCardWeb,
     ],
   );
+
+  // Foreground-only Smart Refresh for the Latest Movies tab:
+  // Periodically triggers ONLY when the app is visible/active in the foreground and the
+  // timestamped last-fetch check confirms the cooldown window has elapsed.
+  useEffect(() => {
+    if (activeTab !== LATEST_MOVIES) return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    const triggerSmartRefreshIfStale = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (latestMoviesFetchInFlightRef.current) return;
+      const elapsed = Date.now() - (lastLatestMoviesFetchAtRef.current || 0);
+      if (
+        lastLatestMoviesFetchAtRef.current === 0 ||
+        elapsed >= LATEST_MOVIES_SMART_REFRESH_COOLDOWN_MS
+      ) {
+        void loadLatestMoviesCatalog(true, { requireForeground: true });
+      }
+    };
+
+    // Immediate foreground check when entering the Latest Movies tab
+    triggerSmartRefreshIfStale();
+
+    const intervalId = window.setInterval(
+      triggerSmartRefreshIfStale,
+      LATEST_MOVIES_SMART_REFRESH_TICK_MS,
+    );
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSmartRefreshIfStale();
+      }
+    };
+    const onWindowFocus = () => {
+      triggerSmartRefreshIfStale();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [activeTab, loadLatestMoviesCatalog]);
 
   const latestMoviesFeed = useMemo(() => {
     void discoveredMoviesVersion;
@@ -1593,6 +1925,27 @@ export default function App() {
         : allDiscovered;
 
     return [...chosen].sort((a, b) => {
+      const aVer = movieVerifications[a.id];
+      const bVer = movieVerifications[b.id];
+      const aFakeChannel =
+        aVer?.channelReputation?.status === 'FAKE_UPLOADER_CHANNEL' ||
+        getChannelTrustReputation(a.channel)?.status === 'FAKE_UPLOADER_CHANNEL';
+      const bFakeChannel =
+        bVer?.channelReputation?.status === 'FAKE_UPLOADER_CHANNEL' ||
+        getChannelTrustReputation(b.channel)?.status === 'FAKE_UPLOADER_CHANNEL';
+      const aTier =
+        aVer?.verdict === 'VERIFIED_REAL' && !aFakeChannel
+          ? 2
+          : aVer?.verdict === 'NON_VERIFIED_FAKE' || aFakeChannel
+            ? 0
+            : 1;
+      const bTier =
+        bVer?.verdict === 'VERIFIED_REAL' && !bFakeChannel
+          ? 2
+          : bVer?.verdict === 'NON_VERIFIED_FAKE' || bFakeChannel
+            ? 0
+            : 1;
+      if (bTier !== aTier) return bTier - aTier;
       const tsDiff = (b.uploadedTimestamp || 0) - (a.uploadedTimestamp || 0);
       if (tsDiff !== 0) return tsDiff;
       return (b.authenticityScore || 0) - (a.authenticityScore || 0);
@@ -1631,18 +1984,26 @@ export default function App() {
   const [durationFilter, setDurationFilter] = useState<DurationFilter>('ALL');
   const [searchSort, setSearchSort] = useState<SearchSortOption>('MOST_RELEVANT');
 
-  // Pre-login background pre-processing & AI warmup on startup
+  // 5-Worker Silent Background Bootstrap & CDN Warmup on App Launch / Install:
+  // Pre-loads YouTube Player API, warms up CDN/Edge API mirrors, hydrates 72h forensic cache,
+  // and readies AI providers so videos start instantly and downloads run in Turbo Mode.
   useEffect(() => {
     try {
       loadUserAiMemory('guest_local');
       loadPersistedAiChat('guest_local');
+      loadAllCachedMovieVerifications();
     } catch {
       // ignore storage errors
     }
     const ctrl = new AbortController();
-    fetchApiWithEdgeFallback('/api/yt?action=ai_providers', { signal: ctrl.signal }).catch(() => {
-      // silent background warmup
-    });
+    void Promise.allSettled([
+      // Worker 1: Preload YouTube IFrame API immediately for instant video activation
+      ensureYouTubeIframeApi(),
+      // Worker 2: Warm up CDN & Edge API health mirror pool
+      fetchApiWithEdgeFallback('/api/yt?action=health', { signal: ctrl.signal }),
+      // Worker 3: Warm up Free AI provider rotation kernel
+      fetchApiWithEdgeFallback('/api/yt?action=ai_providers', { signal: ctrl.signal }),
+    ]);
     return () => ctrl.abort();
   }, [fetchApiWithEdgeFallback]);
 
@@ -1834,7 +2195,21 @@ export default function App() {
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('MP4');
   const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
   const [isMiniPlayer, setIsMiniPlayer] = useState(false);
+  const [isScrollFloatingMini, setIsScrollFloatingMini] = useState(false);
+  const [reservedPlayerHeight, setReservedPlayerHeight] = useState(0);
   const [upNextQueue, setUpNextQueue] = useState<MediaItem[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryEntry[]>(() => loadWatchHistory());
+  const [downloadQueue, setDownloadQueue] = useState<DownloadQueueTask[]>([]);
+  const downloadQueueRef = useRef<DownloadQueueTask[]>([]);
+  const activeDownloadTasksRef = useRef<Set<string>>(new Set());
+  const downloadControllersRef = useRef<Map<string, WebDownloadControlSignal>>(new Map());
+  const downloadSessionsRef = useRef<Map<string, ResumableRangeSession>>(new Map());
+  const lastPersistedBytesRef = useRef<Map<string, number>>(new Map());
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(null);
+  const [sleepTimerEndOfVideo, setSleepTimerEndOfVideo] = useState(false);
+  const [sleepPauseNonce, setSleepPauseNonce] = useState(0);
+  const sleepTimerEndOfVideoRef = useRef(false);
+  sleepTimerEndOfVideoRef.current = sleepTimerEndOfVideo;
   const [offlineRecords, setOfflineRecords] = useState<OfflineMediaRecord[]>([]);
   const [offlineFilter, setOfflineFilter] = useState<'ALL' | 'VIDEO' | 'AUDIO'>('ALL');
   const [offlineSelectionMode, setOfflineSelectionMode] = useState(false);
@@ -5338,7 +5713,9 @@ export default function App() {
 
     setPlaybackMode(nextMode);
     setCurrentMedia(item);
+    setWatchHistory((prev) => recordWatchHistoryItem(prev, item));
     setIsMiniPlayer(false);
+    setIsScrollFloatingMini(false);
     setActiveTab('EXPLORE');
     window.requestAnimationFrame(() => {
       if (playerAnchorRef.current) {
@@ -5483,7 +5860,75 @@ export default function App() {
   handleNextRef.current = handleNext;
   handlePrevBgRef.current = handlePreviousBg;
 
+  const setSleepTimerMinutes = useCallback((minutes: number) => {
+    setSleepTimerEndOfVideo(false);
+    if (minutes <= 0) {
+      setSleepTimerRemainingSec(null);
+      setStatusBanner('Sleep Timer turned off.');
+      return;
+    }
+    setSleepTimerRemainingSec(minutes * 60);
+    setStatusBanner(`Sleep Timer set for ${minutes} min.`);
+  }, []);
+
+  const setSleepTimerEndOfVideoMode = useCallback((enabled: boolean) => {
+    setSleepTimerRemainingSec(null);
+    setSleepTimerEndOfVideo(enabled);
+    setStatusBanner(
+      enabled
+        ? 'Sleep Timer: will pause at the end of this video.'
+        : 'Sleep Timer turned off.',
+    );
+  }, []);
+
+  const extendSleepTimerMinutes = useCallback((extraMinutes = 5) => {
+    setSleepTimerEndOfVideo(false);
+    setSleepTimerRemainingSec((prev) => {
+      const next = (prev ?? 0) + extraMinutes * 60;
+      setStatusBanner(`Sleep Timer extended (+${extraMinutes} min).`);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (sleepTimerRemainingSec === null) return;
+    if (sleepTimerRemainingSec <= 0) {
+      setSleepTimerRemainingSec(null);
+      setSleepPauseNonce((n) => n + 1);
+      if (bgAudioRef.current && !bgAudioRef.current.paused) {
+        bgAudioRef.current.pause();
+      }
+      try {
+        ytBgPlayerRef.current?.pauseVideo?.();
+      } catch {
+        // ignore
+      }
+      setBgPlayback((prev) => (prev.isActive ? { ...prev, isPlaying: false } : prev));
+      setStatusBanner('Sleep Timer finished — playback paused.');
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setSleepTimerRemainingSec((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+    }, 1000);
+    return () => window.clearTimeout(timerId);
+  }, [sleepTimerRemainingSec]);
+
   const handleVideoEnded = () => {
+    if (sleepTimerEndOfVideoRef.current) {
+      setSleepTimerEndOfVideo(false);
+      setSleepPauseNonce((n) => n + 1);
+      if (bgAudioRef.current && !bgAudioRef.current.paused) {
+        bgAudioRef.current.pause();
+      }
+      try {
+        ytBgPlayerRef.current?.pauseVideo?.();
+      } catch {
+        // ignore
+      }
+      setBgPlayback((prev) => (prev.isActive ? { ...prev, isPlaying: false } : prev));
+      setStatusBanner('Sleep Timer: paused at end of video.');
+      return;
+    }
     if (safety.autoQueue && filteredFeed.length > 0) {
       const curIdx = filteredFeed.findIndex((x) => x.id === currentMedia?.id);
       const findCandidate = (excludeIds: Set<string>): MediaItem | null => {
@@ -5670,8 +6115,10 @@ export default function App() {
     title: string,
     allowMuxedAudioFallback = false,
   ): Promise<{ blob: Blob; meta: ReturnType<typeof resolveFinalDownloadMetadata> }> => {
-    const CHUNK_BYTES = 2 * 1024 * 1024;
-    const INACTIVITY_TIMEOUT_MS = 25_000;
+    const netProfile = detectNetworkProfile();
+    const CHUNK_BYTES = netProfile.isSlowNetwork ? 512 * 1024 : 1536 * 1024;
+    const TURBO_CONCURRENCY = netProfile.isSlowNetwork ? 4 : 6;
+    const INACTIVITY_TIMEOUT_MS = netProfile.isSlowNetwork ? 32_000 : 22_000;
     const downloadStartedAt = Date.now();
     const shortTitle = title.slice(0, 32);
 
@@ -5969,40 +6416,70 @@ export default function App() {
     let currentChunkIndex = 1;
 
     if (slice0.status === 206 && totalExpected > writtenBytes) {
-      const totalChunks = Math.max(1, Math.ceil(totalExpected / CHUNK_BYTES));
-      while (writtenBytes < totalExpected) {
-        currentChunkIndex += 1;
-        let chunkOk = false;
-        let lastChunkErr: unknown = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const rangeStart = writtenBytes;
-          const rangeEnd = Math.min(totalExpected - 1, rangeStart + CHUNK_BYTES - 1);
-          if (rangeStart >= totalExpected) {
-            chunkOk = true;
-            break;
-          }
-          try {
-            const nextSlice = await readStreamSlice(
-              `bytes=${rangeStart}-${rangeEnd}`,
-              writtenBytes,
-              totalExpected,
-              Math.min(totalChunks, currentChunkIndex),
-            );
-            if (nextSlice.bytesRead <= 0) {
-              throw new Error('Empty slice');
-            }
-            allChunks.push(...nextSlice.chunks);
-            writtenBytes += nextSlice.bytesRead;
-            chunkOk = true;
-            break;
-          } catch (err) {
-            lastChunkErr = err;
-          }
-        }
-        if (!chunkOk) {
-          throw lastChunkErr instanceof Error ? lastChunkErr : new Error('Chunked download interrupted');
-        }
+      const remainingRanges: Array<{ idx: number; start: number; end: number }> = [];
+      let cursor = writtenBytes;
+      let chunkNo = 2;
+      while (cursor < totalExpected) {
+        const end = Math.min(totalExpected - 1, cursor + CHUNK_BYTES - 1);
+        remainingRanges.push({ idx: chunkNo - 2, start: cursor, end });
+        cursor = end + 1;
+        chunkNo++;
       }
+      const totalChunks = 1 + remainingRanges.length;
+      const orderedParts = new Array<Uint8Array[]>(remainingRanges.length);
+      let nextIdx = 0;
+      let completedChunks = 1;
+      let turboBytes = writtenBytes;
+      let fatalTurboErr: Error | null = null;
+
+      const turboWorker = async () => {
+        while (!fatalTurboErr) {
+          const i = nextIdx++;
+          if (i >= remainingRanges.length) break;
+          const r = remainingRanges[i];
+          let chunkOk = false;
+          let lastChunkErr: unknown = null;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+              const nextSlice = await readStreamSlice(
+                `bytes=${r.start}-${r.end}`,
+                turboBytes,
+                totalExpected,
+                Math.min(totalChunks, completedChunks + 1),
+              );
+              if (nextSlice.bytesRead <= 0) {
+                throw new Error('Empty slice');
+              }
+              orderedParts[r.idx] = nextSlice.chunks;
+              turboBytes += nextSlice.bytesRead;
+              completedChunks += 1;
+              emitChunkMetrics(turboBytes, totalExpected, completedChunks, totalChunks);
+              chunkOk = true;
+              break;
+            } catch (err) {
+              lastChunkErr = err;
+              await new Promise((resWait) => window.setTimeout(resWait, 250 * (attempt + 1)));
+            }
+          }
+          if (!chunkOk) {
+            fatalTurboErr =
+              lastChunkErr instanceof Error
+                ? lastChunkErr
+                : new Error('Turbo chunked download interrupted');
+            return;
+          }
+        }
+      };
+
+      const workerCount = Math.min(TURBO_CONCURRENCY, remainingRanges.length);
+      await Promise.all(Array.from({ length: workerCount }, () => turboWorker()));
+      if (fatalTurboErr) {
+        throw fatalTurboErr;
+      }
+      for (const partList of orderedParts) {
+        if (partList) allChunks.push(...partList);
+      }
+      writtenBytes = turboBytes;
       emitChunkMetrics(writtenBytes, totalExpected, totalChunks, totalChunks);
     } else {
       emitChunkMetrics(writtenBytes, Math.max(totalExpected, writtenBytes), 1, 1);
@@ -6160,42 +6637,263 @@ export default function App() {
     };
   };
 
-  const handleDownload = async (item: MediaItem, format: 'mp4' | 'mp3') => {
-    const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
-      window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
-    ];
-    if (!adminConfig.features.downloads || !activePlatformCtrl.downloadsEnabled) {
-      setStatusBanner('Downloads are currently paused by Admin for this platform.');
+  const MAX_CONCURRENT_DOWNLOADS = 2;
+  const PERSIST_CHECKPOINT_BYTES = 1_572_864; // ~1.5 MB IndexedDB checkpoint interval
+
+  const persistDownloadTaskToDb = useCallback(
+    (task: DownloadQueueTask, forcePaused = false) => {
+      if (task.status === 'COMPLETED' || task.status === 'CANCELLED') {
+        lastPersistedBytesRef.current.delete(task.taskId);
+        void deletePersistedDownloadTask(task.taskId);
+        return;
+      }
+      const session = downloadSessionsRef.current.get(task.taskId);
+      const effectiveStatus: PersistedDownloadQueueRecord['status'] =
+        forcePaused && (task.status === 'DOWNLOADING' || task.status === 'QUEUED')
+          ? 'PAUSED'
+          : task.status;
+      const partialBlob =
+        session && session.chunks.length > 0
+          ? new Blob(session.chunks as unknown as BlobPart[], {
+              type:
+                session.resolvedMeta?.mimeType ||
+                session.candidateMime ||
+                'application/octet-stream',
+            })
+          : null;
+      const hlsSegmentsBlob =
+        session?.hlsSegments && session.hlsSegments.length > 0
+          ? new Blob(session.hlsSegments as unknown as BlobPart[], {
+              type: session.hlsFirstSegMime || 'video/mp2t',
+            })
+          : null;
+      const downloadedBytes = session?.downloadedBytes ?? task.downloadedBytes;
+      const totalBytes = Math.max(session?.totalBytes ?? 0, task.totalBytes);
+      const progressPercent =
+        totalBytes > 0
+          ? Math.min(99, Math.max(0, Math.round((downloadedBytes / totalBytes) * 100)))
+          : task.progressPercent;
+      lastPersistedBytesRef.current.set(task.taskId, downloadedBytes);
+      const record: PersistedDownloadQueueRecord = {
+        taskId: task.taskId,
+        item: task.item,
+        format: task.format,
+        qualityLabel: task.qualityLabel,
+        status: effectiveStatus,
+        progressPercent,
+        downloadedBytes,
+        totalBytes,
+        supportsRange: Boolean(session?.supportsRange),
+        resumableProxyUrl: session?.resumableProxyUrl || '',
+        candidateMime: session?.candidateMime || '',
+        allowMuxedAudioFallback: Boolean(session?.allowMuxedAudioFallback),
+        resolvedMeta: session?.resolvedMeta ?? null,
+        statusMessage:
+          effectiveStatus === 'PAUSED'
+            ? 'Paused — tap Resume to continue'
+            : task.statusMessage,
+        createdAtMs: task.createdAtMs,
+        updatedAtMs: Date.now(),
+        partialBlob,
+        hlsManifestUrl: session?.hlsManifestUrl,
+        hlsUaKey: session?.hlsUaKey,
+        hlsNextIndex: session?.hlsNextIndex,
+        hlsTotalSegments: session?.hlsTotalSegments,
+        hlsFirstSegMime: session?.hlsFirstSegMime,
+        hlsSegmentsBlob,
+      };
+      void savePersistedDownloadTask(record);
+    },
+    [],
+  );
+
+  const updateDownloadTask = useCallback(
+    (taskId: string, updater: (task: DownloadQueueTask) => DownloadQueueTask) => {
+      const next = downloadQueueRef.current.map((t) => (t.taskId === taskId ? updater(t) : t));
+      downloadQueueRef.current = next;
+      setDownloadQueue(next);
+    },
+    [],
+  );
+
+  const removeDownloadTask = useCallback((taskId: string) => {
+    const next = downloadQueueRef.current.filter((t) => t.taskId !== taskId);
+    downloadQueueRef.current = next;
+    setDownloadQueue(next);
+    lastPersistedBytesRef.current.delete(taskId);
+    void deletePersistedDownloadTask(taskId);
+  }, []);
+
+  // Hydrate persisted incomplete Web download queue & partial binary bytes from IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const persisted = await loadPersistedDownloadQueue();
+      if (cancelled || !persisted.length) return;
+      const restoredTasks: DownloadQueueTask[] = [];
+      for (const rec of persisted) {
+        if (downloadQueueRef.current.some((t) => t.taskId === rec.taskId)) continue;
+        const session = createResumableRangeSession();
+        session.supportsRange = rec.supportsRange;
+        session.resumableProxyUrl = rec.resumableProxyUrl || '';
+        session.candidateMime = rec.candidateMime || '';
+        session.allowMuxedAudioFallback = Boolean(rec.allowMuxedAudioFallback);
+        session.resolvedMeta = rec.resolvedMeta ?? null;
+        session.totalBytes = rec.totalBytes || 0;
+
+        if (rec.hlsSegmentsBlob instanceof Blob && rec.hlsSegmentsBlob.size > 0 && rec.hlsManifestUrl) {
+          const buf = await rec.hlsSegmentsBlob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          session.hlsSegments = [bytes];
+          session.hlsManifestUrl = rec.hlsManifestUrl;
+          session.hlsUaKey = rec.hlsUaKey || 'ios';
+          session.hlsNextIndex = rec.hlsNextIndex ?? 0;
+          session.hlsTotalSegments = rec.hlsTotalSegments ?? 0;
+          session.hlsFirstSegMime = rec.hlsFirstSegMime || 'video/mp2t';
+          const sampleLen = Math.min(200, bytes.byteLength);
+          const sample = new Uint8Array(200);
+          sample.set(bytes.subarray(0, sampleLen), 0);
+          session.hlsHeaderSample = sample;
+          session.hlsHeaderLen = sampleLen;
+          session.downloadedBytes = bytes.byteLength;
+        } else if (rec.partialBlob instanceof Blob && rec.partialBlob.size > 0) {
+          const buf = await rec.partialBlob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          session.chunks = [bytes];
+          session.downloadedBytes = bytes.byteLength;
+        } else {
+          session.downloadedBytes = 0;
+        }
+
+        downloadSessionsRef.current.set(rec.taskId, session);
+        lastPersistedBytesRef.current.set(rec.taskId, session.downloadedBytes);
+        const restoredStatus: DownloadQueueTask['status'] =
+          rec.status === 'FAILED' ? 'FAILED' : 'PAUSED';
+        const restoredPct =
+          session.totalBytes > 0
+            ? Math.min(99, Math.max(0, Math.round((session.downloadedBytes / session.totalBytes) * 100)))
+            : rec.progressPercent;
+        restoredTasks.push({
+          taskId: rec.taskId,
+          item: rec.item,
+          format: rec.format,
+          qualityLabel: rec.qualityLabel,
+          status: restoredStatus,
+          progressPercent: restoredPct,
+          downloadedBytes: session.downloadedBytes,
+          totalBytes: session.totalBytes,
+          speedBytesPerSec: 0,
+          statusMessage:
+            restoredStatus === 'FAILED'
+              ? rec.statusMessage || 'Download interrupted. Tap Retry.'
+              : session.downloadedBytes > 0
+                ? `Restored ${formatBytes(session.downloadedBytes)} — tap Resume`
+                : 'Paused — tap Resume to continue',
+          completedMedia: null,
+          createdAtMs: rec.createdAtMs || Date.now(),
+        });
+      }
+      if (!cancelled && restoredTasks.length > 0) {
+        const merged = [...downloadQueueRef.current, ...restoredTasks];
+        downloadQueueRef.current = merged;
+        setDownloadQueue(merged);
+      }
+    })();
+
+    const handleBeforeUnload = () => {
+      for (const ctrl of downloadControllersRef.current.values()) {
+        ctrl.pause();
+      }
+      for (const task of downloadQueueRef.current) {
+        if (task.status !== 'COMPLETED' && task.status !== 'CANCELLED') {
+          persistDownloadTaskToDb(task, true);
+        }
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      handleBeforeUnload();
+      downloadControllersRef.current.clear();
+      downloadSessionsRef.current.clear();
+      activeDownloadTasksRef.current.clear();
+    };
+  }, [persistDownloadTaskToDb]);
+
+  const executeDownloadTaskRef = useRef<(taskId: string) => Promise<void>>(async () => {});
+
+  const pumpDownloadQueue = useCallback(() => {
+    while (activeDownloadTasksRef.current.size < MAX_CONCURRENT_DOWNLOADS) {
+      const nextTask = downloadQueueRef.current.find(
+        (task) =>
+          task.status === 'QUEUED' && !activeDownloadTasksRef.current.has(task.taskId),
+      );
+      if (!nextTask) break;
+      activeDownloadTasksRef.current.add(nextTask.taskId);
+      void executeDownloadTaskRef.current(nextTask.taskId);
+    }
+  }, []);
+
+  const executeDownloadTask = async (taskId: string) => {
+    const taskSnapshot = downloadQueueRef.current.find((t) => t.taskId === taskId);
+    if (!taskSnapshot) {
+      activeDownloadTasksRef.current.delete(taskId);
       return;
     }
-    setLastDownloadedItem(null);
-    setRetryDownloadRequest(null);
+
+    const { item, format } = taskSnapshot;
+    const control = new WebDownloadControlSignal();
+    downloadControllersRef.current.set(taskId, control);
+
+    let session = downloadSessionsRef.current.get(taskId);
+    if (!session) {
+      session = createResumableRangeSession();
+      downloadSessionsRef.current.set(taskId, session);
+    }
+
     const maxHeight =
       safety.downloadQuality === 'SD_360' ? 360 : safety.downloadQuality === 'HD_720' ? 720 : 1080;
-    const qualityTag = format === 'mp4' ? safety.downloadQuality.replace('_', ' ') : 'Audio';
-    setDownloadProgress({
-      label: `${format.toUpperCase()} (${qualityTag}) • ${item.title.slice(0, 32)}`,
-      percent: 0,
-      receivedBytes: 0,
-      totalBytes: 0,
-      chunkIndex: 0,
-      totalChunks: 0,
-      speedBytesPerSec: 0,
-      indeterminate: true,
-    });
-    setStatusBanner(
-      `Connecting ${format.toUpperCase()} (${qualityTag}) stream — ${item.title.slice(0, 32)}…`,
-    );
-    try {
-      const cleanVideoId = item.id.trim().replace(/_(mp4|mp3)$/i, '');
+    const cleanVideoId = item.id.trim().replace(/_(mp4|mp3)$/i, '');
+    const safeTitle = item.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || cleanVideoId;
+    const uaFallbacks = ['vr', 'android', 'ios', 'kids', 'browser'];
 
+    updateDownloadTask(taskId, (t) => ({
+      ...t,
+      status: 'DOWNLOADING',
+      statusMessage: session!.downloadedBytes > 0 ? 'Resuming…' : 'Connecting stream…',
+    }));
+
+    const onTaskProgress = (p: {
+      downloadedBytes: number;
+      totalBytes: number;
+      percent: number;
+      speedBytesPerSec: number;
+    }) => {
+      let updatedSnapshot: DownloadQueueTask | null = null;
+      updateDownloadTask(taskId, (t) => {
+        if (t.status !== 'DOWNLOADING') return t;
+        updatedSnapshot = {
+          ...t,
+          downloadedBytes: p.downloadedBytes,
+          totalBytes: p.totalBytes > 0 ? p.totalBytes : t.totalBytes,
+          progressPercent: p.percent,
+          speedBytesPerSec: p.speedBytesPerSec,
+          statusMessage: '',
+        };
+        return updatedSnapshot;
+      });
+      const lastSaved = lastPersistedBytesRef.current.get(taskId) ?? 0;
+      if (updatedSnapshot && p.downloadedBytes - lastSaved >= PERSIST_CHECKPOINT_BYTES) {
+        persistDownloadTaskToDb(updatedSnapshot, false);
+      }
+    };
+
+    try {
       const resolveBundle = async (forceFresh: boolean, excludeHosts?: string[]) => {
-        // Trigger server-side StreamHealthMonitor pre-download mirror reliability probe
         const modeHint = 'download' as const;
         const rotateOpts =
-          excludeHosts && excludeHosts.length > 0
-            ? { rotate: true, excludeHosts }
-            : undefined;
+          excludeHosts && excludeHosts.length > 0 ? { rotate: true, excludeHosts } : undefined;
         let data = await resolveStreamsFast(
           cleanVideoId,
           16000,
@@ -6226,7 +6924,10 @@ export default function App() {
 
         const preResolved: StreamCandidate[] = [];
         if (format === 'mp3') {
-          if (typeof data.audioUrl === 'string' && (data.audioUrl.startsWith('https://') || data.audioUrl.startsWith('/api/yt?'))) {
+          if (
+            typeof data.audioUrl === 'string' &&
+            (data.audioUrl.startsWith('https://') || data.audioUrl.startsWith('/api/yt?'))
+          ) {
             preResolved.push({
               url: data.audioUrl,
               mimeType: inferMimeFromStreamUrl(data.audioUrl),
@@ -6234,7 +6935,11 @@ export default function App() {
               uaKey: 'vr',
             });
           }
-          if (!forceFresh && item.audioUrl && (item.audioUrl.startsWith('https://') || item.audioUrl.startsWith('/api/yt?'))) {
+          if (
+            !forceFresh &&
+            item.audioUrl &&
+            (item.audioUrl.startsWith('https://') || item.audioUrl.startsWith('/api/yt?'))
+          ) {
             preResolved.push({
               url: item.audioUrl,
               mimeType: inferMimeFromStreamUrl(item.audioUrl),
@@ -6243,7 +6948,10 @@ export default function App() {
             });
           }
         } else {
-          if (typeof data.streamUrl === 'string' && (data.streamUrl.startsWith('https://') || data.streamUrl.startsWith('/api/yt?'))) {
+          if (
+            typeof data.streamUrl === 'string' &&
+            (data.streamUrl.startsWith('https://') || data.streamUrl.startsWith('/api/yt?'))
+          ) {
             preResolved.push({
               url: data.streamUrl,
               mimeType: isHlsStream(data.streamUrl) ? 'application/x-mpegurl' : 'video/mp4',
@@ -6251,7 +6959,11 @@ export default function App() {
               uaKey: 'vr',
             });
           }
-          if (!forceFresh && item.streamUrl && (item.streamUrl.startsWith('https://') || item.streamUrl.startsWith('/api/yt?'))) {
+          if (
+            !forceFresh &&
+            item.streamUrl &&
+            (item.streamUrl.startsWith('https://') || item.streamUrl.startsWith('/api/yt?'))
+          ) {
             preResolved.push({
               url: item.streamUrl,
               mimeType: isHlsStream(item.streamUrl) ? 'application/x-mpegurl' : 'video/mp4',
@@ -6284,21 +6996,93 @@ export default function App() {
         };
       };
 
-      const safeTitle = item.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || cleanVideoId;
-      const uaFallbacks = ['vr', 'android', 'ios', 'kids', 'browser'];
-
       let downloadedBlob: Blob | null = null;
       let resolvedMeta: ReturnType<typeof resolveFinalDownloadMetadata> | null = null;
       let lastErr = '';
       let sawBotBlocked = false;
       const failedMirrorHosts = new Set<string>();
 
+      // Fast-path byte-exact Resume on existing HLS or HTTP Range session
+      if (session.hlsManifestUrl && (session.hlsNextIndex ?? 0) > 0 && format === 'mp4') {
+        const hlsRes = await fetchResumableHlsMedia({
+          manifestUrl: session.hlsManifestUrl,
+          uaKey: session.hlsUaKey || 'ios',
+          maxHeight,
+          apiBase: effectiveApiBase || apiBase,
+          session,
+          control,
+          resolveMetadata: resolveFinalDownloadMetadata,
+          onProgress: onTaskProgress,
+        });
+        if (hlsRes.paused) {
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            status: 'PAUSED',
+            speedBytesPerSec: 0,
+            statusMessage: 'Paused — tap Resume to continue',
+          }));
+          return;
+        }
+        if (hlsRes.cancelled) {
+          downloadSessionsRef.current.delete(taskId);
+          removeDownloadTask(taskId);
+          return;
+        }
+        if (hlsRes.ok && hlsRes.blob && hlsRes.meta) {
+          downloadedBlob = hlsRes.blob;
+          resolvedMeta = hlsRes.meta;
+        } else {
+          lastErr = hlsRes.error || 'HLS resume failed';
+          resetResumableSession(session);
+        }
+      } else if (session.resumableProxyUrl && session.downloadedBytes > 0) {
+        const directResume = await fetchResumableRangeMedia({
+          proxyUrl: session.resumableProxyUrl,
+          format,
+          candidateMime: session.candidateMime || (format === 'mp3' ? 'audio/mp4' : 'video/mp4'),
+          allowMuxedAudioFallback: session.allowMuxedAudioFallback,
+          session,
+          control,
+          resolveMetadata: resolveFinalDownloadMetadata,
+          isMetadataCompatible: isMetadataCompatibleWithFormat,
+          onProgress: onTaskProgress,
+        });
+        if (directResume.paused) {
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            status: 'PAUSED',
+            speedBytesPerSec: 0,
+            statusMessage: 'Paused — tap Resume to continue',
+          }));
+          return;
+        }
+        if (directResume.cancelled) {
+          downloadSessionsRef.current.delete(taskId);
+          removeDownloadTask(taskId);
+          return;
+        }
+        if (directResume.ok && directResume.blob && directResume.meta) {
+          downloadedBlob = directResume.blob;
+          resolvedMeta = directResume.meta;
+        } else if (directResume.expiredUrl) {
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            statusMessage: 'Refreshing expired link & resuming…',
+          }));
+        } else {
+          lastErr = directResume.error || 'Resume interrupted';
+          resetResumableSession(session);
+        }
+      }
+
       const attemptCandidates = async (
         candidates: StreamCandidate[],
         allowMuxedAudioFallback: boolean,
-      ): Promise<boolean> => {
-        if (!candidates.length) return false;
-        // Fast HEAD reliability probe BEFORE initiating full chunked download
+      ): Promise<'ok' | 'paused' | 'cancelled' | 'failed'> => {
+        if (!candidates.length) return 'failed';
+        if (control.isCancelled()) return 'cancelled';
+        if (control.isPaused()) return 'paused';
+
         const probeResult = await webStreamHealthMonitor.selectHealthyCandidate(
           candidates,
           apiBase,
@@ -6312,9 +7096,7 @@ export default function App() {
         probeResult.failedHosts.forEach((h) => failedMirrorHosts.add(h));
 
         const orderedCandidates: StreamCandidate[] = [];
-        if (probeResult.selected) {
-          orderedCandidates.push(probeResult.selected);
-        }
+        if (probeResult.selected) orderedCandidates.push(probeResult.selected);
         for (const c of candidates) {
           if (!orderedCandidates.some((existing) => existing.url === c.url)) {
             orderedCandidates.push(c);
@@ -6326,135 +7108,209 @@ export default function App() {
           const candExt = extensionForMime(cand.mimeType) || (format === 'mp3' ? 'm4a' : 'mp4');
           const host = extractMirrorHostFromUrl(cand.url);
           for (const ua of triedUas.slice(0, 3)) {
-            try {
-              const rawCandUrl = cand.url;
-              const proxyUrl = rawCandUrl.includes('/api/yt?')
-                ? rawCandUrl
-                : buildStreamProxyUrl(rawCandUrl, effectiveApiBase, ua, {
-                    filename: `${safeTitle}.${candExt}`,
-                  });
-              const fetched = await fetchChunkedVerifiedBlob(
-                proxyUrl,
-                format,
-                cand.mimeType,
-                item.title,
-                allowMuxedAudioFallback,
-              );
-              downloadedBlob = fetched.blob;
-              resolvedMeta = fetched.meta;
-              return true;
-            } catch (err) {
-              const msg =
-                err instanceof DOMException && err.name === 'AbortError'
-                  ? 'Connection stalled or timed out'
-                  : err instanceof Error
-                    ? err.message
-                    : 'Network error';
-              lastErr = msg;
-              const isRateLimit = msg.includes('429');
-              if (host) {
-                failedMirrorHosts.add(host);
-                webStreamHealthMonitor.recordOutcome(host, false, isRateLimit ? 429 : 502, 0);
-              }
-              if (isRateLimit) {
-                setMirrorProbeStatus({
-                  phase: 'failover',
-                  activeMirrorLabel: '429 Failover • Rotating mirrors',
-                  mirrorHost: host,
-                  latencyMs: 0,
-                  failoverCount: failedMirrorHosts.size,
-                  detail: 'Rate limit detected during download — switching mirror',
-                  viaCloudflare: Boolean(cloudflareConfig.enabled && cloudflareConfig.workerUrl),
-                  updatedAt: Date.now(),
+            if (control.isCancelled()) return 'cancelled';
+            if (control.isPaused()) return 'paused';
+
+            const rawCandUrl = cand.url;
+            const proxyUrl = rawCandUrl.includes('/api/yt?')
+              ? rawCandUrl
+              : buildStreamProxyUrl(rawCandUrl, effectiveApiBase, ua, {
+                  filename: `${safeTitle}.${candExt}`,
                 });
-              }
-              // On HTTP 429 rate-limit or 5xx mirror error, immediately advance to the next healthy mirror candidate
-              if (isRateLimit || msg.includes('502') || msg.includes('503') || !msg.includes('403')) {
-                break;
-              }
+            const outcome = await fetchResumableRangeMedia({
+              proxyUrl,
+              format,
+              candidateMime: cand.mimeType,
+              allowMuxedAudioFallback,
+              session: session!,
+              control,
+              resolveMetadata: resolveFinalDownloadMetadata,
+              isMetadataCompatible: isMetadataCompatibleWithFormat,
+              onProgress: onTaskProgress,
+            });
+            if (outcome.paused) return 'paused';
+            if (outcome.cancelled) return 'cancelled';
+            if (outcome.ok && outcome.blob && outcome.meta) {
+              downloadedBlob = outcome.blob;
+              resolvedMeta = outcome.meta;
+              return 'ok';
+            }
+
+            const msg = outcome.error || 'Network error';
+            lastErr = msg;
+            const isRateLimit = outcome.httpStatus === 429 || msg.includes('429');
+            if (host) {
+              failedMirrorHosts.add(host);
+              webStreamHealthMonitor.recordOutcome(host, false, isRateLimit ? 429 : 502, 0);
+            }
+            if (isRateLimit) {
+              setMirrorProbeStatus({
+                phase: 'failover',
+                activeMirrorLabel: '429 Failover • Rotating mirrors',
+                mirrorHost: host,
+                latencyMs: 0,
+                failoverCount: failedMirrorHosts.size,
+                detail: 'Rate limit detected during download — switching mirror',
+                viaCloudflare: Boolean(cloudflareConfig.enabled && cloudflareConfig.workerUrl),
+                updatedAt: Date.now(),
+              });
+            }
+            // If we failed before downloading any bytes or format mismatch, reset partial session before switching candidates
+            if (session!.downloadedBytes === 0 || msg.includes('Format mismatch')) {
+              resetResumableSession(session!);
+            }
+            if (isRateLimit || msg.includes('502') || msg.includes('503') || !msg.includes('403')) {
+              break;
             }
           }
         }
-        return false;
+        return 'failed';
       };
 
-      let bundle = await resolveBundle(false);
-      sawBotBlocked = bundle.botBlocked;
+      if (!downloadedBlob || !resolvedMeta) {
+        let bundle = await resolveBundle(session.downloadedBytes > 0);
+        sawBotBlocked = bundle.botBlocked;
 
-      // If cached/initial resolve yielded zero candidates at all, automatically force a fresh server resolution once
-      if (
-        !bundle.primaryCandidates.length &&
-        !bundle.hlsCandidates.length &&
-        !bundle.muxedAudioFallback.length
-      ) {
-        bundle = await resolveBundle(true);
-        sawBotBlocked = sawBotBlocked || bundle.botBlocked;
-      }
-
-      let succeeded = await attemptCandidates(bundle.primaryCandidates, false);
-
-      // If candidates failed or hit 429 during HEAD probe/transfer, rotate mirrors excluding failed hosts
-      if (!succeeded && (bundle.primaryCandidates.length > 0 || failedMirrorHosts.size > 0)) {
-        const excludeList = Array.from(failedMirrorHosts);
-        setStatusBanner(
-          excludeList.length > 0
-            ? `Rotating ${format.toUpperCase()} mirrors (excluding ${excludeList.length} busy host${excludeList.length > 1 ? 's' : ''}) — ${item.title.slice(0, 26)}…`
-            : `Refreshing ${format.toUpperCase()} stream link — ${item.title.slice(0, 30)}…`,
-        );
-        const freshBundle = await resolveBundle(true, excludeList);
-        sawBotBlocked = sawBotBlocked || freshBundle.botBlocked;
-        if (freshBundle.primaryCandidates.length > 0) {
-          bundle = freshBundle;
-          succeeded = await attemptCandidates(freshBundle.primaryCandidates, false);
-        } else if (freshBundle.hlsCandidates.length > 0 || freshBundle.muxedAudioFallback.length > 0) {
-          bundle = freshBundle;
-        }
-      }
-
-      // MP4 fallback: if progressive MP4 failed or was absent, download HLS (.m3u8) segments cleanly
-      if (!succeeded && format === 'mp4' && bundle.hlsCandidates.length > 0) {
-        for (const hlsCand of bundle.hlsCandidates.slice(0, 2)) {
-          try {
-            const hlsFetched = await fetchHlsVerifiedBlob(
-              hlsCand.url,
-              hlsCand.uaKey || 'ios',
-              maxHeight,
-              item.title,
-            );
-            downloadedBlob = hlsFetched.blob;
-            resolvedMeta = hlsFetched.meta;
-            succeeded = true;
-            break;
-          } catch (err) {
-            lastErr = err instanceof Error ? err.message : 'HLS fallback failed';
-          }
-        }
-      }
-
-      // MP3 last-resort fallback: if zero pure-audio tracks succeeded, fall back to lowest-res muxed MP4
-      if (!succeeded && format === 'mp3' && bundle.muxedAudioFallback.length > 0) {
-        succeeded = await attemptCandidates(bundle.muxedAudioFallback, true);
-      }
-
-      if (!succeeded || !downloadedBlob || !resolvedMeta) {
-        setDownloadProgress(null);
-        setRetryDownloadRequest({ item, format });
         if (
           !bundle.primaryCandidates.length &&
           !bundle.hlsCandidates.length &&
           !bundle.muxedAudioFallback.length
         ) {
-          setStatusBanner(
-            sawBotBlocked
-              ? `YouTube temporarily rate-limited ${format.toUpperCase()} stream lookup. Tap Retry in a moment.`
-              : `Direct ${format.toUpperCase()} stream unavailable for this video right now. Tap Retry.`,
-          );
-        } else {
-          setStatusBanner(
-            `Download failed (${lastErr || 'stream blocked'}). Tap Retry or try another quality.`,
-          );
+          bundle = await resolveBundle(true);
+          sawBotBlocked = sawBotBlocked || bundle.botBlocked;
         }
-        return;
+
+        let attemptState = await attemptCandidates(bundle.primaryCandidates, false);
+        if (attemptState === 'paused') {
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            status: 'PAUSED',
+            speedBytesPerSec: 0,
+            statusMessage: 'Paused — tap Resume to continue',
+          }));
+          return;
+        }
+        if (attemptState === 'cancelled') {
+          downloadSessionsRef.current.delete(taskId);
+          removeDownloadTask(taskId);
+          return;
+        }
+
+        if (
+          attemptState !== 'ok' &&
+          (bundle.primaryCandidates.length > 0 || failedMirrorHosts.size > 0)
+        ) {
+          const excludeList = Array.from(failedMirrorHosts);
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            statusMessage:
+              excludeList.length > 0
+                ? `Rotating mirrors (${excludeList.length} busy)…`
+                : 'Refreshing stream link…',
+          }));
+          const freshBundle = await resolveBundle(true, excludeList);
+          sawBotBlocked = sawBotBlocked || freshBundle.botBlocked;
+          if (freshBundle.primaryCandidates.length > 0) {
+            bundle = freshBundle;
+            attemptState = await attemptCandidates(freshBundle.primaryCandidates, false);
+            if (attemptState === 'paused') {
+              updateDownloadTask(taskId, (t) => ({
+                ...t,
+                status: 'PAUSED',
+                speedBytesPerSec: 0,
+                statusMessage: 'Paused — tap Resume to continue',
+              }));
+              return;
+            }
+            if (attemptState === 'cancelled') {
+              downloadSessionsRef.current.delete(taskId);
+              removeDownloadTask(taskId);
+              return;
+            }
+          } else if (
+            freshBundle.hlsCandidates.length > 0 ||
+            freshBundle.muxedAudioFallback.length > 0
+          ) {
+            bundle = freshBundle;
+          }
+        }
+
+        if (attemptState !== 'ok' && format === 'mp4' && bundle.hlsCandidates.length > 0) {
+          resetResumableSession(session);
+          for (const hlsCand of bundle.hlsCandidates.slice(0, 2)) {
+            const hlsRes = await fetchResumableHlsMedia({
+              manifestUrl: hlsCand.url,
+              uaKey: hlsCand.uaKey || 'ios',
+              maxHeight,
+              apiBase: effectiveApiBase || apiBase,
+              session,
+              control,
+              resolveMetadata: resolveFinalDownloadMetadata,
+              onProgress: onTaskProgress,
+            });
+            if (hlsRes.paused) {
+              updateDownloadTask(taskId, (t) => ({
+                ...t,
+                status: 'PAUSED',
+                speedBytesPerSec: 0,
+                statusMessage: 'Paused — tap Resume to continue',
+              }));
+              return;
+            }
+            if (hlsRes.cancelled) {
+              downloadSessionsRef.current.delete(taskId);
+              removeDownloadTask(taskId);
+              return;
+            }
+            if (hlsRes.ok && hlsRes.blob && hlsRes.meta) {
+              downloadedBlob = hlsRes.blob;
+              resolvedMeta = hlsRes.meta;
+              attemptState = 'ok';
+              break;
+            }
+            lastErr = hlsRes.error || 'HLS fallback failed';
+            resetResumableSession(session);
+          }
+        }
+
+        if (attemptState !== 'ok' && format === 'mp3' && bundle.muxedAudioFallback.length > 0) {
+          resetResumableSession(session);
+          attemptState = await attemptCandidates(bundle.muxedAudioFallback, true);
+          if (attemptState === 'paused') {
+            updateDownloadTask(taskId, (t) => ({
+              ...t,
+              status: 'PAUSED',
+              speedBytesPerSec: 0,
+              statusMessage: 'Paused — tap Resume to continue',
+            }));
+            return;
+          }
+          if (attemptState === 'cancelled') {
+            downloadSessionsRef.current.delete(taskId);
+            removeDownloadTask(taskId);
+            return;
+          }
+        }
+
+        if (attemptState !== 'ok' || !downloadedBlob || !resolvedMeta) {
+          const failMsg =
+            !bundle.primaryCandidates.length &&
+            !bundle.hlsCandidates.length &&
+            !bundle.muxedAudioFallback.length
+              ? sawBotBlocked
+                ? 'YouTube temporarily rate-limited stream lookup. Tap Retry.'
+                : `Direct ${format.toUpperCase()} stream unavailable right now. Tap Retry.`
+              : `Download failed (${lastErr || 'stream blocked'}). Tap Retry.`;
+          updateDownloadTask(taskId, (t) => ({
+            ...t,
+            status: 'FAILED',
+            speedBytesPerSec: 0,
+            statusMessage: failMsg,
+          }));
+          setRetryDownloadRequest({ item, format });
+          setStatusBanner(failMsg);
+          return;
+        }
       }
 
       const record = buildOfflineMediaRecord({
@@ -6488,7 +7344,7 @@ export default function App() {
 
       const playableUrl = URL.createObjectURL(record.blob);
       blobUrlsRef.current.push(playableUrl);
-      setLastDownloadedItem({
+      const completedItem: MediaItem = {
         id: record.id,
         title: record.title,
         channel: record.channel,
@@ -6501,7 +7357,22 @@ export default function App() {
         source: 'OFFLINE_LOCAL',
         mimeType: record.mimeType,
         blobUrl: playableUrl,
-      });
+      };
+
+      downloadSessionsRef.current.delete(taskId);
+      lastPersistedBytesRef.current.delete(taskId);
+      void deletePersistedDownloadTask(taskId);
+      updateDownloadTask(taskId, (t) => ({
+        ...t,
+        status: 'COMPLETED',
+        progressPercent: 100,
+        downloadedBytes: record.sizeBytes,
+        totalBytes: record.sizeBytes,
+        speedBytesPerSec: 0,
+        statusMessage: 'Saved to Offline Library',
+        completedMedia: completedItem,
+      }));
+      setLastDownloadedItem(completedItem);
       setDownloadProgress(null);
       setRetryDownloadRequest(null);
       setStatusBanner(
@@ -6510,14 +7381,199 @@ export default function App() {
         )}) to Offline Library — ready to play!`,
       );
     } catch (err) {
-      setDownloadProgress(null);
-      setRetryDownloadRequest({ item, format });
-      setStatusBanner(
+      if (control.isCancelled()) {
+        downloadSessionsRef.current.delete(taskId);
+        removeDownloadTask(taskId);
+        return;
+      }
+      if (control.isPaused()) {
+        updateDownloadTask(taskId, (t) => ({
+          ...t,
+          status: 'PAUSED',
+          speedBytesPerSec: 0,
+          statusMessage: 'Paused — tap Resume to continue',
+        }));
+        return;
+      }
+      const errMsg =
         err instanceof Error && err.message
           ? err.message
-          : 'Download interrupted. Please try again.',
-      );
+          : 'Download interrupted. Tap Retry.';
+      updateDownloadTask(taskId, (t) => ({
+        ...t,
+        status: 'FAILED',
+        speedBytesPerSec: 0,
+        statusMessage: errMsg,
+      }));
+      setRetryDownloadRequest({ item, format });
+      setStatusBanner(errMsg);
+    } finally {
+      const latestTask = downloadQueueRef.current.find((t) => t.taskId === taskId);
+      if (latestTask && (latestTask.status === 'PAUSED' || latestTask.status === 'FAILED')) {
+        persistDownloadTaskToDb(latestTask, false);
+      }
+      downloadControllersRef.current.delete(taskId);
+      activeDownloadTasksRef.current.delete(taskId);
+      pumpDownloadQueue();
     }
+  };
+  executeDownloadTaskRef.current = executeDownloadTask;
+
+  const pauseDownload = useCallback(
+    (taskId: string) => {
+      const ctrl = downloadControllersRef.current.get(taskId);
+      if (ctrl) {
+        ctrl.pause();
+      }
+      let pausedTask: DownloadQueueTask | null = null;
+      updateDownloadTask(taskId, (t) => {
+        if (t.status !== 'DOWNLOADING' && t.status !== 'QUEUED') return t;
+        pausedTask = {
+          ...t,
+          status: 'PAUSED',
+          speedBytesPerSec: 0,
+          statusMessage: 'Paused — tap Resume to continue',
+        };
+        return pausedTask;
+      });
+      if (pausedTask) {
+        persistDownloadTaskToDb(pausedTask, true);
+      }
+      pumpDownloadQueue();
+    },
+    [persistDownloadTaskToDb, pumpDownloadQueue, updateDownloadTask],
+  );
+
+  const resumeDownload = useCallback(
+    (taskId: string) => {
+      let resumedTask: DownloadQueueTask | null = null;
+      updateDownloadTask(taskId, (t) => {
+        if (t.status !== 'PAUSED') return t;
+        resumedTask = {
+          ...t,
+          status: 'QUEUED',
+          statusMessage: 'Queued to resume…',
+        };
+        return resumedTask;
+      });
+      if (resumedTask) {
+        persistDownloadTaskToDb(resumedTask, false);
+      }
+      pumpDownloadQueue();
+    },
+    [persistDownloadTaskToDb, pumpDownloadQueue, updateDownloadTask],
+  );
+
+  const retryDownload = useCallback(
+    (taskId: string) => {
+      downloadSessionsRef.current.delete(taskId);
+      lastPersistedBytesRef.current.delete(taskId);
+      let retriedTask: DownloadQueueTask | null = null;
+      updateDownloadTask(taskId, (t) => {
+        retriedTask = {
+          ...t,
+          status: 'QUEUED',
+          progressPercent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          speedBytesPerSec: 0,
+          statusMessage: 'Retrying…',
+          completedMedia: null,
+        };
+        return retriedTask;
+      });
+      if (retriedTask) {
+        persistDownloadTaskToDb(retriedTask, false);
+      }
+      pumpDownloadQueue();
+    },
+    [persistDownloadTaskToDb, pumpDownloadQueue, updateDownloadTask],
+  );
+
+  const cancelDownload = useCallback(
+    (taskId: string) => {
+      const ctrl = downloadControllersRef.current.get(taskId);
+      if (ctrl) {
+        ctrl.cancel();
+        downloadControllersRef.current.delete(taskId);
+      }
+      downloadSessionsRef.current.delete(taskId);
+      activeDownloadTasksRef.current.delete(taskId);
+      removeDownloadTask(taskId);
+      pumpDownloadQueue();
+    },
+    [pumpDownloadQueue, removeDownloadTask],
+  );
+
+  const clearCompletedDownloads = useCallback(() => {
+    const next = downloadQueueRef.current.filter(
+      (task) =>
+        task.status === 'DOWNLOADING' ||
+        task.status === 'QUEUED' ||
+        task.status === 'PAUSED',
+    );
+    downloadQueueRef.current = next;
+    setDownloadQueue(next);
+    void clearCompletedPersistedDownloads(next.map((t) => t.taskId));
+  }, []);
+
+  const handleDownload = async (item: MediaItem, format: 'mp4' | 'mp3') => {
+    const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
+      window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
+    ];
+    if (!adminConfig.features.downloads || !activePlatformCtrl.downloadsEnabled) {
+      setStatusBanner('Downloads are currently paused by Admin for this platform.');
+      return;
+    }
+
+    const cleanVideoId = item.id.trim().replace(/_(mp4|mp3)$/i, '');
+    const taskId = `${cleanVideoId}_${format}`;
+    const existing = downloadQueueRef.current.find((t) => t.taskId === taskId);
+
+    if (existing) {
+      if (existing.status === 'DOWNLOADING' || existing.status === 'QUEUED') {
+        setStatusBanner(
+          `${format.toUpperCase()} download already active for "${item.title.slice(0, 32)}".`,
+        );
+        return;
+      }
+      if (existing.status === 'PAUSED') {
+        resumeDownload(taskId);
+        setStatusBanner(`Resuming ${format.toUpperCase()} — ${item.title.slice(0, 32)}…`);
+        return;
+      }
+      if (existing.status === 'FAILED' || existing.status === 'CANCELLED') {
+        retryDownload(taskId);
+        setStatusBanner(`Retrying ${format.toUpperCase()} — ${item.title.slice(0, 32)}…`);
+        return;
+      }
+      // If previously COMPLETED, replace with a fresh download task
+      removeDownloadTask(taskId);
+    }
+
+    const qualityTag = format === 'mp4' ? safety.downloadQuality.replace('_', ' ') : 'Audio';
+    const newTask: DownloadQueueTask = {
+      taskId,
+      item,
+      format,
+      qualityLabel: qualityTag,
+      status: 'QUEUED',
+      progressPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedBytesPerSec: 0,
+      statusMessage: 'Added to download queue',
+      completedMedia: null,
+      createdAtMs: Date.now(),
+    };
+    const nextQueue = [newTask, ...downloadQueueRef.current];
+    downloadQueueRef.current = nextQueue;
+    setDownloadQueue(nextQueue);
+    persistDownloadTaskToDb(newTask, false);
+    setStatusBanner(
+      `Queued ${format.toUpperCase()} (${qualityTag}) — ${item.title.slice(0, 32)}`,
+    );
+    pumpDownloadQueue();
   };
 
   const handleImportFiles = async (files: FileList | null) => {
@@ -6604,6 +7660,107 @@ export default function App() {
   const handlePlayGridItem = useCallback((item: MediaItem, preferredMode?: PlaybackMode) => {
     playMediaRef.current(item, preferredMode);
   }, []);
+
+  // Worker 4: Silent Background Feed Pre-Warmer & Pre-Display Forensic Movie Justification
+  const prewarmedFeedIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!filteredFeed.length) return;
+    // Decode top 8 video thumbnails immediately in background so cards render cleanly
+    prewarmThumbnailsBackground(filteredFeed, 8);
+
+    let cancelled = false;
+    const net = detectNetworkProfile();
+    // Pre-resolve streams for top 3 visible videos so tapping starts playback near-instantly
+    const streamPrewarmTargets = filteredFeed
+      .filter(
+        (it) =>
+          it.source === 'YOUTUBE' &&
+          /^[a-zA-Z0-9_-]{11}$/.test(it.id) &&
+          !prewarmedFeedIdsRef.current.has(it.id),
+      )
+      .slice(0, net.isSlowNetwork ? 2 : 4);
+
+    if (streamPrewarmTargets.length > 0) {
+      for (const it of streamPrewarmTargets) prewarmedFeedIdsRef.current.add(it.id);
+      const timer = window.setTimeout(() => {
+        void Promise.allSettled(
+          streamPrewarmTargets.map((it) => resolveStreamsFast(it.id, 8000, false, 'all')),
+        );
+      }, 600);
+
+      // Silently pre-audit newly discovered movies/natoks in background (72h cache)
+      const movieAuditTargets = filteredFeed
+        .filter(
+          (it) =>
+            isLatestMovieOrNatok(it) &&
+            !movieVerifications[it.id] &&
+            !verifyingMovieIds[it.id],
+        )
+        .slice(0, 3);
+      if (movieAuditTargets.length > 0) {
+        void (async () => {
+          for (const mv of movieAuditTargets) {
+            if (cancelled) break;
+            await verifyMovieCardWeb(mv, false);
+          }
+        })();
+      }
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [filteredFeed, movieVerifications, resolveStreamsFast, verifyMovieCardWeb, verifyingMovieIds]);
+
+  // Worker 5: Wi-Fi Smart Playback Backup Engine
+  // While watching a YouTube video on Wi-Fi, silently backs up a local copy in IndexedDB
+  // so slow/dropped connections or future replays stay 100% smooth without buffering.
+  useEffect(() => {
+    if (!currentMedia || currentMedia.source !== 'YOUTUBE') return;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(currentMedia.id)) return;
+    const net = detectNetworkProfile();
+    if (!net.isWifiOrUnmetered || net.saveData) return;
+
+    let cancelled = false;
+    const targetItem = currentMedia;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const data = await resolveStreamsFast(targetItem.id, 10000, false, 'download');
+          if (cancelled) return;
+          const videoCands = (Array.isArray(data.videoCandidates)
+            ? data.videoCandidates
+            : []) as StreamCandidate[];
+          const progressive = videoCands
+            .filter((c) => c?.url && !isHlsStream(c.url, c.mimeType))
+            .slice(0, 3)
+            .map((c) =>
+              c.url.includes('/api/yt?')
+                ? c.url
+                : buildStreamProxyUrl(c.url, effectiveApiBase, c.uaKey || 'vr'),
+            );
+          if (!progressive.length || cancelled) return;
+          await maybeBackupPlayingVideoOnWifi({
+            item: targetItem,
+            candidateUrls: progressive,
+            onSaved: () => {
+              if (!cancelled) void refreshOfflineRef.current();
+            },
+          });
+        } catch {
+          // silent background Wi-Fi backup
+        }
+      })();
+    }, 5500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentMedia, effectiveApiBase, resolveStreamsFast]);
 
   const handleDownloadGridItem = useCallback((item: MediaItem, format: 'mp4' | 'mp3') => {
     void handleDownloadRef.current(item, format);
@@ -6931,21 +8088,55 @@ export default function App() {
             ? '#22c55e'
             : 'var(--primary)';
 
+  // Auto-float video into a floating mini-player when scrolling away from the active player
+  useEffect(() => {
+    if (!currentMedia || activeTab !== 'EXPLORE' || isMiniPlayer) {
+      setIsScrollFloatingMini(false);
+      return;
+    }
+    const anchor = playerAnchorRef.current;
+    if (!anchor) return;
+    if (anchor.offsetHeight > 120) {
+      setReservedPlayerHeight(anchor.offsetHeight);
+    }
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (!entry.isIntersecting && entry.boundingClientRect.bottom < 80) {
+          if (anchor.offsetHeight > 120) {
+            setReservedPlayerHeight(anchor.offsetHeight);
+          }
+          setIsScrollFloatingMini(true);
+        } else if (entry.isIntersecting && entry.intersectionRatio >= 0.2) {
+          setIsScrollFloatingMini(false);
+        }
+      },
+      {
+        threshold: [0, 0.2, 0.5],
+        rootMargin: '-64px 0px 0px 0px',
+      },
+    );
+    observer.observe(anchor);
+    return () => observer.disconnect();
+  }, [currentMedia?.id, activeTab, isMiniPlayer, playbackMode]);
+
+  const effectiveIsMiniPlayer = isMiniPlayer || isScrollFloatingMini || activeTab !== 'EXPLORE';
+
   const showTopBackBtn =
     !drawerOpen &&
     (isSearchActive ||
       activeTab !== 'EXPLORE' ||
       activeZoneId !== 'explore' ||
-      Boolean(currentMedia && !isMiniPlayer));
+      Boolean(currentMedia && !effectiveIsMiniPlayer));
 
   const handleTopBack = () => {
-    if (currentMedia && !isMiniPlayer) {
-      if (playbackMode === 'MP3') {
-        stopBackgroundPlay();
-      }
-      setCurrentMedia(null);
-      setIsMiniPlayer(false);
-      window.venomElectron?.toggleMiniAlwaysOnTop(false);
+    if (currentMedia && !effectiveIsMiniPlayer) {
+      setIsScrollFloatingMini(false);
+      setIsMiniPlayer(true);
+      window.venomElectron?.toggleMiniAlwaysOnTop(true);
     } else if (isSearchActive) {
       setSearchQuery('');
       setSearchCorrectedQuery('');
@@ -7502,6 +8693,16 @@ export default function App() {
             </div>
           </div>
         )}
+        {activeTab !== 'OFFLINE' && (
+          <ActiveDownloadMiniBar
+            tasks={downloadQueue}
+            language={language}
+            onOpenQueue={() => setActiveTab('OFFLINE')}
+            onPause={pauseDownload}
+            onResume={resumeDownload}
+            onCancel={cancelDownload}
+          />
+        )}
         {statusBanner && (
           <div className="status-banner" role="status" aria-live="polite">
             <div className="status-banner-content">
@@ -7639,6 +8840,138 @@ export default function App() {
             </div>
           )}
 
+        {currentMedia && (
+          <div
+            ref={playerAnchorRef}
+            style={{
+              width: '100%',
+              flexShrink: 0,
+              minHeight:
+                isScrollFloatingMini && !isMiniPlayer && activeTab === 'EXPLORE' && reservedPlayerHeight > 0
+                  ? `${reservedPlayerHeight}px`
+                  : undefined,
+            }}
+          >
+            <PlayerHost
+              media={currentMedia}
+              playbackMode={playbackMode}
+              bgPlayback={bgPlayback}
+              features={adminConfig.features}
+              safety={safety}
+              language={language}
+              apiBase={apiBase}
+              customAiTrainingNotes={adminConfig.customAiTrainingNotes}
+              sponsorSegments={sponsorSegments}
+              autoDub={autoDub}
+              mirrorProbeStatus={mirrorProbeStatus}
+              movieVerification={movieVerifications[currentMedia.id]}
+              onMovieVerificationReady={(res) =>
+                setMovieVerifications((prev) => ({ ...prev, [res.videoId]: res }))
+              }
+              isReportedFake={Boolean(reportedFakeVideoIds[currentMedia.id])}
+              onReportFake={setReportFakeTarget}
+              onSwitchPlaybackMode={switchPlaybackMode}
+              onToggleMp3PlayPause={toggleBackgroundPlayPause}
+              onSeekMp3={seekMp3}
+              onSelectDubLang={(lang) => generateAutoDub(currentMedia, lang)}
+              onSelectDubVoiceGender={(gender) => {
+                setAutoDub((prev) => ({
+                  ...prev,
+                  voiceGender: gender,
+                  cues: prev.cues.map((c, idx) => ({
+                    ...c,
+                    speakerGender: detectCueSpeakerGender(
+                      c.dubbedText || c.originalText || '',
+                      idx,
+                      gender,
+                    ),
+                  })),
+                }));
+                handleUpdateSafety((s) => ({ ...s, dubVoiceGender: gender }));
+              }}
+              onToggleDubMuteOriginal={(mute) =>
+                setAutoDub((prev) => ({ ...prev, muteOriginal: mute }))
+              }
+              onToggleDubSubtitles={(show) =>
+                setAutoDub((prev) => ({ ...prev, showSubtitles: show }))
+              }
+              onToggleDubVoice={(enabled) =>
+                setAutoDub((prev) => ({ ...prev, voiceEnabled: enabled }))
+              }
+              onToggleBilingualCaptions={() =>
+                setSafety((s) => ({ ...s, bilingualCaptions: !s.bilingualCaptions }))
+              }
+              onStartBackgroundPlay={startBackgroundPlay}
+              onCycleFaceBlur={cycleFaceBlur}
+              onToggleWomenFaceBlur={toggleWomenFaceBlur}
+              onToggleMenFaceBlur={toggleMenFaceBlur}
+              onToggleNoiseFilter={() =>
+                setSafety((s) => ({ ...s, noiseFilter: !s.noiseFilter }))
+              }
+              onToggleAutoSponsorSkip={() =>
+                setSafety((s) => ({ ...s, autoSponsorSkip: !s.autoSponsorSkip }))
+              }
+              onUpdateAbLoop={(a, b) => setSafety((s) => ({ ...s, abLoopA: a, abLoopB: b }))}
+              onCycleSpeed={() => {
+                const steps = [0.75, 1, 1.25, 1.5, 2];
+                const next = steps.find((v) => v > safety.playbackSpeed + 0.01) || steps[0];
+                setSafety((s) => ({ ...s, playbackSpeed: next }));
+                if (bgAudioRef.current) {
+                  bgAudioRef.current.playbackRate = next;
+                }
+                try {
+                  ytBgPlayerRef.current?.setPlaybackRate?.(next);
+                } catch {
+                  // ignore
+                }
+              }}
+              onNext={handleNext}
+              onVideoEnded={handleVideoEnded}
+              onRetryDirectStream={handleRetryDirectStream}
+              onDownload={handleDownload}
+              isMinimized={effectiveIsMiniPlayer}
+              onMinimize={() => {
+                setIsScrollFloatingMini(false);
+                setIsMiniPlayer(true);
+                window.venomElectron?.toggleMiniAlwaysOnTop(true);
+              }}
+              onExpand={() => {
+                setIsMiniPlayer(false);
+                setIsScrollFloatingMini(false);
+                setActiveTab('EXPLORE');
+                window.venomElectron?.toggleMiniAlwaysOnTop(false);
+                window.requestAnimationFrame(() => {
+                  if (playerAnchorRef.current) {
+                    playerAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  } else {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                });
+              }}
+              onClose={() => {
+                if (playbackMode === 'MP3') {
+                  stopBackgroundPlay();
+                }
+                setCurrentMedia(null);
+                setIsMiniPlayer(false);
+                setIsScrollFloatingMini(false);
+                setReservedPlayerHeight(0);
+                window.venomElectron?.toggleMiniAlwaysOnTop(false);
+              }}
+              isChannelSubscribed={(safety.subscribedChannels || []).some(
+                (c) => c.toLowerCase() === (currentMedia.channel || '').toLowerCase(),
+              )}
+              onToggleSubscribeChannel={toggleSubscribeChannel}
+              sleepTimerRemainingSec={sleepTimerRemainingSec}
+              sleepTimerEndOfVideo={sleepTimerEndOfVideo}
+              sleepPauseNonce={sleepPauseNonce}
+              onSetSleepTimerMinutes={setSleepTimerMinutes}
+              onSetSleepTimerEndOfVideo={setSleepTimerEndOfVideoMode}
+              onExtendSleepTimer={extendSleepTimerMinutes}
+            />
+          </div>
+        )}
+
         {activeTab === 'EXPLORE' && (
           <>
             {adminConfig.showWelcomeBanner && !welcomeDismissed && !currentMedia && (
@@ -7662,100 +8995,6 @@ export default function App() {
                 >
                   <X size={12} />
                 </button>
-              </div>
-            )}
-
-            {currentMedia && !isMiniPlayer && (
-              <div ref={playerAnchorRef} style={{ width: '100%', flexShrink: 0 }}>
-                <PlayerHost
-                  media={currentMedia}
-                  playbackMode={playbackMode}
-                  bgPlayback={bgPlayback}
-                  features={adminConfig.features}
-                  safety={safety}
-                  language={language}
-                  apiBase={apiBase}
-                  customAiTrainingNotes={adminConfig.customAiTrainingNotes}
-                  sponsorSegments={sponsorSegments}
-                  autoDub={autoDub}
-                  mirrorProbeStatus={mirrorProbeStatus}
-                  movieVerification={movieVerifications[currentMedia.id]}
-                  onMovieVerificationReady={(res) =>
-                    setMovieVerifications((prev) => ({ ...prev, [res.videoId]: res }))
-                  }
-                  onSwitchPlaybackMode={switchPlaybackMode}
-                  onToggleMp3PlayPause={toggleBackgroundPlayPause}
-                  onSeekMp3={seekMp3}
-                  onSelectDubLang={(lang) => generateAutoDub(currentMedia, lang)}
-                  onSelectDubVoiceGender={(gender) => {
-                    setAutoDub((prev) => ({
-                      ...prev,
-                      voiceGender: gender,
-                      cues: prev.cues.map((c, idx) => ({
-                        ...c,
-                        speakerGender: detectCueSpeakerGender(
-                          c.dubbedText || c.originalText || '',
-                          idx,
-                          gender,
-                        ),
-                      })),
-                    }));
-                    handleUpdateSafety((s) => ({ ...s, dubVoiceGender: gender }));
-                  }}
-                  onToggleDubMuteOriginal={(mute) =>
-                    setAutoDub((prev) => ({ ...prev, muteOriginal: mute }))
-                  }
-                  onToggleDubSubtitles={(show) =>
-                    setAutoDub((prev) => ({ ...prev, showSubtitles: show }))
-                  }
-                  onToggleDubVoice={(enabled) =>
-                    setAutoDub((prev) => ({ ...prev, voiceEnabled: enabled }))
-                  }
-                  onToggleBilingualCaptions={() =>
-                    setSafety((s) => ({ ...s, bilingualCaptions: !s.bilingualCaptions }))
-                  }
-                  onStartBackgroundPlay={startBackgroundPlay}
-                  onCycleFaceBlur={cycleFaceBlur}
-                  onToggleWomenFaceBlur={toggleWomenFaceBlur}
-                  onToggleMenFaceBlur={toggleMenFaceBlur}
-                  onToggleAutoSponsorSkip={() =>
-                    setSafety((s) => ({ ...s, autoSponsorSkip: !s.autoSponsorSkip }))
-                  }
-                  onUpdateAbLoop={(a, b) => setSafety((s) => ({ ...s, abLoopA: a, abLoopB: b }))}
-                  onCycleSpeed={() => {
-                    const steps = [0.75, 1, 1.25, 1.5, 2];
-                    const next = steps.find((v) => v > safety.playbackSpeed + 0.01) || steps[0];
-                    setSafety((s) => ({ ...s, playbackSpeed: next }));
-                    if (bgAudioRef.current) {
-                      bgAudioRef.current.playbackRate = next;
-                    }
-                    try {
-                      ytBgPlayerRef.current?.setPlaybackRate?.(next);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  onNext={handleNext}
-                  onVideoEnded={handleVideoEnded}
-                  onRetryDirectStream={handleRetryDirectStream}
-                  onDownload={handleDownload}
-                  onMinimize={() => {
-                    setIsMiniPlayer(true);
-                    window.venomElectron?.toggleMiniAlwaysOnTop(true);
-                  }}
-                  onClose={() => {
-                    if (playbackMode === 'MP3') {
-                      stopBackgroundPlay();
-                    }
-                    setCurrentMedia(null);
-                    setIsMiniPlayer(false);
-                    window.venomElectron?.toggleMiniAlwaysOnTop(false);
-                  }}
-                  isChannelSubscribed={(safety.subscribedChannels || []).some(
-                    (c) => c.toLowerCase() === (currentMedia.channel || '').toLowerCase(),
-                  )}
-                  onToggleSubscribeChannel={toggleSubscribeChannel}
-                />
               </div>
             )}
 
@@ -7884,6 +9123,8 @@ export default function App() {
                   movieVerifications={movieVerifications}
                   verifyingMovieIds={verifyingMovieIds}
                   onVerifyMovie={(item) => void verifyMovieCardWeb(item, false)}
+                  reportedFakeVideoIds={reportedFakeVideoIds}
+                  onReportFake={setReportFakeTarget}
                   blockShorts={safety.blockShorts}
                   onOpenShortsZone={() => handleSelectZoneChip('shorts')}
                   onPlay={handlePlayGridItem}
@@ -7964,6 +9205,14 @@ export default function App() {
                 </h2>
                 <div className="card-meta" style={{ marginTop: 2 }}>
                   Filtered by newest upload timestamp with AI Real vs Fake Title &amp; Thumbnail Verification
+                  {lastLatestMoviesFetchedAt > 0 && (
+                    <span style={{ marginLeft: 8, color: '#94a3b8' }}>
+                      • Smart Refresh synced{' '}
+                      {Math.max(0, Math.floor((Date.now() - lastLatestMoviesFetchedAt) / 60000)) < 1
+                        ? 'just now'
+                        : `${Math.floor((Date.now() - lastLatestMoviesFetchedAt) / 60000)}m ago`}
+                    </span>
+                  )}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -7971,7 +9220,7 @@ export default function App() {
                   type="button"
                   className="mini-btn"
                   disabled={isLoadingLatestMovies}
-                  onClick={() => void loadLatestMoviesCatalog(true)}
+                  onClick={() => void loadLatestMoviesCatalog(true, { ignoreCooldown: true })}
                 >
                   <RefreshCw size={13} /> {isLoadingLatestMovies ? 'Loading…' : 'Refresh Latest'}
                 </button>
@@ -8043,7 +9292,7 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-btn primary"
-                    onClick={() => void loadLatestMoviesCatalog(true)}
+                    onClick={() => void loadLatestMoviesCatalog(true, { ignoreCooldown: true })}
                   >
                     <RefreshCw size={14} /> Fetch Latest Movies
                   </button>
@@ -8061,6 +9310,8 @@ export default function App() {
                 movieVerifications={movieVerifications}
                 verifyingMovieIds={verifyingMovieIds}
                 onVerifyMovie={(item) => void verifyMovieCardWeb(item, false)}
+                reportedFakeVideoIds={reportedFakeVideoIds}
+                onReportFake={setReportFakeTarget}
                 commentAnalyses={commentAnalyses}
                 analyzingCommentIds={analyzingCommentIds}
                 onAnalyzeComments={(item) =>
@@ -8150,6 +9401,87 @@ export default function App() {
                 </button>
               </div>
             ))}
+
+            {watchHistory.length > 0 && (
+              <div className="watch-history-section" data-testid="watch_history_section">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h3 style={{ margin: 0, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={15} /> {t(language, 'watchHistoryTitle')} ({watchHistory.length})
+                  </h3>
+                  <button
+                    className="mini-btn"
+                    onClick={() => {
+                      clearWatchHistory();
+                      setWatchHistory([]);
+                    }}
+                    data-testid="watch_history_clear_btn"
+                  >
+                    <Trash2 size={12} /> {t(language, 'watchHistoryClear')}
+                  </button>
+                </div>
+                {watchHistory.map((entry) => (
+                  <div key={entry.id} className="watch-history-row">
+                    {entry.thumbnailUrl && (
+                      <img
+                        src={entry.thumbnailUrl}
+                        alt={entry.title}
+                        className="watch-history-thumb"
+                        loading="lazy"
+                      />
+                    )}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 13,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {entry.title}
+                      </div>
+                      <div className="card-meta">
+                        {entry.channel}
+                        {entry.durationText ? ` • ${entry.durationText}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      className="mini-btn play"
+                      onClick={() =>
+                        playMedia({
+                          id: entry.id,
+                          title: entry.title,
+                          channel: entry.channel,
+                          thumbnailUrl: entry.thumbnailUrl,
+                          durationSec: entry.durationSec,
+                          durationText: entry.durationText,
+                          viewsText: entry.viewsText,
+                          viewsCount: 0,
+                          uploadedTimestamp: entry.watchedAtMs,
+                          source: entry.source,
+                        })
+                      }
+                    >
+                      <Play size={12} /> Play
+                    </button>
+                    <button
+                      className="mini-btn"
+                      aria-label={`Remove ${entry.title} from history`}
+                      onClick={() => {
+                        setWatchHistory((prev) => {
+                          const next = prev.filter((e) => e.id !== entry.id);
+                          saveWatchHistory(next);
+                          return next;
+                        });
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -8222,7 +9554,7 @@ export default function App() {
                   disabled={!filteredOfflineRecords.length}
                   onClick={() => {
                     const list = shuffleOffline
-                      ? [...filteredOfflineRecords].sort(() => Math.random() - 0.5)
+                      ? fisherYatesShuffle(filteredOfflineRecords)
                       : filteredOfflineRecords;
                     if (!list.length) return;
                     playOfflineRecord(list[0]);
@@ -8240,6 +9572,17 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            <DownloadQueuePanel
+              tasks={downloadQueue}
+              language={language}
+              onPause={pauseDownload}
+              onResume={resumeDownload}
+              onRetry={retryDownload}
+              onCancel={cancelDownload}
+              onClearDone={clearCompletedDownloads}
+              onPlayCompleted={(media) => playMedia(media)}
+            />
 
             {offlineRecords.length > 0 && (
               <div className="chip-row">
@@ -8353,52 +9696,7 @@ export default function App() {
         </footer>
       </main>
 
-      {currentMedia && (isMiniPlayer || activeTab !== 'EXPLORE') && (
-        <div className="mini-player-bar">
-          <div
-            style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
-            onClick={() => {
-              setIsMiniPlayer(false);
-              setActiveTab('EXPLORE');
-              window.venomElectron?.toggleMiniAlwaysOnTop(false);
-            }}
-          >
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {playbackMode === 'MP3' ? `🎵 ${currentMedia.title}` : currentMedia.title}
-            </div>
-            <div className="card-meta">
-              {playbackMode === 'MP3' ? 'MP3 Audio Mode • Tap to open' : 'Tap to expand player'}
-            </div>
-          </div>
-          {playbackMode === 'MP3' && (
-            <button className="mini-btn play" onClick={toggleBackgroundPlayPause}>
-              {bgPlayback.isPlaying ? <Pause size={12} /> : <Play size={12} />}
-            </button>
-          )}
-          <button className="mini-btn play" onClick={handleNext}>
-            Next
-          </button>
-          <button
-            className="mini-btn"
-            onClick={() => {
-              if (playbackMode === 'MP3') stopBackgroundPlay();
-              setCurrentMedia(null);
-              setIsMiniPlayer(false);
-              window.venomElectron?.toggleMiniAlwaysOnTop(false);
-            }}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
+      {/* Persistent live mini-player is now rendered seamlessly by mounted <PlayerHost isMinimized /> above */}
 
       <div
         id="tricka4if-yt-bg-audio-host"
@@ -8545,7 +9843,7 @@ export default function App() {
       />
 
       {bgPlayback.isActive &&
-        !(currentMedia && (isMiniPlayer || activeTab !== 'EXPLORE')) &&
+        !(currentMedia && effectiveIsMiniPlayer) &&
         (!currentMedia || playbackMode !== 'MP3') && (
           <div className="bg-audio-bar">
             <Headphones size={18} color="var(--secondary)" />
@@ -8657,6 +9955,19 @@ export default function App() {
             onClick={() => setActiveTab('OFFLINE')}
           >
             <HardDrive size={16} /> {t(language, 'offline')} ({offlineRecords.length})
+            {(() => {
+              const activeDlCount = downloadQueue.filter(
+                (task) =>
+                  task.status === 'DOWNLOADING' ||
+                  task.status === 'QUEUED' ||
+                  task.status === 'PAUSED',
+              ).length;
+              return activeDlCount > 0 ? (
+                <span className="nav-active-dl-dot" title={`${activeDlCount} active downloads`}>
+                  {activeDlCount}
+                </span>
+              ) : null;
+            })()}
           </button>
         )}
         {adminConfig.features.aiAssistant && (
@@ -8708,7 +10019,7 @@ export default function App() {
         onDeletePlaylist={(id) => setPlaylists((prev) => prev.filter((p) => p.id !== id))}
         onPlayPlaylist={(pl, idx, shuffle) => {
           const ordered = shuffle
-            ? [...pl.items].sort(() => Math.random() - 0.5)
+            ? fisherYatesShuffle(pl.items)
             : pl.items.slice(idx);
           if (!ordered.length) return;
           playMedia(ordered[0]);
@@ -8734,38 +10045,47 @@ export default function App() {
           setShowHiddenController(true);
         }}
         onOpenFullScreenAi={() => setFullScreenAiOpen(true)}
+        sleepTimerRemainingSec={sleepTimerRemainingSec}
+        sleepTimerEndOfVideo={sleepTimerEndOfVideo}
+        onSetSleepTimerMinutes={setSleepTimerMinutes}
+        onSetSleepTimerEndOfVideo={setSleepTimerEndOfVideoMode}
+        onExtendSleepTimer={extendSleepTimerMinutes}
       />
 
-      <FullScreenAiBotModal
-        open={fullScreenAiOpen}
-        userKey={adminSession?.email || 'guest_local'}
-        initialPrompt={fullScreenAiInitialPrompt}
-        apiBase={apiBase}
-        language={language}
-        safety={safety}
-        aiConfig={aiConfig}
-        adminConfig={adminConfig}
-        onClose={() => setFullScreenAiOpen(false)}
-        onClearInitialPrompt={() => setFullScreenAiInitialPrompt('')}
-        onUpdateAiConfig={(cfg) => setAiConfig(cfg)}
-        onPlayMedia={playMedia}
-        onPlayYouTubeId={(videoId, titleHint) => {
-          playMedia({
-            id: videoId,
-            title: titleHint || `YouTube Video (${videoId})`,
-            channel: 'YouTube Verified',
-            durationSec: 0,
-            durationText: '',
-            viewsText: '',
-            viewsCount: 0,
-            uploadedTimestamp: 0,
-            thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-            source: 'YOUTUBE',
-          });
-        }}
-        onDownloadMedia={handleDownload}
-        onAddToPlaylist={handleAddToPlaylistGridItem}
-      />
+      {fullScreenAiOpen && (
+        <Suspense fallback={null}>
+          <FullScreenAiBotModal
+            open={fullScreenAiOpen}
+            userKey={adminSession?.email || 'guest_local'}
+            initialPrompt={fullScreenAiInitialPrompt}
+            apiBase={apiBase}
+            language={language}
+            safety={safety}
+            aiConfig={aiConfig}
+            adminConfig={adminConfig}
+            onClose={() => setFullScreenAiOpen(false)}
+            onClearInitialPrompt={() => setFullScreenAiInitialPrompt('')}
+            onUpdateAiConfig={(cfg) => setAiConfig(cfg)}
+            onPlayMedia={playMedia}
+            onPlayYouTubeId={(videoId, titleHint) => {
+              playMedia({
+                id: videoId,
+                title: titleHint || `YouTube Video (${videoId})`,
+                channel: 'YouTube Verified',
+                durationSec: 0,
+                durationText: '',
+                viewsText: '',
+                viewsCount: 0,
+                uploadedTimestamp: 0,
+                thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+                source: 'YOUTUBE',
+              });
+            }}
+            onDownloadMedia={handleDownload}
+            onAddToPlaylist={handleAddToPlaylistGridItem}
+          />
+        </Suspense>
+      )}
 
       {showHiddenController && (
         <div className="admin-fullpage-overlay">
@@ -9081,89 +10401,97 @@ export default function App() {
                   )}
 
                   <div className="admin-section-card">
-                    {controllerTab === 'health' && (
-                      <AdminHealthPanel
-                        apiBase={apiBase}
-                        cloudflareConfig={cloudflareConfig}
-                        onCloudflareConfigChange={(cfg) => {
-                          setCloudflareConfig(cfg);
-                          updateAdminConfig((prev) => ({
-                            ...prev,
-                            cloudflareWorkerUrl: cfg.workerUrl,
-                            cloudflareEnabled: cfg.enabled,
-                            cloudflareBackupWorkerUrls: cfg.backupWorkerUrls ?? [],
-                          }));
-                          const total = (cfg.workerUrl ? 1 : 0) + (cfg.backupWorkerUrls?.length ?? 0);
-                          setControllerStatus(
-                            cfg.enabled && total > 0
-                              ? `Cloudflare Edge Pool ready (${total} worker${total > 1 ? 's' : ''}). Click Publish to sync Android & Web.`
-                              : 'Cloudflare Edge Relay updated in draft.',
-                          );
-                        }}
-                      />
-                    )}
-
-                    {controllerTab === 'ai' && (
-                      <AdminAiSupportPanel
-                        apiBase={apiBase}
-                        draft={adminConfig}
-                        loginAttempts={adminLoginLogs}
-                        bannedClients={adminBanRecords}
-                        onApplyDraftPatch={(patch, statusNote) => {
-                          updateAdminConfig((prev) => ({ ...prev, ...patch }));
-                          setControllerStatus(statusNote);
-                        }}
-                      />
-                    )}
-
-                    {controllerTab === 'platforms' && (
-                      <AdminPlatformsPanel
-                        draft={adminConfig}
-                        onUpdatePlatform={(platformKey, patch) => {
-                          updateAdminConfig((prev) => {
-                            const current = normalizePlatformControls(prev.platformControls);
-                            return {
+                    <Suspense
+                      fallback={
+                        <div style={{ padding: 18, color: '#94A3B8', fontSize: 13 }}>
+                          Loading admin module...
+                        </div>
+                      }
+                    >
+                      {controllerTab === 'health' && (
+                        <AdminHealthPanel
+                          apiBase={apiBase}
+                          cloudflareConfig={cloudflareConfig}
+                          onCloudflareConfigChange={(cfg) => {
+                            setCloudflareConfig(cfg);
+                            updateAdminConfig((prev) => ({
                               ...prev,
-                              platformControls: {
-                                ...current,
-                                [platformKey]: {
-                                  ...current[platformKey],
-                                  ...patch,
+                              cloudflareWorkerUrl: cfg.workerUrl,
+                              cloudflareEnabled: cfg.enabled,
+                              cloudflareBackupWorkerUrls: cfg.backupWorkerUrls ?? [],
+                            }));
+                            const total = (cfg.workerUrl ? 1 : 0) + (cfg.backupWorkerUrls?.length ?? 0);
+                            setControllerStatus(
+                              cfg.enabled && total > 0
+                                ? `Cloudflare Edge Pool ready (${total} worker${total > 1 ? 's' : ''}). Click Publish to sync Android & Web.`
+                                : 'Cloudflare Edge Relay updated in draft.',
+                            );
+                          }}
+                        />
+                      )}
+
+                      {controllerTab === 'ai' && (
+                        <AdminAiSupportPanel
+                          apiBase={apiBase}
+                          draft={adminConfig}
+                          loginAttempts={adminLoginLogs}
+                          bannedClients={adminBanRecords}
+                          onApplyDraftPatch={(patch, statusNote) => {
+                            updateAdminConfig((prev) => ({ ...prev, ...patch }));
+                            setControllerStatus(statusNote);
+                          }}
+                        />
+                      )}
+
+                      {controllerTab === 'platforms' && (
+                        <AdminPlatformsPanel
+                          draft={adminConfig}
+                          onUpdatePlatform={(platformKey, patch) => {
+                            updateAdminConfig((prev) => {
+                              const current = normalizePlatformControls(prev.platformControls);
+                              return {
+                                ...prev,
+                                platformControls: {
+                                  ...current,
+                                  [platformKey]: {
+                                    ...current[platformKey],
+                                    ...patch,
+                                  },
                                 },
-                              },
-                            };
-                          });
-                        }}
-                      />
-                    )}
+                              };
+                            });
+                          }}
+                        />
+                      )}
 
-                    {controllerTab === 'backups' && (
-                      <AdminBackupsPanel
-                        draft={adminConfig}
-                        isDesktopApp={Boolean(window.venomElectron?.isDesktopApp)}
-                        onRestoreDraft={(restored, sourceLabel) => {
-                          updateAdminConfig(() => restored);
-                          setControllerStatus(
-                            `Restored "${sourceLabel}" into draft. Click Publish All Changes to deploy live.`,
-                          );
-                        }}
-                      />
-                    )}
+                      {controllerTab === 'backups' && (
+                        <AdminBackupsPanel
+                          draft={adminConfig}
+                          isDesktopApp={Boolean(window.venomElectron?.isDesktopApp)}
+                          onRestoreDraft={(restored, sourceLabel) => {
+                            updateAdminConfig(() => restored);
+                            setControllerStatus(
+                              `Restored "${sourceLabel}" into draft. Click Publish All Changes to deploy live.`,
+                            );
+                          }}
+                        />
+                      )}
 
-                    {controllerTab === 'access' && (
-                      <AdminAccessPanel
-                        apiBase={apiBase}
-                        adminConfig={adminConfig}
-                        adminSession={adminSession}
-                        onAdminSessionChange={(session) => {
-                          setAdminSession(session);
-                          setControllerUnlocked(Boolean(session?.emailVerified));
-                        }}
-                        onUpdateAdminConfig={updateAdminConfig}
-                        onStatus={setControllerStatus}
-                        onBanListChanged={() => setBanCheckVersion((v) => v + 1)}
-                      />
-                    )}
+                      {controllerTab === 'access' && (
+                        <AdminAccessPanel
+                          apiBase={apiBase}
+                          adminConfig={adminConfig}
+                          adminSession={adminSession}
+                          onAdminSessionChange={(session) => {
+                            setAdminSession(session);
+                            setControllerUnlocked(Boolean(session?.emailVerified));
+                          }}
+                          onUpdateAdminConfig={updateAdminConfig}
+                          onStatus={setControllerStatus}
+                          onBanListChanged={() => setBanCheckVersion((v) => v + 1)}
+                        />
+                      )}
+                    </Suspense>
 
                 {controllerTab === 'brand' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -9920,6 +11248,19 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {reportFakeTarget && (
+        <Suspense fallback={null}>
+          <CommunityFakeReportModal
+            item={reportFakeTarget}
+            appLanguage={language}
+            movieVerification={movieVerifications[reportFakeTarget.id]}
+            onClose={() => setReportFakeTarget(null)}
+            onSubmitted={handleCommunityFakeReportSubmitted}
+            onTriggerReAudit={(item) => void verifyMovieCardWeb(item, true)}
+          />
+        </Suspense>
       )}
 
       {safety.eyeWarmth > 0.01 && (

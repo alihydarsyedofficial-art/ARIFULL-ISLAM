@@ -307,6 +307,14 @@ export function getFirebaseAppInstance(): FirebaseApp {
   return getFirebaseClients().app;
 }
 
+export function getFirebaseDbInstance(): Firestore {
+  return getFirebaseClients().db;
+}
+
+export function getFirebaseAuthInstance(): Auth {
+  return getFirebaseClients().auth;
+}
+
 function formatFirebaseAuthError(err: unknown, fallbackMessage: string): Error {
   const code =
     typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';

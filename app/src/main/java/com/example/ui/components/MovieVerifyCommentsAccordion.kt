@@ -29,12 +29,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
+import com.example.model.ChannelTrustStatus
 import com.example.model.MovieVerificationState
 import com.example.model.MovieVerifyVerdict
 
@@ -75,6 +79,8 @@ fun MovieVerifyCommentsAccordion(
     appLanguage: AppLanguage,
     onToggleExpanded: () -> Unit,
     onRequestVerify: () -> Unit,
+    isReportedFake: Boolean = false,
+    onReportFake: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val matchesCurrent = state.videoId == currentVideoId
@@ -323,11 +329,54 @@ fun MovieVerifyCommentsAccordion(
                             }
                         }
 
+                        // Flagged Fake Uploader Channel Alert Box (72h Channel Account Audit)
+                        val chRep = state.channelReputation
+                        if (chRep != null && (chRep.status == ChannelTrustStatus.FAKE_UPLOADER_CHANNEL || chRep.status == ChannelTrustStatus.SUSPICIOUS)) {
+                            val isFlaggedFakeCh = chRep.status == ChannelTrustStatus.FAKE_UPLOADER_CHANNEL
+                            val chColor = if (isFlaggedFakeCh) nonVerifiedColor else Color(0xFFD97706)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = chColor.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, chColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .testTag("fake_uploader_channel_alert")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFlaggedFakeCh) {
+                                            "🚫 FLAGGED FAKE UPLOADER CHANNEL (ফেক চ্যানেল)"
+                                        } else {
+                                            "⚠ SUSPICIOUS UPLOADER ACCOUNT"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = chColor
+                                    )
+                                    Text(
+                                        text = "${chRep.channelName} • ${chRep.fakeUploadCount} fake upload(s) flagged • 72h channel audit",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (chRep.reasons.isNotEmpty()) {
+                                        Text(
+                                            text = chRep.reasons.first(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Thumbnail, Web & Comment Signal Breakdown
                         if (state.thumbnailMatchSummary.isNotBlank()) {
                             VerifyInfoRow(
                                 icon = Icons.Filled.RemoveRedEye,
-                                label = "Thumbnail Check",
+                                label = "4-Frame Thumbnail vs Inside-Video Check",
                                 body = state.thumbnailMatchSummary,
                                 tint = accentColor
                             )
@@ -353,6 +402,41 @@ fun MovieVerifyCommentsAccordion(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (state.fromCloudCache) {
+                                MiniStatChip(
+                                    text = "☁ Global Cloud Cache",
+                                    tint = Color(0xFF0EA5E9)
+                                )
+                            }
+                            if (state.communityFlagged || state.communityFakeReports > 0 || isReportedFake) {
+                                val reportCount = state.communityFakeReports.coerceAtLeast(if (isReportedFake) 1 else 0)
+                                MiniStatChip(
+                                    text = if (state.communityFlagged || reportCount >= 3) {
+                                        "🚩 Community Flagged ($reportCount)"
+                                    } else {
+                                        "🚩 $reportCount Community Report${if (reportCount == 1) "" else "s"}"
+                                    },
+                                    tint = Color(0xFFEA580C)
+                                )
+                            }
+                            if (state.heroMismatchDetected || state.thumbnailVsVideoMismatch) {
+                                MiniStatChip(
+                                    text = "⚠ Hero / Inside-Video Mismatch",
+                                    tint = nonVerifiedColor
+                                )
+                            }
+                            if (state.isNonMovieBlogOrVlog) {
+                                MiniStatChip(
+                                    text = "⚠ Non-Movie Vlog/Blog Detected",
+                                    tint = Color(0xFFD97706)
+                                )
+                            }
+                            if (state.inVideoFramesChecked > 0) {
+                                MiniStatChip(
+                                    text = "${state.inVideoFramesChecked} In-Video Frames • 72h Cache",
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
                             MiniStatChip(
                                 text = "${state.comments.size} Comments Analyzed",
                                 tint = MaterialTheme.colorScheme.primary
@@ -470,6 +554,33 @@ fun MovieVerifyCommentsAccordion(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Re-Verify Title, Thumbnail & Comments")
                         }
+                        if (onReportFake != null) {
+                            val reportLabel = when {
+                                isReportedFake && appLanguage == AppLanguage.BN -> "ফেক রিপোর্ট করা হয়েছে ✓ (পুনরায় দেখুন)"
+                                isReportedFake -> "Reported Fake ✓ (View / Re-Audit)"
+                                appLanguage == AppLanguage.BN -> "ফেক মুভি / চ্যানেল রিপোর্ট করুন"
+                                appLanguage == AppLanguage.HI -> "फेक मूवी / चैनल रिपोर्ट करें"
+                                else -> "Report Fake Movie / Channel"
+                            }
+                            OutlinedButton(
+                                onClick = onReportFake,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = nonVerifiedColor
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("movie_report_fake_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Flag,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(reportLabel)
+                            }
+                        }
                     } else {
                         OutlinedButton(
                             onClick = onRequestVerify,
@@ -485,6 +596,33 @@ fun MovieVerifyCommentsAccordion(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Analyze Comments & Verify Real Movie Title")
+                        }
+                        if (onReportFake != null) {
+                            val reportLabel = when {
+                                isReportedFake && appLanguage == AppLanguage.BN -> "ফেক রিপোর্ট করা হয়েছে ✓"
+                                isReportedFake -> "Reported Fake ✓"
+                                appLanguage == AppLanguage.BN -> "ফেক মুভি / চ্যানেল রিপোর্ট করুন"
+                                appLanguage == AppLanguage.HI -> "फेक मूवी / चैनल रिपोर्ट करें"
+                                else -> "Report Fake Movie / Channel"
+                            }
+                            OutlinedButton(
+                                onClick = onReportFake,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = nonVerifiedColor
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("movie_report_fake_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Flag,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(reportLabel)
+                            }
                         }
                     }
                 }

@@ -9,6 +9,8 @@ import com.example.BuildConfig
 import com.example.data.AiAssistantClient
 import com.example.data.AppDatabase
 import com.example.data.AppUpdateService
+import com.example.data.DownloadControlSignal
+import com.example.data.DownloadQueuePersistenceStore
 import com.example.data.MediaApiClient
 import com.example.data.MovieAuthenticityService
 import com.example.data.OfflineMediaEntity
@@ -27,8 +29,11 @@ import com.example.model.AppLanguage
 import com.example.model.AppUpdateState
 import com.example.model.AutoDubState
 import com.example.model.BackgroundPlaybackState
+import com.example.model.CommunityFakeReasonCode
 import com.example.model.CountryFilter
 import com.example.model.DownloadQuality
+import com.example.model.DownloadQueueTask
+import com.example.model.DownloadTaskStatus
 import com.example.model.DubVoiceGender
 import com.example.model.DubbingLanguage
 import com.example.model.DurationFilter
@@ -104,13 +109,18 @@ data class TubeUiState(
     val statusBanner: String? = null,
     val lastDownloadedMedia: MediaItem? = null,
     val isDownloading: Boolean = false,
+    val downloadQueue: List<DownloadQueueTask> = emptyList(),
     val selectedPlaylistId: Long? = null,
     val addToPlaylistTarget: MediaItem? = null,
     val sleepTimerRemainingSec: Int? = null,
+    val sleepTimerEndOfVideo: Boolean = false,
+    val sleepTimerPauseTick: Long = 0L,
     val autoDubState: AutoDubState = AutoDubState(),
     val videoSummaryState: VideoSummaryState = VideoSummaryState(),
     val movieVerificationState: MovieVerificationState = MovieVerificationState(),
     val cardVerifications: Map<String, MovieVerificationState> = emptyMap(),
+    val reportedFakeVideoIds: Set<String> = emptySet(),
+    val reportFakeTarget: MediaItem? = null,
     val aiMessages: List<AiChatMessage> = emptyList(),
     val isAiLoading: Boolean = false,
     val aiError: String? = null,
@@ -333,10 +343,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val geminiDubService = GeminiAiService()
     private val appUpdateService = AppUpdateService()
     private val userAiMemoryStore = UserAiMemoryStore(application)
-    private val movieAuthenticityService = MovieAuthenticityService()
+    private val movieAuthenticityService = MovieAuthenticityService(application)
     private val videoSummaryCache = ConcurrentHashMap<String, VideoSummaryState>()
     private val movieVerificationCache = ConcurrentHashMap<String, MovieVerificationState>()
     private val discoveredLatestMoviesNatok = java.util.Collections.synchronizedMap(LinkedHashMap<String, MediaItem>())
+    private val wifiBackedUpIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
+    private val activeDownloadControls = ConcurrentHashMap<String, DownloadControlSignal>()
+    private val maxConcurrentDownloads = 2
 
     val mediaApiClient: MediaApiClient get() = mediaApi
     val freeAiClient: AiAssistantClient get() = aiClient
@@ -416,6 +430,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private var directStreamJob: Job? = null
     private var startupWarmupJob: Job? = null
     private var feedPrefetchJob: Job? = null
+    private var wifiBackupJob: Job? = null
+    private var lastNewMoviesFetchAtMs: Long = 0L
     private var activeDirectStreamVideoId: String? = null
     private var dismissedUpdateVersion: String? = null
     private var lastBackgroundMedia: MediaItem? = null
@@ -452,6 +468,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         hydrateCachedExploreFeed()
+        hydratePersistedDownloadQueue()
         startBackgroundStartupPrewarm()
         loadExploreFeed()
         startPeriodicUpdateChecks()
@@ -491,17 +508,52 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun hydratePersistedDownloadQueue() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val restored = DownloadQueuePersistenceStore.restoreQueueAndCleanupOrphans(getApplication())
+            if (restored.isNotEmpty()) {
+                _uiState.update { state ->
+                    val existingIds = state.downloadQueue.map { it.taskId }.toSet()
+                    val merged = state.downloadQueue + restored.filterNot { it.taskId in existingIds }
+                    state.copy(downloadQueue = merged)
+                }
+            }
+        }
+    }
+
+    private fun persistDownloadQueueAsync(snapshot: List<DownloadQueueTask>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            DownloadQueuePersistenceStore.saveQueue(getApplication(), snapshot)
+        }
+    }
+
     /**
-     * Heavy pre-login background processing: runs immediately at app startup BEFORE the user logs in,
-     * warming up streaming mirrors, discovering free zero-key AI providers, hydrating per-user AI memory
-     * and unlimited chat history so the app opens and responds smoothly without lag.
+     * 5-Worker Silent Background Bootstrap: runs immediately on app startup/install BEFORE login,
+     * executing 5 concurrent workers (1: Memory + 72h Forensic Audit Cache hydration, 2: CDN & Network
+     * mirror warmup, 3: Zero-key AI pool warmup, 4: YouTube CDN/thumbnail connection pool warmup,
+     * 5: Background 72h forensic pre-audit of cached movies) so playback & UI open instantaneously.
      */
     private fun startBackgroundStartupPrewarm() {
         startupWarmupJob?.cancel()
         startupWarmupJob = viewModelScope.launch(Dispatchers.IO) {
             coroutineScope {
-                val memoryTask = async {
+                val worker1MemoryAndAuditCache = async {
                     runCatching {
+                        val cachedAudits = movieAuthenticityService.getAllCachedVerifications()
+                        val reportedIds = movieAuthenticityService.getReportedFakeVideoIds()
+                        if (cachedAudits.isNotEmpty() || reportedIds.isNotEmpty()) {
+                            if (cachedAudits.isNotEmpty()) {
+                                movieVerificationCache.putAll(cachedAudits)
+                            }
+                            _uiState.update { state ->
+                                val merged = state.cardVerifications.toMutableMap()
+                                merged.putAll(cachedAudits)
+                                state.copy(
+                                    cardVerifications = merged,
+                                    reportedFakeVideoIds = state.reportedFakeVideoIds + reportedIds
+                                )
+                            }
+                        }
                         val profile = userAiMemoryStore.hydrate()
                         _userAiMemory.value = profile
                         _dailyAiUsedCount.value = userAiMemoryStore.getDailyAiUsedCount()
@@ -514,15 +566,34 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                val networkTask = async {
+                val worker2NetworkMirrors = async {
                     runCatching { mediaApi.warmUpStartupNetwork() }
                 }
-                val aiPoolTask = async {
+                val worker3AiPool = async {
                     runCatching { aiClient.warmUpZeroKeyModels() }
                 }
-                memoryTask.await()
-                networkTask.await()
-                aiPoolTask.await()
+                val worker4CdnAndThumbs = async {
+                    runCatching {
+                        val cachedThumbs = _uiState.value.rawFeed.take(8).map { it.thumbnailUrl }
+                        mediaApi.prewarmCdnAndThumbnails(cachedThumbs)
+                    }
+                }
+                val worker5ForensicMoviePreAudit = async {
+                    runCatching {
+                        delay(1200L)
+                        val candidates = _uiState.value.rawFeed
+                            .filter { ZoneCatalog.isLatestMovieOrNatok(it) && !movieVerificationCache.containsKey(it.id) }
+                            .take(3)
+                        if (candidates.isNotEmpty()) {
+                            autoVerifyTopNewMoviesInBackground(candidates)
+                        }
+                    }
+                }
+                worker1MemoryAndAuditCache.await()
+                worker2NetworkMirrors.await()
+                worker3AiPool.await()
+                worker4CdnAndThumbs.await()
+                worker5ForensicMoviePreAudit.await()
             }
             _preLoginWarmupReady.value = true
         }
@@ -1296,6 +1367,22 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Foreground-only Smart Refresh for Latest Movies (new_movies) zone:
+     * Uses a timestamped last-fetch cooldown (3 minutes) to prevent redundant API calls.
+     */
+    fun smartRefreshNewMoviesIfStale(cooldownMs: Long = 180_000L) {
+        val state = _uiState.value
+        val effectiveZoneId = safetySettings.value.lockedCategoryId.trim().ifBlank { state.activeZoneId }
+        if (state.isSearchActive || effectiveZoneId != "new_movies") return
+        if (state.isLoadingFeed) return
+        val now = System.currentTimeMillis()
+        if (lastNewMoviesFetchAtMs > 0L && (now - lastNewMoviesFetchAtMs) < cooldownMs) {
+            return
+        }
+        refreshFeed()
+    }
+
     fun refreshFeed() {
         val state = _uiState.value
         val q = state.searchQuery.trim()
@@ -1607,8 +1694,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 )
             }
-            if (isZoneBrowse && _uiState.value.activeZoneId == "new_movies" && finalFeedItems.isNotEmpty()) {
-                autoVerifyTopNewMoviesInBackground(finalFeedItems.take(4))
+            if (isZoneBrowse && _uiState.value.activeZoneId == "new_movies") {
+                lastNewMoviesFetchAtMs = System.currentTimeMillis()
+                if (finalFeedItems.isNotEmpty()) {
+                    autoVerifyTopNewMoviesInBackground(finalFeedItems.take(4))
+                }
             }
         }
     }
@@ -1779,14 +1869,46 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun setSleepTimerMinutes(minutes: Int) {
         sleepTimerJob?.cancel()
         if (minutes <= 0) {
-            _uiState.update { it.copy(sleepTimerRemainingSec = null, statusBanner = "Sleep Timer turned off.") }
+            _uiState.update {
+                it.copy(
+                    sleepTimerRemainingSec = null,
+                    sleepTimerEndOfVideo = false,
+                    statusBanner = "Sleep Timer turned off."
+                )
+            }
             return
         }
-        val totalSec = minutes * 60
+        startSleepTimerCountdown(minutes * 60, "Sleep Timer set for $minutes min.")
+    }
+
+    fun setSleepTimerEndOfVideo(enabled: Boolean) {
+        sleepTimerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                sleepTimerRemainingSec = null,
+                sleepTimerEndOfVideo = enabled,
+                statusBanner = if (enabled) {
+                    "Sleep Timer: will pause at the end of this video."
+                } else {
+                    "Sleep Timer turned off."
+                }
+            )
+        }
+    }
+
+    fun extendSleepTimerMinutes(extraMinutes: Int = 5) {
+        val current = _uiState.value.sleepTimerRemainingSec ?: 0
+        val nextTotal = (current + extraMinutes * 60).coerceAtLeast(60)
+        startSleepTimerCountdown(nextTotal, "Sleep Timer extended (+$extraMinutes min).")
+    }
+
+    private fun startSleepTimerCountdown(totalSec: Int, banner: String) {
+        sleepTimerJob?.cancel()
         _uiState.update {
             it.copy(
                 sleepTimerRemainingSec = totalSec,
-                statusBanner = "Sleep Timer set for $minutes min."
+                sleepTimerEndOfVideo = false,
+                statusBanner = banner
             )
         }
         sleepTimerJob = viewModelScope.launch {
@@ -1796,13 +1918,15 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 remaining--
                 _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
             }
-            BackgroundAudioController.stop(getApplication())
+            if (BackgroundAudioController.state.value.isPlaying) {
+                BackgroundAudioController.togglePlayPause(getApplication())
+            }
             _uiState.update {
                 it.copy(
                     sleepTimerRemainingSec = null,
-                    currentMedia = null,
-                    isMiniPlayer = false,
-                    statusBanner = "Sleep Timer finished — playback stopped."
+                    sleepTimerEndOfVideo = false,
+                    sleepTimerPauseTick = System.nanoTime(),
+                    statusBanner = "Sleep Timer finished — playback paused."
                 )
             }
         }
@@ -1872,6 +1996,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             movieVerifyJob?.cancel()
             directStreamJob?.cancel()
             activeDirectStreamVideoId = null
+            lastKnownPlaybackPositionMs = item.startPositionMs.coerceAtLeast(0L)
+            lastKnownForegroundPlaying = false
         }
         recordWatchHistory(item)
         _uiState.update {
@@ -1925,6 +2051,44 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             // Silently resolve direct/cloud/mirror stream in background (0ms hit when pre-cached).
             if (item.source == MediaSource.YOUTUBE) {
                 retryDirectStream(item, silent = true, fastStartup = true)
+                scheduleWifiSmartPlaybackBackup(item)
+            }
+        }
+    }
+
+    /**
+     * Wi-Fi Smart Playback Backup: when watching a YouTube video on unmetered Wi-Fi,
+     * waits 6 seconds to confirm active viewing and silently buffers a local offline backup copy
+     * so playback stays uninterrupted on network drops or future replays.
+     */
+    private fun scheduleWifiSmartPlaybackBackup(item: MediaItem) {
+        wifiBackupJob?.cancel()
+        if (item.source != MediaSource.YOUTUBE || !UrlSecurity.isValidYouTubeId(item.id)) return
+        if (item.durationText.equals("LIVE", ignoreCase = true)) return
+        if (item.durationSec > 5400L) return // skip ultra-long 90m+ streams from auto background backup
+        if (wifiBackedUpIds.contains(item.id)) return
+        if (offlineMedia.value.any { it.id == item.id }) return
+
+        wifiBackupJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(6_000L)
+            if (_uiState.value.currentMedia?.id != item.id) return@launch
+            if (_uiState.value.isDownloading) return@launch
+            val appCtx = getApplication<Application>()
+            if (!mediaApi.isUnmeteredWifi(appCtx)) return@launch
+            if (offlineMedia.value.any { it.id == item.id }) return@launch
+            wifiBackedUpIds.add(item.id)
+            runCatching {
+                val backupRes = mediaApi.downloadMedia(
+                    context = appCtx,
+                    item = item,
+                    format = "mp4",
+                    destination = com.example.model.DownloadDestination.OFFLINE_APP,
+                    quality = DownloadQuality.SD_360,
+                    onProgress = { /* silent background Wi-Fi backup */ }
+                )
+                if (backupRes.ok && backupRes.offlineEntity != null) {
+                    offlineRepo.saveEntity(backupRes.offlineEntity)
+                }
             }
         }
     }
@@ -2424,6 +2588,21 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onVideoEnded() {
         val state = _uiState.value
+        if (state.sleepTimerEndOfVideo) {
+            sleepTimerJob?.cancel()
+            if (BackgroundAudioController.state.value.isPlaying) {
+                BackgroundAudioController.togglePlayPause(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    sleepTimerRemainingSec = null,
+                    sleepTimerEndOfVideo = false,
+                    sleepTimerPauseTick = System.nanoTime(),
+                    statusBanner = "Sleep Timer: paused at end of video."
+                )
+            }
+            return
+        }
         val current = state.currentMedia
         val visibleFeed = getFilteredFeed()
         if (safetySettings.value.autoQueue && current?.source != MediaSource.OFFLINE_LOCAL && visibleFeed.isNotEmpty()) {
@@ -2714,9 +2893,18 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        fun trustRank(item: MediaItem): Int {
+            val audit = movieVerificationCache[item.id]
+            val chRep = audit?.channelReputation ?: movieAuthenticityService.getChannelReputation(item.channel)
+            if (chRep?.status == com.example.model.ChannelTrustStatus.FAKE_UPLOADER_CHANNEL) return -3
+            if (audit?.verdict == MovieVerifyVerdict.NON_VERIFIED_FAKE || audit?.isNonMovieBlogOrVlog == true) return -2
+            if (audit?.verdict == MovieVerifyVerdict.VERIFIED_REAL) return 3
+            return 0
+        }
         return merged.values
             .sortedWith(
-                compareByDescending<MediaItem> { it.uploadedTimestamp }
+                compareByDescending<MediaItem> { trustRank(it) }
+                    .thenByDescending { it.uploadedTimestamp }
                     .thenByDescending { it.authenticityScore }
             )
     }
@@ -2800,7 +2988,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val res = movieAuthenticityService.verifyMovieAuthenticity(media, safetySettings.value.appLanguage)
+                val res = movieAuthenticityService.verifyMovieAuthenticity(
+                    item = media,
+                    language = safetySettings.value.appLanguage,
+                    forceRefresh = forceRefresh
+                )
                 movieVerificationCache[media.id] = res
                 _uiState.update { state ->
                     val nextMap = state.cardVerifications.toMutableMap()
@@ -2833,29 +3025,43 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun verifyCardMovie(item: MediaItem) {
-        val cached = movieVerificationCache[item.id]
-        if (cached != null && cached.verdict != MovieVerifyVerdict.UNKNOWN && !cached.isLoading) {
-            _uiState.update { state ->
-                val nextMap = state.cardVerifications.toMutableMap()
-                nextMap[item.id] = cached
-                state.copy(cardVerifications = nextMap)
+    fun verifyCardMovie(item: MediaItem, forceRefresh: Boolean = false) {
+        if (!forceRefresh) {
+            val cached = movieVerificationCache[item.id]
+            if (cached != null && cached.verdict != MovieVerifyVerdict.UNKNOWN && !cached.isLoading) {
+                _uiState.update { state ->
+                    val nextMap = state.cardVerifications.toMutableMap()
+                    nextMap[item.id] = cached
+                    state.copy(cardVerifications = nextMap)
+                }
+                return
             }
-            return
         }
         _uiState.update { state ->
             val nextMap = state.cardVerifications.toMutableMap()
-            nextMap[item.id] = MovieVerificationState(videoId = item.id, isLoading = true)
+            val prev = nextMap[item.id]
+            nextMap[item.id] = (prev ?: MovieVerificationState(videoId = item.id)).copy(isLoading = true)
             state.copy(cardVerifications = nextMap)
         }
         viewModelScope.launch {
             try {
-                val res = movieAuthenticityService.verifyMovieAuthenticity(item, safetySettings.value.appLanguage)
+                val res = movieAuthenticityService.verifyMovieAuthenticity(
+                    item = item,
+                    language = safetySettings.value.appLanguage,
+                    forceRefresh = forceRefresh
+                )
                 movieVerificationCache[item.id] = res
                 _uiState.update { state ->
                     val nextMap = state.cardVerifications.toMutableMap()
                     nextMap[item.id] = res
-                    state.copy(cardVerifications = nextMap)
+                    state.copy(
+                        cardVerifications = nextMap,
+                        movieVerificationState = if (state.currentMedia?.id == item.id) {
+                            res.copy(isExpanded = state.movieVerificationState.isExpanded, isLoading = false, error = null)
+                        } else {
+                            state.movieVerificationState
+                        }
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2865,6 +3071,74 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     nextMap.remove(item.id)
                     state.copy(cardVerifications = nextMap)
                 }
+            }
+        }
+    }
+
+    fun openReportFakeDialog(item: MediaItem) {
+        _uiState.update { it.copy(reportFakeTarget = item) }
+    }
+
+    fun dismissReportFakeDialog() {
+        _uiState.update { it.copy(reportFakeTarget = null) }
+    }
+
+    fun submitCommunityFakeReport(
+        item: MediaItem,
+        reasonCode: CommunityFakeReasonCode,
+        note: String,
+        runReAuditNow: Boolean
+    ) {
+        viewModelScope.launch {
+            val res = movieAuthenticityService.submitCommunityFakeReport(
+                item = item,
+                reasonCode = reasonCode,
+                note = note
+            )
+            if (!res.ok) {
+                _uiState.update {
+                    it.copy(
+                        reportFakeTarget = null,
+                        statusBanner = res.error ?: "Could not submit fake report right now."
+                    )
+                }
+                return@launch
+            }
+            val reasonSummary = "Viewer reported (${reasonCode.name.lowercase().replace('_', ' ')})."
+            val patched = movieAuthenticityService.patchCachedMovieCommunityReport(
+                item = item,
+                communityFakeReports = res.communityFakeReports,
+                communityFlagged = res.communityFlagged,
+                channelStatus = res.channelStatus,
+                reasonSummary = reasonSummary
+            )
+            movieVerificationCache[item.id] = patched
+            val shouldReAudit = res.communityFlagged || runReAuditNow
+            val bannerText = when {
+                res.communityFlagged ->
+                    "Community Flagged (${res.communityFakeReports} reports): starting automatic AI forensic re-audit…"
+                shouldReAudit ->
+                    "Fake report saved — running fresh AI forensic re-audit…"
+                else ->
+                    "Fake report recorded for \"${item.title.take(44)}\"."
+            }
+            _uiState.update { state ->
+                val nextMap = state.cardVerifications.toMutableMap()
+                nextMap[item.id] = patched
+                state.copy(
+                    reportFakeTarget = null,
+                    reportedFakeVideoIds = state.reportedFakeVideoIds + item.id,
+                    cardVerifications = nextMap,
+                    movieVerificationState = if (state.currentMedia?.id == item.id) {
+                        patched.copy(isExpanded = state.movieVerificationState.isExpanded, isLoading = false, error = null)
+                    } else {
+                        state.movieVerificationState
+                    },
+                    statusBanner = bannerText
+                )
+            }
+            if (shouldReAudit) {
+                verifyCardMovie(item, forceRefresh = true)
             }
         }
     }
@@ -3074,6 +3348,28 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                if (
+                    silent &&
+                    fastStartup &&
+                    lastKnownForegroundPlaying &&
+                    lastKnownPlaybackPositionMs > 2500L &&
+                    !safetySettings.value.faceBlurMode.needsFaceDetection
+                ) {
+                    // Video is already smoothly playing in YouTubeWebPlayer; do NOT hijack & reset it mid-playback
+                    _uiState.update {
+                        it.copy(
+                            isDirectStreamLoading = false,
+                            mirrorProbeStatus = com.example.data.MirrorProbeStatus()
+                        )
+                    }
+                    return@launch
+                }
+
+                val liveResumeMs = maxOf(
+                    media.startPositionMs,
+                    if (_uiState.value.currentMedia?.id == media.id) lastKnownPlaybackPositionMs else 0L
+                )
+
                 if (probedVideoPrimary != null) {
                     val allUrls = (listOf(probedVideoPrimary) + streams.videoCandidates.map { c -> c.url })
                         .distinct()
@@ -3090,7 +3386,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                                 audioUrl = streams.audioUrl,
                                 streamCandidates = allUrls,
                                 streamUserAgents = allUas,
-                                startPositionMs = media.startPositionMs
+                                startPositionMs = liveResumeMs
                             ),
                             directStreamFailedVideoId = null,
                             isDirectStreamLoading = false,
@@ -3120,7 +3416,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         audioUrl = streams.audioUrl,
                         streamCandidates = streams.audioCandidates.map { c -> c.url },
                         streamUserAgents = streams.audioCandidates.map { c -> c.userAgent },
-                        startPositionMs = media.startPositionMs
+                        startPositionMs = liveResumeMs
                     )
                     _uiState.update {
                         it.copy(
@@ -3174,142 +3470,448 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(shuffleOffline = !it.shuffleOffline) }
     }
 
-    fun downloadMedia(item: MediaItem, format: String) {
-        viewModelScope.launch {
-            val quality = safetySettings.value.downloadQuality
-            val wantAudio = format.equals("mp3", ignoreCase = true)
-            val label = if (wantAudio) "Audio" else quality.label
-            val shortTitle = item.title.take(30)
-
-            // Reuse already-working stream URLs from the item or active player when downloading the playing video
-            val active = _uiState.value.currentMedia
-            val sources = buildList {
-                add(item)
-                if (active != null && active.id == item.id && active !== item) add(active)
-            }
-            val preResolved = mutableListOf<com.example.data.StreamCandidate>()
-            val seen = HashSet<String>()
-            for (src in sources) {
-                if (wantAudio) {
-                    val audioUrl = src.audioUrl
-                    if (!audioUrl.isNullOrBlank() &&
-                        audioUrl.startsWith("https://") &&
-                        !DownloadFormatResolver.isHlsCandidate(audioUrl, null) &&
-                        DownloadFormatResolver.isAudioCandidate(
-                            audioUrl,
-                            DownloadFormatResolver.inferMimeFromUrl(audioUrl),
-                            true
-                        ) &&
-                        seen.add(audioUrl)
+    private fun collectPreResolvedCandidates(
+        item: MediaItem,
+        wantAudio: Boolean,
+        quality: DownloadQuality
+    ): List<com.example.data.StreamCandidate> {
+        val active = _uiState.value.currentMedia
+        val sources = buildList {
+            add(item)
+            if (active != null && active.id == item.id && active !== item) add(active)
+        }
+        val preResolved = mutableListOf<com.example.data.StreamCandidate>()
+        val seen = HashSet<String>()
+        for (src in sources) {
+            if (wantAudio) {
+                val audioUrl = src.audioUrl
+                if (!audioUrl.isNullOrBlank() &&
+                    audioUrl.startsWith("https://") &&
+                    !DownloadFormatResolver.isHlsCandidate(audioUrl, null) &&
+                    DownloadFormatResolver.isAudioCandidate(
+                        audioUrl,
+                        DownloadFormatResolver.inferMimeFromUrl(audioUrl),
+                        true
+                    ) &&
+                    seen.add(audioUrl)
+                ) {
+                    val inferredMime = DownloadFormatResolver.inferMimeFromUrl(audioUrl)
+                        .takeIf { it.startsWith("audio/") } ?: "audio/mp4"
+                    preResolved.add(
+                        com.example.data.StreamCandidate(
+                            url = audioUrl,
+                            mimeType = inferredMime,
+                            isAudioOnly = true,
+                            qualityLabel = "Audio"
+                        )
+                    )
+                }
+                src.streamCandidates.forEachIndexed { idx, candUrl ->
+                    if (candUrl.startsWith("https://") &&
+                        DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
+                        seen.add(candUrl)
                     ) {
-                        val inferredMime = DownloadFormatResolver.inferMimeFromUrl(audioUrl)
+                        val ua = src.streamUserAgents.getOrNull(idx)
+                        val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
                             .takeIf { it.startsWith("audio/") } ?: "audio/mp4"
                         preResolved.add(
                             com.example.data.StreamCandidate(
-                                url = audioUrl,
+                                url = candUrl,
                                 mimeType = inferredMime,
                                 isAudioOnly = true,
-                                qualityLabel = "Audio"
+                                qualityLabel = "Audio",
+                                userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
                             )
                         )
                     }
-                    src.streamCandidates.forEachIndexed { idx, candUrl ->
-                        if (candUrl.startsWith("https://") &&
-                            DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
-                            seen.add(candUrl)
-                        ) {
-                            val ua = src.streamUserAgents.getOrNull(idx)
-                            val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
-                                .takeIf { it.startsWith("audio/") } ?: "audio/mp4"
-                            preResolved.add(
-                                com.example.data.StreamCandidate(
-                                    url = candUrl,
-                                    mimeType = inferredMime,
-                                    isAudioOnly = true,
-                                    qualityLabel = "Audio",
-                                    userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
-                                )
-                            )
-                        }
-                    }
-                } else {
-                    val streamUrl = src.streamUrl
-                    if (!streamUrl.isNullOrBlank() &&
-                        streamUrl.startsWith("https://") &&
-                        !DownloadFormatResolver.isAudioCandidate(streamUrl, src.mimeType, false) &&
-                        seen.add(streamUrl)
+                }
+            } else {
+                val streamUrl = src.streamUrl
+                if (!streamUrl.isNullOrBlank() &&
+                    streamUrl.startsWith("https://") &&
+                    !DownloadFormatResolver.isAudioCandidate(streamUrl, src.mimeType, false) &&
+                    seen.add(streamUrl)
+                ) {
+                    val inferredMime = src.mimeType?.takeIf { it.startsWith("video/") }
+                        ?: DownloadFormatResolver.inferMimeFromUrl(streamUrl).takeIf { it.startsWith("video/") }
+                        ?: "video/mp4"
+                    preResolved.add(
+                        com.example.data.StreamCandidate(
+                            url = streamUrl,
+                            mimeType = inferredMime,
+                            isAudioOnly = false,
+                            qualityLabel = quality.label
+                        )
+                    )
+                }
+                src.streamCandidates.forEachIndexed { idx, candUrl ->
+                    if (candUrl.startsWith("https://") &&
+                        !DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
+                        seen.add(candUrl)
                     ) {
-                        val inferredMime = src.mimeType?.takeIf { it.startsWith("video/") }
-                            ?: DownloadFormatResolver.inferMimeFromUrl(streamUrl).takeIf { it.startsWith("video/") }
-                            ?: "video/mp4"
+                        val ua = src.streamUserAgents.getOrNull(idx)
+                        val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
+                            .takeIf { it.startsWith("video/") } ?: "video/mp4"
                         preResolved.add(
                             com.example.data.StreamCandidate(
-                                url = streamUrl,
+                                url = candUrl,
                                 mimeType = inferredMime,
                                 isAudioOnly = false,
-                                qualityLabel = quality.label
+                                qualityLabel = quality.label,
+                                userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
                             )
                         )
                     }
-                    src.streamCandidates.forEachIndexed { idx, candUrl ->
-                        if (candUrl.startsWith("https://") &&
-                            !DownloadFormatResolver.isAudioCandidate(candUrl, null, false) &&
-                            seen.add(candUrl)
-                        ) {
-                            val ua = src.streamUserAgents.getOrNull(idx)
-                            val inferredMime = DownloadFormatResolver.inferMimeFromUrl(candUrl)
-                                .takeIf { it.startsWith("video/") } ?: "video/mp4"
-                            preResolved.add(
-                                com.example.data.StreamCandidate(
-                                    url = candUrl,
-                                    mimeType = inferredMime,
-                                    isAudioOnly = false,
-                                    qualityLabel = quality.label,
-                                    userAgent = ua ?: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
-                                )
+                }
+            }
+        }
+        return preResolved
+    }
+
+    private fun updateDownloadTask(
+        taskId: String,
+        bannerMessage: String? = null,
+        completedPlayable: MediaItem? = null,
+        persistNow: Boolean = false,
+        transform: (DownloadQueueTask) -> DownloadQueueTask
+    ) {
+        var latestQueue: List<DownloadQueueTask> = emptyList()
+        _uiState.update { state ->
+            val updatedList = state.downloadQueue.map { task ->
+                if (task.taskId == taskId) transform(task) else task
+            }
+            latestQueue = updatedList
+            val anyRunning = updatedList.any { it.status == DownloadTaskStatus.DOWNLOADING }
+            state.copy(
+                downloadQueue = updatedList,
+                isDownloading = anyRunning,
+                lastDownloadedMedia = completedPlayable ?: state.lastDownloadedMedia,
+                statusBanner = bannerMessage ?: state.statusBanner
+            )
+        }
+        if (persistNow) {
+            persistDownloadQueueAsync(latestQueue)
+        }
+    }
+
+    fun downloadMedia(item: MediaItem, format: String) {
+        val normFormat = if (format.equals("mp3", ignoreCase = true)) "mp3" else "mp4"
+        val quality = safetySettings.value.downloadQuality
+        val label = if (normFormat == "mp3") "Audio" else quality.label
+        val existing = _uiState.value.downloadQueue.firstOrNull {
+            it.item.id == item.id && it.format.equals(normFormat, ignoreCase = true)
+        }
+        if (existing != null) {
+            when (existing.status) {
+                DownloadTaskStatus.DOWNLOADING, DownloadTaskStatus.QUEUED -> {
+                    _uiState.update {
+                        it.copy(statusBanner = "Already in Download Queue — ${item.title.take(30)}")
+                    }
+                    return
+                }
+                DownloadTaskStatus.PAUSED -> {
+                    resumeDownload(existing.taskId)
+                    return
+                }
+                DownloadTaskStatus.FAILED, DownloadTaskStatus.CANCELLED -> {
+                    retryDownload(existing.taskId)
+                    return
+                }
+                DownloadTaskStatus.COMPLETED -> {
+                    // Remove stale completed entry and enqueue fresh copy
+                    _uiState.update { state ->
+                        state.copy(downloadQueue = state.downloadQueue.filterNot { it.taskId == existing.taskId })
+                    }
+                }
+            }
+        }
+
+        val taskId = "${item.id}_${normFormat}_${System.currentTimeMillis()}"
+        val newTask = DownloadQueueTask(
+            taskId = taskId,
+            item = item,
+            format = normFormat,
+            qualityLabel = label,
+            status = DownloadTaskStatus.QUEUED,
+            statusMessage = "Queued ($label)…"
+        )
+        _uiState.update { state ->
+            state.copy(
+                downloadQueue = listOf(newTask) + state.downloadQueue.take(24),
+                statusBanner = "Added to Download Queue: $label — ${item.title.take(30)}"
+            )
+        }
+        persistDownloadQueueAsync(_uiState.value.downloadQueue)
+        pumpDownloadQueue()
+    }
+
+    private fun pumpDownloadQueue() {
+        val currentQueue = _uiState.value.downloadQueue
+        val activeCount = currentQueue.count { it.status == DownloadTaskStatus.DOWNLOADING }
+        val availableSlots = (maxConcurrentDownloads - activeCount).coerceAtLeast(0)
+        if (availableSlots <= 0) return
+
+        val toStart = currentQueue
+            .filter { it.status == DownloadTaskStatus.QUEUED }
+            .sortedBy { it.createdAtMs }
+            .take(availableSlots)
+
+        for (task in toStart) {
+            launchDownloadTask(task)
+        }
+    }
+
+    private fun launchDownloadTask(initialTask: DownloadQueueTask) {
+        val taskId = initialTask.taskId
+        if (activeDownloadJobs[taskId]?.isActive == true) return
+
+        val control = DownloadControlSignal()
+        activeDownloadControls[taskId] = control
+
+        val shortTitle = initialTask.item.title.take(30)
+        val wantAudio = initialTask.format.equals("mp3", ignoreCase = true)
+        val quality = safetySettings.value.downloadQuality
+        val label = initialTask.qualityLabel
+
+        updateDownloadTask(
+            taskId = taskId,
+            bannerMessage = if (initialTask.downloadedBytes > 0L) {
+                "Resuming $label (${initialTask.progressPercent}%) — $shortTitle…"
+            } else {
+                "Downloading $label — $shortTitle…"
+            }
+        ) { t ->
+            t.copy(
+                status = DownloadTaskStatus.DOWNLOADING,
+                statusMessage = if (t.downloadedBytes > 0L) "Resuming from ${MediaApiClient.formatSize(t.downloadedBytes)}…" else "Connecting…"
+            )
+        }
+
+        val job = viewModelScope.launch {
+            var lastCheckpointBytes = initialTask.downloadedBytes
+            try {
+                val preResolved = collectPreResolvedCandidates(initialTask.item, wantAudio, quality)
+                val result = mediaApi.downloadMedia(
+                    context = getApplication(),
+                    item = initialTask.item,
+                    format = initialTask.format,
+                    destination = safetySettings.value.downloadDestination,
+                    quality = quality,
+                    preResolvedCandidates = preResolved,
+                    onProgress = { pct ->
+                        updateDownloadTask(taskId) { t ->
+                            if (t.status != DownloadTaskStatus.DOWNLOADING) t
+                            else t.copy(
+                                progressPercent = pct.coerceIn(0, 99),
+                                statusMessage = "Downloading $label ($pct%)…"
+                            )
+                        }
+                    },
+                    onMirrorProbeStatus = { probe ->
+                        _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                    },
+                    control = control,
+                    resumeFromFilePath = initialTask.partialFilePath,
+                    resumeUrl = initialTask.resumableUrl,
+                    resumeUserAgent = initialTask.resumableUserAgent,
+                    resumeContentType = initialTask.resumableContentType,
+                    resumeTotalBytes = initialTask.totalBytes,
+                    onByteProgress = { downloaded, total, pct ->
+                        val shouldCheckpoint = (downloaded - lastCheckpointBytes) >= 1_572_864L
+                        if (shouldCheckpoint) {
+                            lastCheckpointBytes = downloaded
+                        }
+                        updateDownloadTask(taskId, persistNow = shouldCheckpoint) { t ->
+                            if (t.status != DownloadTaskStatus.DOWNLOADING) t
+                            else t.copy(
+                                downloadedBytes = downloaded.coerceAtLeast(t.downloadedBytes),
+                                totalBytes = total.coerceAtLeast(t.totalBytes),
+                                progressPercent = pct.coerceIn(0, 99),
+                                statusMessage = "Downloading $label ($pct%)…"
+                            )
+                        }
+                    },
+                    onPartialFileReady = { partPath ->
+                        updateDownloadTask(taskId, persistNow = true) { t ->
+                            if (t.partialFilePath == partPath) t else t.copy(partialFilePath = partPath)
+                        }
+                    }
+                )
+
+                when {
+                    result.cancelled || control.isCancelled() -> {
+                        if (result.partialFilePath.isNotBlank()) {
+                            runCatching { File(result.partialFilePath).delete() }
+                        }
+                        _uiState.update { state ->
+                            val nextQueue = state.downloadQueue.filterNot { it.taskId == taskId }
+                            state.copy(
+                                downloadQueue = nextQueue,
+                                isDownloading = nextQueue.any { it.status == DownloadTaskStatus.DOWNLOADING },
+                                statusBanner = "Cancelled download: $shortTitle"
+                            )
+                        }
+                        persistDownloadQueueAsync(_uiState.value.downloadQueue)
+                    }
+                    result.paused || control.isPaused() -> {
+                        updateDownloadTask(
+                            taskId = taskId,
+                            bannerMessage = "Paused: $shortTitle (${result.message})",
+                            persistNow = true
+                        ) { t ->
+                            val bytes = result.downloadedBytes.coerceAtLeast(t.downloadedBytes)
+                            val total = result.totalBytes.coerceAtLeast(t.totalBytes)
+                            val pct = if (total > 0L) ((bytes * 100L) / total).toInt().coerceIn(0, 99) else t.progressPercent
+                            t.copy(
+                                status = DownloadTaskStatus.PAUSED,
+                                progressPercent = pct,
+                                downloadedBytes = bytes,
+                                totalBytes = total,
+                                partialFilePath = result.partialFilePath.ifBlank { t.partialFilePath },
+                                resumableUrl = result.resumableUrl.ifBlank { t.resumableUrl },
+                                resumableUserAgent = result.resumableUserAgent.ifBlank { t.resumableUserAgent },
+                                resumableContentType = result.resumableContentType.ifBlank { t.resumableContentType },
+                                statusMessage = result.message.ifBlank { "Paused" }
+                            )
+                        }
+                    }
+                    result.ok && result.offlineEntity != null -> {
+                        offlineRepo.saveEntity(result.offlineEntity)
+                        val playable = result.offlineEntity.toMediaItem()
+                        updateDownloadTask(
+                            taskId = taskId,
+                            bannerMessage = result.message,
+                            completedPlayable = playable,
+                            persistNow = true
+                        ) { t ->
+                            t.copy(
+                                status = DownloadTaskStatus.COMPLETED,
+                                progressPercent = 100,
+                                downloadedBytes = result.offlineEntity.sizeBytes.coerceAtLeast(t.downloadedBytes),
+                                totalBytes = result.offlineEntity.sizeBytes.coerceAtLeast(t.totalBytes),
+                                partialFilePath = "",
+                                resumableUrl = "",
+                                completedMedia = playable,
+                                statusMessage = result.message
+                            )
+                        }
+                    }
+                    else -> {
+                        updateDownloadTask(
+                            taskId = taskId,
+                            bannerMessage = result.message,
+                            persistNow = true
+                        ) { t ->
+                            t.copy(
+                                status = DownloadTaskStatus.FAILED,
+                                statusMessage = result.message.ifBlank { "Download failed" }
                             )
                         }
                     }
                 }
-            }
-
-            _uiState.update {
-                it.copy(
-                    isDownloading = true,
-                    lastDownloadedMedia = null,
-                    statusBanner = "Downloading $label — $shortTitle…"
-                )
-            }
-            val result = mediaApi.downloadMedia(
-                context = getApplication(),
-                item = item,
-                format = format,
-                destination = safetySettings.value.downloadDestination,
-                quality = quality,
-                preResolvedCandidates = preResolved,
-                onProgress = { pct ->
-                    _uiState.update { state ->
-                        if (!state.isDownloading) state
-                        else state.copy(statusBanner = "Downloading $label ($pct%) — $shortTitle…")
-                    }
-                },
-                onMirrorProbeStatus = { probe ->
-                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                updateDownloadTask(
+                    taskId = taskId,
+                    bannerMessage = "Download failed: ${e.message ?: "Network error"}"
+                ) { t ->
+                    t.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        statusMessage = e.message ?: "Download failed"
+                    )
                 }
-            )
-            var playableItem: MediaItem? = null
-            if (result.ok && result.offlineEntity != null) {
-                offlineRepo.saveEntity(result.offlineEntity)
-                playableItem = result.offlineEntity.toMediaItem()
-            }
-            _uiState.update {
-                it.copy(
-                    isDownloading = false,
-                    lastDownloadedMedia = playableItem,
-                    statusBanner = result.message
-                )
+            } finally {
+                activeDownloadJobs.remove(taskId)
+                activeDownloadControls.remove(taskId)
+                pumpDownloadQueue()
             }
         }
+        activeDownloadJobs[taskId] = job
+    }
+
+    fun pauseDownload(taskId: String) {
+        activeDownloadControls[taskId]?.pause()
+        updateDownloadTask(taskId, persistNow = true) { t ->
+            if (t.status == DownloadTaskStatus.DOWNLOADING || t.status == DownloadTaskStatus.QUEUED) {
+                t.copy(
+                    status = DownloadTaskStatus.PAUSED,
+                    statusMessage = "Pausing…"
+                )
+            } else {
+                t
+            }
+        }
+        pumpDownloadQueue()
+    }
+
+    fun resumeDownload(taskId: String) {
+        val target = _uiState.value.downloadQueue.firstOrNull { it.taskId == taskId } ?: return
+        if (target.status != DownloadTaskStatus.PAUSED && target.status != DownloadTaskStatus.FAILED) return
+        updateDownloadTask(taskId, persistNow = true) { t ->
+            t.copy(
+                status = DownloadTaskStatus.QUEUED,
+                statusMessage = if (t.downloadedBytes > 0L) "Resuming…" else "Queued…"
+            )
+        }
+        pumpDownloadQueue()
+    }
+
+    fun retryDownload(taskId: String) {
+        val target = _uiState.value.downloadQueue.firstOrNull { it.taskId == taskId } ?: return
+        if (target.partialFilePath.isNotBlank()) {
+            runCatching { File(target.partialFilePath).delete() }
+        }
+        updateDownloadTask(taskId, persistNow = true) { t ->
+            t.copy(
+                status = DownloadTaskStatus.QUEUED,
+                progressPercent = 0,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                partialFilePath = "",
+                resumableUrl = "",
+                resumableUserAgent = "",
+                resumableContentType = "",
+                statusMessage = "Retrying…"
+            )
+        }
+        pumpDownloadQueue()
+    }
+
+    fun cancelDownload(taskId: String) {
+        val target = _uiState.value.downloadQueue.firstOrNull { it.taskId == taskId }
+        activeDownloadControls.remove(taskId)?.cancel()
+        activeDownloadJobs.remove(taskId)?.cancel()
+        if (target != null && target.partialFilePath.isNotBlank()) {
+            runCatching { File(target.partialFilePath).delete() }
+        }
+        _uiState.update { state ->
+            val nextQueue = state.downloadQueue.filterNot { it.taskId == taskId }
+            state.copy(
+                downloadQueue = nextQueue,
+                isDownloading = nextQueue.any { it.status == DownloadTaskStatus.DOWNLOADING },
+                statusBanner = if (target != null && target.status != DownloadTaskStatus.COMPLETED) {
+                    "Removed from Download Queue: ${target.item.title.take(28)}"
+                } else {
+                    state.statusBanner
+                }
+            )
+        }
+        persistDownloadQueueAsync(_uiState.value.downloadQueue)
+        pumpDownloadQueue()
+    }
+
+    fun clearCompletedDownloads() {
+        _uiState.update { state ->
+            state.copy(
+                downloadQueue = state.downloadQueue.filterNot {
+                    it.status == DownloadTaskStatus.COMPLETED ||
+                        it.status == DownloadTaskStatus.FAILED ||
+                        it.status == DownloadTaskStatus.CANCELLED
+                }
+            )
+        }
+        persistDownloadQueueAsync(_uiState.value.downloadQueue)
     }
 
     fun importLocalFiles(uris: List<Uri>) {
@@ -3821,6 +4423,16 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         updateJob?.cancel()
         periodicUpdateJob?.cancel()
         mp3EngineJob?.cancel()
+        // Pause (never cancel!) active downloads on ViewModel exit so partial .part files are preserved for next launch
+        activeDownloadControls.values.forEach { it.pause() }
+        activeDownloadControls.clear()
+        DownloadQueuePersistenceStore.saveQueue(
+            context = getApplication(),
+            tasks = _uiState.value.downloadQueue,
+            forceDownloadingToPaused = true
+        )
+        activeDownloadJobs.values.forEach { it.cancel() }
+        activeDownloadJobs.clear()
     }
 
     companion object {

@@ -7,7 +7,7 @@ import com.example.model.ZoneDefinition
 
 object ZoneCatalog {
     private val OFFICIAL_CHANNEL_REGEX = Regex(
-        "\\b(official|vevo|t-series|tseries|sony\\s*music|sony\\s*liv|sony\\s*sab|sony\\s*pictures|set\\s*india|zee\\s*music|zee5|zee\\s*studios|yrf|yash\\s*raj|dharma\\s*productions|red\\s*chillies|eros\\s*now|tips\\s*official|saregama|shemaroo|goldmines|pen\\s*movies|aditya\\s*movies|sun\\s*nxt|svf|eskay\\s*movies|jaaz\\s*multimedia|chorki|hoichoi|bongobd|bongo|cmv|g\\s*series|cd\\s*choice|eagle\\s*music|sangeeta|laser\\s*vision|soundtek|dhruva\\s*music|sultan\\s*entertainment|ntv|atn\\s*bangla|channel\\s*i|somoy\\s*tv|jamuna\\s*tv|independent\\s*tv|dbc\\s*news|ekattor\\s*tv|bbc|cnn|al\\s*jazeera|national\\s*geographic|netflix|prime\\s*video|disney|hotstar|marvel|warner\\s*bros|universal\\s*pictures|paramount|muse\\s*asia|ani-one|crunchyroll|peace\\s*tv|assunnah|as-sunnah|dr\\.?\\s*zakir\\s*naik)\\b",
+        "\\b(vevo|t-series|tseries|sony\\s*music|sony\\s*liv|sony\\s*sab|sony\\s*pictures|set\\s*india|zee\\s*music|zee5|zee\\s*studios|yrf|yash\\s*raj|dharma\\s*productions|red\\s*chillies|eros\\s*now|tips\\s*official|saregama|shemaroo|goldmines|pen\\s*movies|aditya\\s*movies|sun\\s*nxt|svf|eskay\\s*movies|jaaz\\s*multimedia|chorki|hoichoi|bongobd|bongo|cmv|g\\s*series|cd\\s*choice|eagle\\s*music|sangeeta|laser\\s*vision|soundtek|dhruva\\s*music|sultan\\s*entertainment|ntv|atn\\s*bangla|channel\\s*i|somoy\\s*tv|jamuna\\s*tv|independent\\s*tv|dbc\\s*news|ekattor\\s*tv|bbc|cnn|al\\s*jazeera|national\\s*geographic|netflix|prime\\s*video|disney|hotstar|marvel|warner\\s*bros|universal\\s*pictures|paramount|muse\\s*asia|ani-one|crunchyroll|peace\\s*tv|assunnah|as-sunnah|dr\\.?\\s*zakir\\s*naik)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -198,12 +198,13 @@ object ZoneCatalog {
         RegexOption.IGNORE_CASE
     )
     private val LATEST_MOVIE_NATOK_EXCLUDE_REGEX = Regex(
-        "\\b(trailer|teaser|shorts|#shorts|reaction|review|ringtone|status|breaking\\s*news|live\\s*news|waz|mahfil)\\b|ট্রেলার|টিজার|ওয়াজ|সংবাদ",
+        "\\b(trailer|teaser|shorts|#shorts|reaction|review|ringtone|status|breaking\\s*news|live\\s*news|waz|mahfil|vlog|vlogs|blog|blogs|daily\\s*vlog|travel\\s*vlog|food\\s*vlog|lifestyle\\s*vlog|podcast|interview|behind\\s*the\\s*scenes|making\\s*of|explained|recap|summary|roast|prank|gameplay|unboxing|public\\s*reaction|box\\s*office\\s*collection|shooting\\s*vlog)\\b|ট্রেলার|টিজার|ওয়াজ|সংবাদ|ভ্লগ|ব্লগ|রিভিউ|ইন্টারভিউ|পডকাস্ট",
         RegexOption.IGNORE_CASE
     )
 
     fun isLatestMovieOrNatok(item: MediaItem): Boolean {
         if (item.isShort) return false
+        if (!UrlSecurity.isValidYouTubeId(item.id)) return false
         val hay = "${item.title} ${item.channel}"
         if (LATEST_MOVIE_NATOK_EXCLUDE_REGEX.containsMatchIn(hay)) return false
         if (!LATEST_MOVIE_NATOK_INCLUDE_REGEX.containsMatchIn(hay)) return false
@@ -322,8 +323,11 @@ object ZoneCatalog {
                 )
             ),
             excludeKeywords = listOf(
-                "trailer", "teaser", "reaction", "shorts", "#shorts", "status", "ringtone",
-                "waz", "ওয়াজ", "news", "সংবাদ", "live news"
+                "trailer", "teaser", "reaction", "review", "shorts", "#shorts", "status", "ringtone",
+                "waz", "ওয়াজ", "news", "সংবাদ", "live news",
+                "vlog", "vlogs", "blog", "blogs", "daily vlog", "travel vlog", "food vlog",
+                "podcast", "interview", "explained", "recap", "gameplay", "unboxing", "roast", "prank",
+                "ভ্লগ", "ব্লগ", "রিভিউ"
             )
         ),
         ZoneDefinition(
@@ -334,7 +338,12 @@ object ZoneCatalog {
             requiredGroups = listOf(
                 listOf("full movie", "movie", "film", "cinema", "মুভি", "ছায়াছবি")
             ),
-            excludeKeywords = listOf("trailer", "teaser", "review", "reaction", "explained", "natok", "নাটক", "waz", "ওয়াজ", "news", "shorts", "status")
+            excludeKeywords = listOf(
+                "trailer", "teaser", "review", "reaction", "explained", "recap", "natok", "নাটক",
+                "waz", "ওয়াজ", "news", "shorts", "status",
+                "vlog", "vlogs", "blog", "blogs", "daily vlog", "podcast", "interview", "gameplay", "unboxing",
+                "ভ্লগ", "ব্লগ", "রিভিউ"
+            )
         ),
         ZoneDefinition(
             id = "bangla_movie",

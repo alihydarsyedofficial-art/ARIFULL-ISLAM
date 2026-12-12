@@ -337,6 +337,35 @@ data class ViewerComment(
     val flagsReal: Boolean = false
 )
 
+enum class ChannelTrustStatus {
+    TRUSTED_OFFICIAL,
+    NEUTRAL,
+    SUSPICIOUS,
+    FAKE_UPLOADER_CHANNEL
+}
+
+enum class CommunityFakeReasonCode {
+    HERO_THUMBNAIL_MISMATCH,
+    DIFFERENT_MOVIE_INSIDE,
+    OLD_REUPLOAD,
+    CUT_OR_FAKE_CLIP,
+    CLICKBAIT_TITLE
+}
+
+data class ChannelReputation(
+    val channelName: String,
+    val channelId: String = "",
+    val status: ChannelTrustStatus = ChannelTrustStatus.NEUTRAL,
+    val label: String = "",
+    val fakeUploadCount: Int = 0,
+    val verifiedUploadCount: Int = 0,
+    val inspectedVideoCount: Int = 0,
+    val communityReportCount: Int = 0,
+    val reasons: List<String> = emptyList(),
+    val auditedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L
+)
+
 data class MovieVerificationState(
     val videoId: String = "",
     val isExpanded: Boolean = false,
@@ -345,6 +374,15 @@ data class MovieVerificationState(
     val detectedRealTitle: String = "",
     val uploadedTitle: String = "",
     val fakeTitleDetected: Boolean = false,
+    val thumbnailVsVideoMismatch: Boolean = false,
+    val heroMismatchDetected: Boolean = false,
+    val isNonMovieBlogOrVlog: Boolean = false,
+    val inVideoFramesChecked: Int = 0,
+    val videoCategory: String = "",
+    val channelId: String = "",
+    val channelReputation: ChannelReputation? = null,
+    val verifiedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
     val thumbnailMatchSummary: String = "",
     val commentSummary: String = "",
     val webCrossCheckSummary: String = "",
@@ -352,6 +390,9 @@ data class MovieVerificationState(
     val fakeCommentCount: Int = 0,
     val realCommentCount: Int = 0,
     val comments: List<ViewerComment> = emptyList(),
+    val communityFakeReports: Int = 0,
+    val communityFlagged: Boolean = false,
+    val fromCloudCache: Boolean = false,
     val providerLabel: String = "",
     val error: String? = null
 )
@@ -379,4 +420,31 @@ data class AppUpdateState(
     val errorMessage: String? = null,
     val lastCheckedAtMs: Long? = null,
     val bannerDismissed: Boolean = false
+)
+
+enum class DownloadTaskStatus {
+    QUEUED,
+    DOWNLOADING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class DownloadQueueTask(
+    val taskId: String,
+    val item: MediaItem,
+    val format: String,
+    val qualityLabel: String = "HD 720p",
+    val status: DownloadTaskStatus = DownloadTaskStatus.QUEUED,
+    val progressPercent: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val partialFilePath: String = "",
+    val resumableUrl: String = "",
+    val resumableUserAgent: String = "",
+    val resumableContentType: String = "",
+    val statusMessage: String = "Queued…",
+    val completedMedia: MediaItem? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
 )

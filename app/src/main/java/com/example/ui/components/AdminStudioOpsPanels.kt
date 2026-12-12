@@ -1279,10 +1279,8 @@ private object AdminKeystoreCrypto {
 
     fun decrypt(storedValue: String?): String {
         val raw = storedValue?.trim().orEmpty()
-        if (raw.isEmpty()) return ""
-        if (!raw.startsWith(PREFIX)) {
-            // Legacy plaintext fallback for pre-migration preferences
-            return raw
+        if (raw.isEmpty() || !raw.startsWith(PREFIX)) {
+            return ""
         }
         return runCatching {
             val payload = raw.removePrefix(PREFIX)

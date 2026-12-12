@@ -1,17 +1,17 @@
 {
   "appName": "TRICK A4IF TUBE",
-  "version": "1.0",
-  "versionCode": 1,
-  "releaseDate": "2026-12-07",
+  "version": "2.6.0",
+  "versionCode": 26,
+  "releaseDate": "2026-12-08",
   "mandatory": false,
   "releaseNotes": [
-    "Ad-free streaming, Auto Sponsor Skip, and Bilingual Captions",
-    "Multi-engine MP4/MP3 downloads with HD quality selector",
-    "Background Audio Play, PiP, Face Blur Shield, Priority Feed, and Shorts Blocker",
-    "Built-in GitHub version check service for Android APK and Windows EXE installers"
+    "4-Frame Forensic Anti-Clickbait Movie Verifier & 72h Fake Uploader Channel Audit",
+    "Latest Movies & Natok tab with AI Comment Sentiment Analysis & Radar Chart",
+    "Turbo Multi-Connection Downloader, Wi-Fi Smart Backup & 5-Worker Fast Bootstrap",
+    "Ad-free streaming, Auto Sponsor Skip, Background Audio Play, PiP, and Face Blur Shield"
   ],
-  "apkUrl": "https://github.com/alihydarsyedofficial-art/ARIFULL-ISLAM/releases/download/latest/TRICK-A4IF-TUBE-Android.apk",
-  "exeUrl": "https://github.com/alihydarsyedofficial-art/ARIFULL-ISLAM/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe",
-  "exePortableUrl": "https://github.com/alihydarsyedofficial-art/ARIFULL-ISLAM/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe",
-  "releasesPageUrl": "https://github.com/alihydarsyedofficial-art/ARIFULL-ISLAM/releases/tag/v1.0"
+  "apkUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Android.apk",
+  "exeUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe",
+  "exePortableUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe",
+  "releasesPageUrl": "https://github.com/alihydarsyedofficial-art/TRICK-A4IF/releases/tag/latest"
 }

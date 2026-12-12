@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidVideoId(id) {
+      return id is string && id.size() == 11 && id.matches('^[a-zA-Z0-9_\\-]{11}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -169,8 +173,6 @@ service cloud.firestore {
                (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
              )) &&
              data.logoChangeLocked is bool &&
-             (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64)) &&
-             (!('passwordHash' in data) || (data.passwordHash is string && (data.passwordHash == '' || (data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$'))))) &&
              data.activeLogoId is string && (
                data.activeLogoId == 'default' ||
                data.activeLogoId == 'cyber_cyan' ||
@@ -315,7 +317,7 @@ service cloud.firestore {
                        ]) &&
                         incoming().keys().hasOnly([
                           'adminUid', 'adminEmail', 'allowedAdminEmails',
-                          'logoChangeLocked', 'passwordSalt', 'passwordHash',
+                          'logoChangeLocked',
                           'activeLogoId', 'welcomeMessage', 'promoTeamName',
                           'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
                           'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
@@ -335,7 +337,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'adminUid', 'adminEmail', 'allowedAdminEmails',
-                         'logoChangeLocked', 'passwordSalt', 'passwordHash',
+                         'logoChangeLocked',
                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
                          'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
@@ -434,6 +436,200 @@ service cloud.firestore {
                                ]) &&
                                isValidBanRecord(incoming());
       allow delete: if isMasterAdmin() && isValidId(banKey);
+    }
+
+    function isValidMovieForensicEntry(data) {
+      return isValidVideoId(data.videoId) &&
+             data.uploadedTitle is string && data.uploadedTitle.size() >= 1 && data.uploadedTitle.size() <= 220 &&
+             data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 140 &&
+             isValidId(data.channelKey) &&
+             data.verdict is string && (data.verdict == 'VERIFIED_REAL' || data.verdict == 'NON_VERIFIED_FAKE') &&
+             data.confidence is int && data.confidence >= 0 && data.confidence <= 100 &&
+             data.suggestedRealTitle is string && data.suggestedRealTitle.size() <= 220 &&
+             data.fakeTitleDetected is string && data.fakeTitleDetected.size() <= 220 &&
+             data.thumbnailMatchesContent is bool &&
+             data.thumbnailVsVideoMismatch is bool &&
+             (!('thumbnailHeroName' in data) || (data.thumbnailHeroName is string && data.thumbnailHeroName.size() <= 120)) &&
+             (!('videoActualHeroName' in data) || (data.videoActualHeroName is string && data.videoActualHeroName.size() <= 120)) &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.communityFakeReports is int && data.communityFakeReports >= 0 && data.communityFakeReports <= 100000 &&
+             data.communityFlagged is bool &&
+             data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
+             data.auditedAt is timestamp && data.auditedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChannelTrustEntry(data) {
+      return isValidId(data.channelKey) &&
+             data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 140 &&
+             (!('channelId' in data) || (data.channelId is string && data.channelId.size() <= 128)) &&
+             data.status is string && (
+               data.status == 'TRUSTED_OFFICIAL' ||
+               data.status == 'NEUTRAL' ||
+               data.status == 'SUSPICIOUS' ||
+               data.status == 'FAKE_UPLOADER_CHANNEL'
+             ) &&
+             data.fakeVideoCount is int && data.fakeVideoCount >= 0 && data.fakeVideoCount <= 10000 &&
+             data.verifiedVideoCount is int && data.verifiedVideoCount >= 0 && data.verifiedVideoCount <= 10000 &&
+             data.communityReportCount is int && data.communityReportCount >= 0 && data.communityReportCount <= 100000 &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.auditedAt is timestamp && data.auditedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCommunityFakeReport(data) {
+      return isValidVideoId(data.videoId) &&
+             isValidId(data.channelKey) &&
+             data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 140 &&
+             data.videoTitle is string && data.videoTitle.size() >= 1 && data.videoTitle.size() <= 220 &&
+             data.reporterUid is string && data.reporterUid == request.auth.uid &&
+             data.reasonCode is string && (
+               data.reasonCode == 'HERO_THUMBNAIL_MISMATCH' ||
+               data.reasonCode == 'DIFFERENT_MOVIE_INSIDE' ||
+               data.reasonCode == 'OLD_REUPLOAD' ||
+               data.reasonCode == 'CUT_OR_FAKE_CLIP' ||
+               data.reasonCode == 'CLICKBAIT_TITLE'
+             ) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.platform is string && (data.platform == 'web' || data.platform == 'android' || data.platform == 'desktop') &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /movieForensicRegistry/{videoId} {
+      // Point-get ONLY by valid 11-char YouTube videoId (zero PII; shared instant badge cache)
+      allow get: if isValidVideoId(videoId);
+      allow list: if isMasterAdmin();
+      allow create: if isSignedIn() &&
+                       isValidVideoId(videoId) &&
+                       incoming().videoId == videoId &&
+                       incoming().submittedByUid == request.auth.uid &&
+                       incoming().communityFakeReports >= 0 &&
+                       incoming().communityFakeReports <= 1 &&
+                       incoming().keys().hasAll([
+                         'videoId', 'uploadedTitle', 'channelName', 'channelKey',
+                         'verdict', 'confidence', 'suggestedRealTitle', 'fakeTitleDetected',
+                         'thumbnailMatchesContent', 'thumbnailVsVideoMismatch', 'reason',
+                         'communityFakeReports', 'communityFlagged', 'submittedByUid',
+                         'auditedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'videoId', 'uploadedTitle', 'channelName', 'channelKey',
+                         'verdict', 'confidence', 'suggestedRealTitle', 'fakeTitleDetected',
+                         'thumbnailMatchesContent', 'thumbnailVsVideoMismatch',
+                         'thumbnailHeroName', 'videoActualHeroName', 'reason',
+                         'communityFakeReports', 'communityFlagged', 'submittedByUid',
+                         'auditedAt', 'updatedAt'
+                       ]) &&
+                       isValidMovieForensicEntry(incoming());
+      allow update: if isSignedIn() &&
+                       isValidVideoId(videoId) &&
+                       isValidMovieForensicEntry(incoming()) &&
+                       incoming().videoId == existing().videoId &&
+                       (
+                         // Action 1: Master Admin full moderation override
+                         isMasterAdmin() ||
+                         // Action 2: Atomic community fake report increment (+1) bound to caller's own report doc
+                         (
+                           incoming().communityFakeReports == existing().communityFakeReports + 1 &&
+                           incoming().communityFlagged == (incoming().communityFakeReports >= 3 || existing().communityFlagged) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['communityFakeReports', 'communityFlagged', 'updatedAt']) &&
+                           existsAfter(/databases/$(database)/documents/communityFakeReports/$(videoId + '_' + request.auth.uid))
+                         ) ||
+                         // Action 3: Fresh forensic audit update (preserves community counters)
+                         (
+                           incoming().submittedByUid == request.auth.uid &&
+                           incoming().communityFakeReports == existing().communityFakeReports &&
+                           incoming().communityFlagged == existing().communityFlagged &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'uploadedTitle', 'channelName', 'channelKey',
+                             'verdict', 'confidence', 'suggestedRealTitle', 'fakeTitleDetected',
+                             'thumbnailMatchesContent', 'thumbnailVsVideoMismatch',
+                             'thumbnailHeroName', 'videoActualHeroName', 'reason',
+                             'submittedByUid', 'auditedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isMasterAdmin() && isValidVideoId(videoId);
+    }
+
+    match /channelTrustRegistry/{channelKey} {
+      // Point-get ONLY by deterministic channelKey (shared instant Fake Channel badge)
+      allow get: if isValidId(channelKey);
+      allow list: if isMasterAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(channelKey) &&
+                       incoming().channelKey == channelKey &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'channelKey', 'channelName', 'status',
+                         'fakeVideoCount', 'verifiedVideoCount', 'communityReportCount',
+                         'reason', 'updatedByUid', 'auditedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'channelKey', 'channelName', 'channelId', 'status',
+                         'fakeVideoCount', 'verifiedVideoCount', 'communityReportCount',
+                         'reason', 'updatedByUid', 'auditedAt', 'updatedAt'
+                       ]) &&
+                       isValidChannelTrustEntry(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(channelKey) &&
+                       isValidChannelTrustEntry(incoming()) &&
+                       incoming().channelKey == existing().channelKey &&
+                       (
+                         // Action 1: Master Admin moderation override
+                         isMasterAdmin() ||
+                         // Action 2: Community report escalation (+1 report)
+                         (
+                           incoming().updatedByUid == request.auth.uid &&
+                           incoming().communityReportCount == existing().communityReportCount + 1 &&
+                           incoming().fakeVideoCount == existing().fakeVideoCount &&
+                           incoming().verifiedVideoCount == existing().verifiedVideoCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'communityReportCount', 'status', 'reason', 'updatedByUid', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Forensic audit count merge (monotonic counters)
+                         (
+                           incoming().updatedByUid == request.auth.uid &&
+                           incoming().fakeVideoCount >= existing().fakeVideoCount &&
+                           incoming().verifiedVideoCount >= existing().verifiedVideoCount &&
+                           incoming().communityReportCount == existing().communityReportCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'channelName', 'channelId', 'status',
+                             'fakeVideoCount', 'verifiedVideoCount',
+                             'reason', 'updatedByUid', 'auditedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isMasterAdmin() && isValidId(channelKey);
+    }
+
+    match /communityFakeReports/{reportId} {
+      // Deterministic {videoId}_{uid}: each signed-in user can check/read only their own report (even before creation)
+      allow get: if isSignedIn() &&
+                    isValidId(reportId) &&
+                    (
+                      isMasterAdmin() ||
+                      (reportId.size() == 12 + request.auth.uid.size() && reportId[12:] == request.auth.uid) ||
+                      (resource != null && existing().reporterUid == request.auth.uid)
+                    );
+      allow list: if isSignedIn() && (isMasterAdmin() || existing().reporterUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       reportId == incoming().videoId + '_' + request.auth.uid &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'videoId', 'channelKey', 'channelName', 'videoTitle',
+                         'reporterUid', 'reasonCode', 'platform', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'videoId', 'channelKey', 'channelName', 'videoTitle',
+                         'reporterUid', 'reasonCode', 'note', 'platform', 'createdAt'
+                       ]) &&
+                       isValidCommunityFakeReport(incoming());
+      allow update: if false;
+      allow delete: if isMasterAdmin() && isValidId(reportId);
     }
   }
 }

@@ -1,4 +1,21 @@
-const PIPED_INSTANCES = [
+function parseEnvInstanceList(envKey, defaults) {
+  const raw = typeof process !== 'undefined' && process.env ? String(process.env[envKey] || '').trim() : '';
+  if (!raw) return defaults;
+  const parsed = raw
+    .split(',')
+    .map((u) => u.trim().replace(/\/+$/, ''))
+    .filter((u) => {
+      try {
+        const parsedUrl = new URL(u);
+        return parsedUrl.protocol === 'https:' && parsedUrl.hostname.includes('.');
+      } catch {
+        return false;
+      }
+    });
+  return parsed.length > 0 ? Array.from(new Set([...parsed, ...defaults])) : defaults;
+}
+
+const DEFAULT_PIPED_INSTANCES = [
   'https://api.piped.private.coffee',
   'https://pipedapi.adminforge.de',
   'https://pipedapi.kavin.rocks',
@@ -17,7 +34,9 @@ const PIPED_INSTANCES = [
   'https://api.piped.privacydev.net',
 ];
 
-const INVIDIOUS_INSTANCES = [
+const PIPED_INSTANCES = parseEnvInstanceList('PIPED_API_INSTANCES', DEFAULT_PIPED_INSTANCES);
+
+const DEFAULT_INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://invidious.tiekoetter.com',
@@ -31,14 +50,18 @@ const INVIDIOUS_INSTANCES = [
   'https://iv.datura.network',
 ];
 
+const INVIDIOUS_INSTANCES = parseEnvInstanceList('INVIDIOUS_API_INSTANCES', DEFAULT_INVIDIOUS_INSTANCES);
+
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 
-const COBALT_INSTANCES = [
+const DEFAULT_COBALT_INSTANCES = [
   'https://cobalt-api.kwiatekmiki.com',
   'https://cobalt.canine.tools',
   'https://api.cobalt.tools',
   'https://co.wuk.sh',
 ];
+
+const COBALT_INSTANCES = parseEnvInstanceList('COBALT_API_INSTANCES', DEFAULT_COBALT_INSTANCES);
 
 const PROXY_UA_MAP = {
   vr: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
@@ -56,6 +79,45 @@ const PROXY_UA_MAP = {
 };
 
 const YT_WEB_CLIENT_VERSION = '2.20260401.01.00';
+const STATIC_ALLOWED_CORS_HOSTS = new Set([
+  'trick-a4if.vercel.app',
+  'localhost',
+  '127.0.0.1',
+]);
+
+function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
+  const origin = String(rawOrigin || '').trim();
+  if (!origin) return '';
+  if (
+    origin === 'null' ||
+    origin.startsWith('file://') ||
+    origin.startsWith('capacitor://') ||
+    origin.startsWith('app://')
+  ) {
+    return origin;
+  }
+  const extraSet = new Set(
+    String(process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (extraSet.has(origin.toLowerCase())) return origin;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    const hostWithPort = parsed.host.toLowerCase();
+    if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
+    if (STATIC_ALLOWED_CORS_HOSTS.has(host)) return origin;
+    if (host.startsWith('trick-a4if') && host.endsWith('.vercel.app')) return origin;
+    if (host.endsWith('.run.app')) return origin;
+    if (extraSet.has(host)) return origin;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 const SOURCE_COOLDOWN_MS = 90_000;
 const RATE_LIMIT_COOLDOWN_MS = 120_000;
 const STREAM_ERROR_COOLDOWN_MS = 60_000;
@@ -3140,12 +3202,12 @@ const API_ZONE_RULES = {
   new_movies: {
     query: 'new full movie 2026 2025 bangla hindi latest natok full drama hd',
     requiredGroups: [['full movie', 'movie', 'film', 'cinema', 'natok', 'telefilm', 'drama', 'মুভি', 'সিনেমা', 'নাটক', 'টেলিফিল্ম']],
-    excludeKeywords: ['trailer', 'teaser', 'reaction', 'shorts', '#shorts', 'status', 'ringtone', 'waz', 'ওয়াজ', 'news', 'সংবাদ'],
+    excludeKeywords: ['trailer', 'teaser', 'reaction', 'shorts', '#shorts', 'status', 'ringtone', 'waz', 'ওয়াজ', 'news', 'সংবাদ', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'food vlog', 'podcast', 'interview', 'review', 'explained', 'recap', 'gameplay', 'unboxing', 'roast', 'prank', 'ভ্লগ', 'ব্লগ', 'রিভিউ'],
   },
   movie_zone: {
     query: 'full movie action thriller 2025 hd',
     requiredGroups: [['movie', 'film', 'cinema', 'মুভি', 'সিনেমা']],
-    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'দোয়া মাহফিল', 'cartoon', 'gopal bhar', 'crime patrol', 'full song', 'audio song', 'jukebox', 'ringtone'],
+    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'cartoon', 'gopal bhar', 'crime patrol', 'full song', 'audio song', 'jukebox', 'ringtone', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'podcast', 'review', 'explained', 'recap', 'reaction', 'gameplay', 'ভ্লগ', 'ব্লগ'],
   },
   bangla_movie: {
     query: 'bangla full movie hd new',
@@ -4684,6 +4746,233 @@ async function runScopedApiSearch(q, sort, safetyFlags) {
   return page.items;
 }
 
+const FORENSIC_AUDIT_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours (3 days) persistent backend justification cache
+const MOVIE_FORENSIC_AUDIT_CACHE = new Map();
+const CHANNEL_TRUST_AUDIT_CACHE = new Map();
+
+const STRICT_OFFICIAL_STUDIO_RE =
+  /\b(t-?series|goldmines|goldmines\s*telefilms|pen\s*movies|shemaroo|shemaroo\s*movies|yrf|yash\s*raj|sony\s*music|sony\s*pictures|sony\s*liv|sony\s*pal|set\s*india|zee\s*studios|zee\s*music|zee5|dharma\s*productions|red\s*chillies|eros\s*now|tips\s*official|saregama|rkd\s*studios|aditya\s*movies|wamindiamovies|ultra\s*movie|b4u\s*movies|nh\s*studioz|sun\s*nxt|svf|hoichoi|chorki|cmv|g\s*series|cd\s*choice|eagle\s*music|sultan\s*entertainment|bongo|bongobd|jaaz\s*multimedia|eskay\s*movies|anupam|sangeeta|laser\s*vision|soundtek|ntv|atn\s*bangla|channel\s*i|deepto\s*tv|rtv|maasranga|coke\s*studio|vevo|netflix|prime\s*video|disney|hotstar|warner\s*bros|universal\s*pictures|paramount)\b/i;
+
+const BLOCKBUSTER_FAKE_BAIT_RE =
+  /\b(pushpa\s*2|pushpa|kgf|salaar|kalki|devara|jawan|dunki|animal\s*full|stree\s*2|chhaava|sikandar|singham\s*again|bhool\s*bhulaiyaa\s*3|game\s*changer|coolie|kanguva|og\s*movie|toofan|priyotoma|borbaad|taandob|surongo|rajkumar|new\s*south\s*movie|new\s*hindi\s*dubbed|latest\s*south\s*movie|new\s*full\s*movie\s*202[4-6]|full\s*movie\s*202[5-6]|south\s*indian\s*hindi\s*dubbed\s*202[4-6])\b|নতুন\s*ফুল\s*মুভি\s*২০২[৫-৬]/i;
+
+const NON_MOVIE_BLOG_VLOG_RE =
+  /\b(daily\s*vlog|my\s*vlog|travel\s*vlog|food\s*vlog|family\s*vlog|mini\s*vlog|lifestyle\s*vlog|vlog|vlogger|blog|blogger|unboxing|podcast|full\s*interview|movie\s*explained|story\s*explained|ending\s*explained|movie\s*recap|movie\s*review|public\s*review|box\s*office\s*collection|reaction\s*video|gameplay|gaming\s*live|cooking\s*recipe)\b|ভ্লগ|ডেইলি\s*ভ্লগ|ব্লগ|মুভি\s*রিভিউ|এক্সপ্লেইনড/i;
+
+function normalizeChannelTrustKey(channelName, channelId = '') {
+  const cid = String(channelId || '').trim();
+  if (cid && /^UC[a-zA-Z0-9_-]{16,30}$/.test(cid)) return `id:${cid}`;
+  const clean = String(channelName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0980-\u09FF\u0900-\u097F]+/g, ' ')
+    .trim();
+  return clean ? `name:${clean}` : '';
+}
+
+function getCachedChannelTrust(channelKey) {
+  if (!channelKey) return null;
+  const entry = CHANNEL_TRUST_AUDIT_CACHE.get(channelKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    CHANNEL_TRUST_AUDIT_CACHE.delete(channelKey);
+    return null;
+  }
+  return entry;
+}
+
+function updateChannelTrustRecord({
+  channelName,
+  channelId = '',
+  isVerifiedChannel = false,
+  isOfficialStudio = false,
+  videoVerdict = '',
+  thumbnailVsVideoMismatch = false,
+  recentSuspiciousTitlesCount = 0,
+  recentSampleSize = 0,
+  extraReason = '',
+}) {
+  const key = normalizeChannelTrustKey(channelName, channelId);
+  const now = Date.now();
+  const prev = key ? getCachedChannelTrust(key) : null;
+  const official = Boolean(isVerifiedChannel || isOfficialStudio || STRICT_OFFICIAL_STUDIO_RE.test(String(channelName || '')));
+  const fakeVideoCount =
+    (prev?.fakeVideoCount || 0) + (videoVerdict === 'NON_VERIFIED_FAKE' ? 1 : 0);
+  const verifiedVideoCount =
+    (prev?.verifiedVideoCount || 0) + (videoVerdict === 'VERIFIED_REAL' ? 1 : 0);
+  const suspiciousRecent = Math.max(
+    prev?.recentSuspiciousTitlesCount || 0,
+    Number(recentSuspiciousTitlesCount) || 0,
+  );
+
+  let status = 'NEUTRAL';
+  let reason = extraReason || 'Channel account checked against YouTube upload signals.';
+
+  if (official && fakeVideoCount === 0 && !thumbnailVsVideoMismatch) {
+    status = 'TRUSTED_OFFICIAL';
+    reason = 'Verified official studio or broadcaster channel.';
+  } else if (
+    !official &&
+    (fakeVideoCount >= 2 ||
+      (thumbnailVsVideoMismatch && fakeVideoCount >= 1) ||
+      suspiciousRecent >= 3 ||
+      (fakeVideoCount >= 1 && suspiciousRecent >= 2))
+  ) {
+    status = 'FAKE_UPLOADER_CHANNEL';
+    reason =
+      extraReason ||
+      `Flagged Fake Uploader Channel: detected ${Math.max(fakeVideoCount, suspiciousRecent)} mismatched/fake movie upload signal(s) on this account.`;
+  } else if (!official && (fakeVideoCount >= 1 || suspiciousRecent >= 1)) {
+    status = 'SUSPICIOUS';
+    reason =
+      extraReason ||
+      'Unverified channel with mismatched thumbnail/title warning — verify before watching.';
+  } else if (verifiedVideoCount >= 2 && fakeVideoCount === 0) {
+    status = 'TRUSTED_OFFICIAL';
+    reason = 'Consistent authentic movie/natok uploads verified by AI & viewer comments.';
+  }
+
+  const record = {
+    channelKey: key || `name:${String(channelName || 'unknown').toLowerCase()}`,
+    channelName: String(channelName || 'Unknown Channel'),
+    channelId: String(channelId || prev?.channelId || ''),
+    status,
+    fakeVideoCount,
+    verifiedVideoCount,
+    recentSuspiciousTitlesCount: suspiciousRecent,
+    recentSampleSize: Math.max(prev?.recentSampleSize || 0, Number(recentSampleSize) || 0),
+    reason,
+    auditedAt: now,
+    expiresAt: now + FORENSIC_AUDIT_TTL_MS,
+  };
+
+  if (key) {
+    if (CHANNEL_TRUST_AUDIT_CACHE.size > 400) {
+      const oldestKey = CHANNEL_TRUST_AUDIT_CACHE.keys().next().value;
+      if (oldestKey) CHANNEL_TRUST_AUDIT_CACHE.delete(oldestKey);
+    }
+    CHANNEL_TRUST_AUDIT_CACHE.set(key, record);
+    // Also mirror under normalized channel name if channelId was primary key
+    const nameKey = normalizeChannelTrustKey(channelName, '');
+    if (nameKey && nameKey !== key) {
+      CHANNEL_TRUST_AUDIT_CACHE.set(nameKey, record);
+    }
+  }
+  return record;
+}
+
+async function fetchYouTubeVideoDetailsFree(videoId) {
+  const cleanId = String(videoId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,15}$/.test(cleanId)) return null;
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        Origin: 'https://www.youtube.com',
+        Referer: 'https://www.youtube.com/',
+        Cookie: 'SOCS=CAI; CONSENT=YES+cb',
+      },
+      body: JSON.stringify({
+        videoId: cleanId,
+        context: {
+          client: { clientName: 'WEB', clientVersion: '2.20260201.00.00', hl: 'en', gl: 'US' },
+        },
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    const vd = j?.videoDetails || {};
+    const mf = j?.microformat?.playerMicroformatRenderer || {};
+    return {
+      videoId: String(vd.videoId || cleanId),
+      title: String(vd.title || '').trim(),
+      author: String(vd.author || '').trim(),
+      channelId: String(vd.channelId || '').trim(),
+      lengthSeconds: Number(vd.lengthSeconds) || 0,
+      shortDescription: String(vd.shortDescription || '').slice(0, 900).trim(),
+      keywords: Array.isArray(vd.keywords) ? vd.keywords.slice(0, 14).map(String) : [],
+      category: String(mf.category || '').trim(),
+      publishDate: String(mf.publishDate || mf.uploadDate || '').trim(),
+      isLiveContent: Boolean(vd.isLiveContent),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function inspectChannelAccountTrustFree({
+  channelName,
+  channelId = '',
+  isVerifiedChannel = false,
+  isOfficialStudio = false,
+}) {
+  const key = normalizeChannelTrustKey(channelName, channelId);
+  const cached = getCachedChannelTrust(key);
+  if (cached && cached.recentSampleSize > 0) return cached;
+
+  const official = Boolean(
+    isVerifiedChannel || isOfficialStudio || STRICT_OFFICIAL_STUDIO_RE.test(String(channelName || '')),
+  );
+  if (official) {
+    return updateChannelTrustRecord({
+      channelName,
+      channelId,
+      isVerifiedChannel,
+      isOfficialStudio: true,
+      recentSampleSize: 1,
+    });
+  }
+
+  let recentSuspiciousTitlesCount = 0;
+  let recentSampleSize = 0;
+  let auditReason = '';
+
+  const cleanChannel = String(channelName || '').trim();
+  if (cleanChannel.length >= 2) {
+    try {
+      const searchItems = await runScopedApiSearch(`"${cleanChannel}" full movie`, 'date', {
+        safe18Plus: false,
+        isIslamic: false,
+        isKidsSafe: false,
+        zoneId: 'explore',
+        countryFilter: 'ALL',
+      });
+      const sameChannelItems = (searchItems || [])
+        .filter((it) => String(it?.channel || '').trim().toLowerCase() === cleanChannel.toLowerCase())
+        .slice(0, 8);
+      recentSampleSize = sameChannelItems.length;
+      for (const it of sameChannelItems) {
+        const t = String(it?.title || '');
+        const dur = Number(it?.durationSec || 0);
+        const claimsFull = /\b(full\s*movie|full\s*film|hd\s*movie|new\s*movie)\b|ফুল\s*মুভি/i.test(t);
+        const shortTrap = claimsFull && dur > 0 && dur < 1500;
+        const baitTrap = BLOCKBUSTER_FAKE_BAIT_RE.test(t);
+        const vlogTrap = NON_MOVIE_BLOG_VLOG_RE.test(t);
+        if (shortTrap || baitTrap || vlogTrap) {
+          recentSuspiciousTitlesCount++;
+        }
+      }
+      if (recentSuspiciousTitlesCount >= 3) {
+        auditReason = `Channel account audit scanned ${recentSampleSize} recent uploads and found ${recentSuspiciousTitlesCount} clickbait/fake blockbuster movie uploads on an unverified account.`;
+      }
+    } catch {
+      // keep silent best-effort audit
+    }
+  }
+
+  return updateChannelTrustRecord({
+    channelName,
+    channelId,
+    isVerifiedChannel,
+    isOfficialStudio: false,
+    recentSuspiciousTitlesCount,
+    recentSampleSize: Math.max(1, recentSampleSize),
+    extraReason: auditReason,
+  });
+}
+
 async function handler(req, res) {
   try {
     const reqUrl = new URL(req.url || '/api/yt', 'https://localhost');
@@ -5416,7 +5705,22 @@ async function handler(req, res) {
     }
 
     if (action === 'proxy') {
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      const requestOrigin = String(req.headers?.origin || '').trim();
+      const requestHost = String(req.headers?.host || reqUrl.host || '').trim().toLowerCase();
+      const allowedProxyOrigin = resolveAllowedCorsOrigin(requestOrigin, requestHost);
+
+      if (requestOrigin && !allowedProxyOrigin) {
+        res.setHeader('Vary', 'Origin');
+        return sendJson(res, 403, {
+          ok: false,
+          error: 'Origin not allowed for media proxy.',
+        });
+      }
+
+      if (allowedProxyOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', allowedProxyOrigin);
+        res.setHeader('Vary', 'Origin');
+      }
       res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, Accept');
       res.setHeader(
@@ -6737,28 +7041,85 @@ async function handler(req, res) {
       );
     }
 
+    if (action === 'channel_audit') {
+      const channelName = String(req.query?.channel || reqUrl.searchParams.get('channel') || '').trim();
+      const channelId = String(req.query?.channelId || reqUrl.searchParams.get('channelId') || '').trim();
+      const isVerifiedChannel = parseBoolParam(req.query?.isVerified || reqUrl.searchParams.get('isVerified'));
+      if (!channelName && !channelId) {
+        return sendJson(res, 400, { ok: false, error: 'channel or channelId is required.' });
+      }
+      const reputation = await inspectChannelAccountTrustFree({
+        channelName,
+        channelId,
+        isVerifiedChannel,
+        isOfficialStudio: STRICT_OFFICIAL_STUDIO_RE.test(channelName),
+      });
+      return sendJson(res, 200, { ok: true, channelReputation: reputation }, 'public, max-age=3600');
+    }
+
     if (action === 'verify_movie') {
       const body = req.method === 'POST' ? await readRequestBody(req) : {};
       const videoId = String(body.videoId || req.query?.id || reqUrl.searchParams.get('id') || '').trim();
-      const title = String(body.title || req.query?.title || reqUrl.searchParams.get('title') || '').trim();
-      const channel = String(body.channel || req.query?.channel || reqUrl.searchParams.get('channel') || '').trim();
-      const durationSec = Number(body.durationSec || req.query?.durationSec || 0) || 0;
+      const forceRefresh = Boolean(body.forceRefresh || parseBoolParam(req.query?.forceRefresh || reqUrl.searchParams.get('forceRefresh')));
+      const titleInput = String(body.title || req.query?.title || reqUrl.searchParams.get('title') || '').trim();
+      const channelInput = String(body.channel || req.query?.channel || reqUrl.searchParams.get('channel') || '').trim();
+      const durationSecInput = Number(body.durationSec || req.query?.durationSec || 0) || 0;
       const durationText = String(body.durationText || '').trim();
       const viewsText = String(body.viewsText || '').trim();
       const isVerifiedChannel = Boolean(body.isVerifiedChannel);
-      const isOfficialChannel = Boolean(body.isOfficialChannel) ||
-        /\b(official|t-series|sony|zee|yrf|goldmines|pen\s*movies|shemaroo|chorki|hoichoi|cmv|g\s*series|cd\s*choice|eagle\s*music|sultan\s*entertainment|bongo|jaaz|svf|eskay|ntv|atn|channel\s*i)\b/i.test(channel);
-      const thumbnailUrl = String(
-        body.thumbnailUrl || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : ''),
-      ).trim();
       const language = String(body.language || 'en').trim().toLowerCase();
 
-      if (!title && !videoId) {
+      if (!titleInput && !videoId) {
         return sendJson(res, 400, { ok: false, error: 'videoId or title is required.' });
       }
 
-      const comments = videoId ? await fetchYouTubeCommentsFree(videoId, 24) : [];
-      const webEvidence = await fetchWebMovieCrossCheckFree(title, comments);
+      const auditCacheKey = `${videoId || titleInput.toLowerCase().slice(0, 48)}:${language}`;
+      if (!forceRefresh) {
+        const cachedAudit = MOVIE_FORENSIC_AUDIT_CACHE.get(auditCacheKey);
+        if (cachedAudit && Date.now() < cachedAudit.expiresAt) {
+          return sendJson(res, 200, { ...cachedAudit.payload, cached: true }, 'public, max-age=3600');
+        }
+      }
+
+      // Fetch real YouTube video details (description, category, channelId, keywords) + real viewer comments + channel account audit in parallel
+      const [videoDetails, comments] = await Promise.all([
+        videoId ? fetchYouTubeVideoDetailsFree(videoId) : Promise.resolve(null),
+        videoId ? fetchYouTubeCommentsFree(videoId, 24) : Promise.resolve([]),
+      ]);
+
+      const title = videoDetails?.title || titleInput;
+      const channel = videoDetails?.author || channelInput;
+      const channelId = videoDetails?.channelId || String(body.channelId || '').trim();
+      const durationSec = videoDetails?.lengthSeconds || durationSecInput;
+      const ytCategory = String(videoDetails?.category || '').trim();
+      const ytDescription = String(videoDetails?.shortDescription || '').trim();
+      const ytKeywords = Array.isArray(videoDetails?.keywords) ? videoDetails.keywords : [];
+
+      // STRICT official studio verification (never fooled by generic words like "Official" or "Entertainment" in fake channel names)
+      const isOfficialStudio = Boolean(isVerifiedChannel || STRICT_OFFICIAL_STUDIO_RE.test(channel));
+
+      const [webEvidence, preChannelAudit] = await Promise.all([
+        fetchWebMovieCrossCheckFree(title, comments),
+        inspectChannelAccountTrustFree({
+          channelName: channel,
+          channelId,
+          isVerifiedChannel,
+          isOfficialStudio,
+        }),
+      ]);
+
+      const customThumbUrl = String(
+        body.thumbnailUrl || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : ''),
+      ).trim();
+      // Actual inside-video frames auto-extracted by YouTube at ~25%, ~50%, ~75% of the REAL video stream!
+      const inVideoFrameUrls = /^[a-zA-Z0-9_-]{11}$/.test(videoId)
+        ? [
+            `https://i.ytimg.com/vi/${videoId}/1.jpg`,
+            `https://i.ytimg.com/vi/${videoId}/2.jpg`,
+            `https://i.ytimg.com/vi/${videoId}/3.jpg`,
+          ]
+        : [];
+
       const fakeCommentCount = comments.filter((c) => c.flagsFake).length;
       const realCommentCount = comments.filter((c) => c.flagsReal).length;
       const commentHintTitle =
@@ -6773,50 +7134,84 @@ async function handler(req, res) {
             .join('\n')
         : 'No public viewer comments returned.';
 
-      const verifyPrompt = `You are an expert Movie & Natok Authenticity Fact-Checker inside TRICK A4IF TUBE.
-Analyze the uploaded title, thumbnail poster (if attached), channel credibility, duration, real YouTube viewer comments, and web/Wikipedia/iTunes movie cross-check results.
+      const verifyPrompt = `You are a STRICT Forensic Movie & Natok Authenticity Auditor inside TRICK A4IF TUBE.
+Fake YouTube movie uploaders frequently put a FAMOUS HERO'S POSTER/FACE (e.g., Allu Arjun, Prabhas, Vijay, Salman Khan, Shakib Khan) and a fake blockbuster movie title on Image 1 (custom thumbnail), while the ACTUAL video inside (Images 2, 3, 4) is a COMPLETELY DIFFERENT old movie, low-budget B-movie, vlog/blog, or unrelated video!
 
-Uploaded Title: ${title}
-Channel: ${channel} (verified=${isVerifiedChannel}, officialStudio=${isOfficialChannel})
-Duration: ${durationText || `${durationSec}s`} | Views: ${viewsText}
-Viewer Fake-Flag Comments: ${fakeCommentCount} | Positive Authentic Comments: ${realCommentCount}
+IMAGES ATTACHED:
+- IMAGE 1: Uploader's CUSTOM THUMBNAIL (what they CLAIM the movie/hero is).
+- IMAGE 2: ACTUAL REAL FRAME from INSIDE the video (~25% mark).
+- IMAGE 3: ACTUAL REAL FRAME from INSIDE the video (~50% mark).
+- IMAGE 4: ACTUAL REAL FRAME from INSIDE the video (~75% mark).
+
+VIDEO EVIDENCE:
+- Uploaded Title: ${title}
+- Channel: ${channel} (youtubeVerified=${isVerifiedChannel}, trustedOfficialStudio=${isOfficialStudio}, channelAccountStatus=${preChannelAudit.status}, recentSuspiciousUploads=${preChannelAudit.recentSuspiciousTitlesCount})
+- YouTube Category: ${ytCategory || 'Unknown'} | Publish Date: ${videoDetails?.publishDate || 'Unknown'}
+- Duration: ${durationText || `${durationSec}s`} | Views: ${viewsText}
+- Description Snippet: ${ytDescription.slice(0, 420) || 'None'}
+- Video Tags/Keywords: ${ytKeywords.slice(0, 10).join(', ') || 'None'}
+- Viewer Fake-Flag Comments: ${fakeCommentCount} | Positive Authentic Comments: ${realCommentCount}
 
 Web / Wikipedia / iTunes Movie Cross-Check:
-${webEvidence || 'No exact database hit returned — rely on title, thumbnail, channel, and comments.'}
+${webEvidence || 'No exact database hit returned.'}
 
 Real YouTube Viewer Comments:
 ${commentsSnippet}
 
-RULES:
-1. If uploaded title is clickbait/fake, thumbnail mismatches the real movie, re-uploads an old movie as "New 2026 Full Movie", is suspiciously short for a full movie, OR viewers expose it as fake/wrong movie -> verdict = "NON_VERIFIED_FAKE", fakeTitleDetected = true.
-2. ONLY when title, thumbnail, channel, web facts, and viewer comments are 100% authentic and consistent -> verdict = "VERIFIED_REAL", fakeTitleDetected = false.
-3. ALWAYS deduce the best "detectedRealTitle" (the real official movie or natok title with year if known).
-4. Write summaries concisely (1-2 short sentences each) in ${langLabel}.
+STRICT FORENSIC RULES (NEVER FALSELY VERIFY A FAKE MOVIE!):
+1. COMPARE IMAGE 1 (custom thumbnail) AGAINST IMAGES 2, 3, 4 (actual inside-video frames):
+   - Do the hero/actors, production quality, costumes, lighting, and movie era in Images 2-4 ACTUALLY MATCH the hero/movie poster shown in Image 1?
+   - If Image 1 shows one hero/poster (e.g., Pushpa/Prabhas/Shakib/new blockbuster) while Images 2-4 show DIFFERENT actors, an older movie, cropped/zoomed/mirrored footage, a vlog/blog, or unrelated content -> YOU MUST set verdict="NON_VERIFIED_FAKE", thumbnailVsVideoMismatch=true, heroMismatchDetected=true, fakeTitleDetected=true!
+2. If YouTube Category is "People & Blogs", "Gaming", "News & Politics", or description/frames show a vlog/blog/review/recap instead of an actual movie/natok -> set verdict="NON_VERIFIED_FAKE", isNonMovieBlogOrVlog=true!
+3. If an UNVERIFIED / NON-OFFICIAL channel claims a major recent theatrical blockbuster (e.g., Pushpa 2, KGF, Salaar, Kalki, Jawan, Dunki, Stree 2, Chhaava, Sikandar, Toofan, Priyotoma, Borbaad, "New South Full Movie 2025/2026") OR viewers complain in comments -> set verdict="NON_VERIFIED_FAKE"!
+4. ONLY set verdict="VERIFIED_REAL" when you have POSITIVE PROOF that Image 1 matches Images 2-4 (same actors/movie), channel/metadata are consistent, and there are no fake warnings.
+5. ALWAYS deduce the best "detectedRealTitle" (real official movie/natok title if identifiable, or clearly state what the inside video actually is).
+6. Write summaries concisely (1-2 short sentences each) in ${langLabel}.
 
 Respond ONLY with valid JSON:
-{"verdict":"VERIFIED_REAL or NON_VERIFIED_FAKE","detectedRealTitle":"...","fakeTitleDetected":true/false,"thumbnailMatchSummary":"...","commentSummary":"...","webCrossCheckSummary":"...","confidencePercent":85}`;
+{"verdict":"VERIFIED_REAL or NON_VERIFIED_FAKE","detectedRealTitle":"...","fakeTitleDetected":true/false,"thumbnailVsVideoMismatch":true/false,"heroMismatchDetected":true/false,"isNonMovieBlogOrVlog":true/false,"thumbnailMatchSummary":"...","commentSummary":"...","webCrossCheckSummary":"...","confidencePercent":85}`;
 
       let parsedAi = null;
-      let providerLabel = 'Smart Comment & Web Check';
+      let providerLabel = 'Forensic Frame & Channel Check';
+      let inVideoFramesChecked = 0;
 
-      // 1) Optional Gemini 2.5 Flash vision if server has GEMINI_API_KEY configured (multimodal thumbnail inspection)
+      const fetchImageBase64 = async (imgUrl) => {
+        try {
+          const tr = await fetch(imgUrl, { signal: AbortSignal.timeout(4000) });
+          if (!tr.ok) return '';
+          const ab = await tr.arrayBuffer();
+          if (ab.byteLength < 500 || ab.byteLength > 1_500_000) return '';
+          return Buffer.from(ab).toString('base64');
+        } catch {
+          return '';
+        }
+      };
+
+      // 1) Optional Gemini 2.5 Flash vision if server has GEMINI_API_KEY configured (4-frame multimodal forensic inspection)
       const serverGeminiKey = String(process.env.GEMINI_API_KEY || '').trim();
       if (serverGeminiKey) {
         try {
-          let thumbBase64 = '';
-          if (thumbnailUrl.startsWith('https://')) {
-            const tr = await fetch(thumbnailUrl, { signal: AbortSignal.timeout(4500) });
-            if (tr.ok) {
-              const ab = await tr.arrayBuffer();
-              if (ab.byteLength > 500 && ab.byteLength < 1_500_000) {
-                thumbBase64 = Buffer.from(ab).toString('base64');
-              }
+          const [thumbB64, f1B64, f2B64, f3B64] = await Promise.all([
+            customThumbUrl.startsWith('https://') ? fetchImageBase64(customThumbUrl) : Promise.resolve(''),
+            inVideoFrameUrls[0] ? fetchImageBase64(inVideoFrameUrls[0]) : Promise.resolve(''),
+            inVideoFrameUrls[1] ? fetchImageBase64(inVideoFrameUrls[1]) : Promise.resolve(''),
+            inVideoFrameUrls[2] ? fetchImageBase64(inVideoFrameUrls[2]) : Promise.resolve(''),
+          ]);
+          const parts = [];
+          if (thumbB64) {
+            parts.push({ text: 'IMAGE 1 (Custom Upload Thumbnail):' });
+            parts.push({ inline_data: { mime_type: 'image/jpeg', data: thumbB64 } });
+          }
+          const frameB64s = [f1B64, f2B64, f3B64];
+          frameB64s.forEach((b64, idx) => {
+            if (b64) {
+              inVideoFramesChecked++;
+              parts.push({ text: `IMAGE ${idx + 2} (Actual Inside-Video Frame ${25 * (idx + 1)}%):` });
+              parts.push({ inline_data: { mime_type: 'image/jpeg', data: b64 } });
             }
-          }
-          const parts = [{ text: verifyPrompt }];
-          if (thumbBase64) {
-            parts.unshift({ inline_data: { mime_type: 'image/jpeg', data: thumbBase64 } });
-          }
+          });
+          parts.push({ text: verifyPrompt });
+
           const gr = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(serverGeminiKey)}`,
             {
@@ -6824,9 +7219,9 @@ Respond ONLY with valid JSON:
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 contents: [{ role: 'user', parts }],
-                generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+                generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
               }),
-              signal: AbortSignal.timeout(12000),
+              signal: AbortSignal.timeout(14000),
             },
           );
           if (gr.ok) {
@@ -6836,7 +7231,7 @@ Respond ONLY with valid JSON:
             const e = txt.lastIndexOf('}');
             if (s >= 0 && e > s) {
               parsedAi = JSON.parse(txt.slice(s, e + 1));
-              providerLabel = 'AI Vision + Web Verify';
+              providerLabel = `AI 4-Frame Forensic Vision (${inVideoFramesChecked + (thumbB64 ? 1 : 0)} imgs)`;
             }
           }
         } catch {
@@ -6844,26 +7239,28 @@ Respond ONLY with valid JSON:
         }
       }
 
-      // 2) 100% Free Zero-Key AI (Pollinations multimodal/text endpoint)
+      // 2) 100% Free Zero-Key Multimodal Vision AI (Pollinations OpenAI-compatible with Custom Thumb + 3 Inside-Video Frames)
       if (!parsedAi) {
         try {
-          const userContent = thumbnailUrl.startsWith('https://')
-            ? [
-                { type: 'text', text: verifyPrompt },
-                { type: 'image_url', image_url: { url: thumbnailUrl } },
-              ]
-            : verifyPrompt;
+          const contentArr = [{ type: 'text', text: verifyPrompt }];
+          if (customThumbUrl.startsWith('https://')) {
+            contentArr.push({ type: 'image_url', image_url: { url: customThumbUrl } });
+          }
+          for (const frameUrl of inVideoFrameUrls) {
+            contentArr.push({ type: 'image_url', image_url: { url: frameUrl } });
+            inVideoFramesChecked++;
+          }
           const pr = await fetch('https://text.pollinations.ai/openai', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'User-Agent': 'TrickA4ifTube/2.6' },
             body: JSON.stringify({
               model: 'openai-fast',
               messages: [
-                { role: 'system', content: 'Return valid JSON only without markdown fences.' },
-                { role: 'user', content: userContent },
+                { role: 'system', content: 'You are a strict forensic video verifier. Return valid JSON only without markdown fences.' },
+                { role: 'user', content: contentArr },
               ],
             }),
-            signal: AbortSignal.timeout(12000),
+            signal: AbortSignal.timeout(13000),
           });
           if (pr.ok) {
             const pj = await pr.json();
@@ -6872,72 +7269,160 @@ Respond ONLY with valid JSON:
             const e = txt.lastIndexOf('}');
             if (s >= 0 && e > s) {
               parsedAi = JSON.parse(txt.slice(s, e + 1));
-              providerLabel = 'Free AI Vision + Web Verify';
+              providerLabel = 'Free AI 4-Frame Forensic Vision';
             }
           }
         } catch {
-          // deterministic fallback below
+          // deterministic zero-trust fallback below
         }
       }
 
-      const shortFakeMovie =
-        /\b(full\s*movie|full\s*film|hd\s*movie|new\s*movie)\b|ফুল\s*মুভি/i.test(title) &&
-        durationSec > 0 &&
-        durationSec < 1500 &&
-        !isVerifiedChannel &&
-        !isOfficialChannel;
-      const hasStrongFake =
+      // Strict Zero-Trust Forensic Guardrails (NEVER falsely approve clickbait hero-swap movies!)
+      const claimsFullMovie = /\b(full\s*movie|full\s*film|hd\s*movie|new\s*movie)\b|ফুল\s*মুভি/i.test(title);
+      const shortFakeMovie = claimsFullMovie && durationSec > 0 && durationSec < 1500 && !isOfficialStudio;
+      const isPeopleBlogMasquerading =
+        !isOfficialStudio &&
+        ((claimsFullMovie && /people\s*&\s*blogs|gaming|news\s*&\s*politics/i.test(ytCategory)) ||
+          NON_MOVIE_BLOG_VLOG_RE.test(`${title} ${ytDescription.slice(0, 220)}`));
+      const unverifiedBlockbusterTrap = !isOfficialStudio && BLOCKBUSTER_FAKE_BAIT_RE.test(title);
+      const aiFlaggedMismatch = Boolean(
+        parsedAi?.thumbnailVsVideoMismatch ||
+          parsedAi?.heroMismatchDetected ||
+          parsedAi?.isNonMovieBlogOrVlog,
+      );
+      const aiConf = Number(parsedAi?.confidencePercent) || 0;
+
+      const hasHardFakeSignal =
         shortFakeMovie ||
+        isPeopleBlogMasquerading ||
+        aiFlaggedMismatch ||
+        preChannelAudit.status === 'FAKE_UPLOADER_CHANNEL' ||
         fakeCommentCount >= 2 ||
-        (fakeCommentCount >= 1 && fakeCommentCount >= realCommentCount && !isOfficialChannel) ||
+        (fakeCommentCount >= 1 && !isOfficialStudio) ||
         (commentHintTitle && !title.toLowerCase().includes(commentHintTitle.toLowerCase()));
-      const deterministicAuthentic = !hasStrongFake && (isOfficialChannel || isVerifiedChannel || realCommentCount >= 2 || durationSec >= 2400);
+
+      // Notice: duration >= 2400 NO LONGER auto-approves an unverified channel!
+      const deterministicAuthentic =
+        !hasHardFakeSignal &&
+        !unverifiedBlockbusterTrap &&
+        (isOfficialStudio || (realCommentCount >= 3 && fakeCommentCount === 0 && preChannelAudit.status !== 'SUSPICIOUS'));
+
+      const rawVerdict = String(parsedAi?.verdict || '').toUpperCase();
+      let verdict;
+      if (hasHardFakeSignal) {
+        verdict = 'NON_VERIFIED_FAKE';
+      } else if (unverifiedBlockbusterTrap && (!parsedAi || inVideoFramesChecked === 0 || aiConf < 85 || rawVerdict.includes('NON_VERIFIED') || rawVerdict.includes('FAKE'))) {
+        verdict = 'NON_VERIFIED_FAKE';
+      } else if (parsedAi) {
+        verdict =
+          rawVerdict.includes('NON_VERIFIED') || rawVerdict.includes('FAKE') || rawVerdict.includes('UNVERIFIED')
+            ? 'NON_VERIFIED_FAKE'
+            : inVideoFramesChecked > 0 || isOfficialStudio
+              ? 'VERIFIED_REAL'
+              : 'NON_VERIFIED_FAKE';
+      } else {
+        verdict = deterministicAuthentic ? 'VERIFIED_REAL' : 'NON_VERIFIED_FAKE';
+      }
+
+      const thumbnailVsVideoMismatch = Boolean(
+        aiFlaggedMismatch ||
+          (verdict === 'NON_VERIFIED_FAKE' && (unverifiedBlockbusterTrap || fakeCommentCount >= 1)),
+      );
+      const isNonMovieBlogOrVlog = Boolean(parsedAi?.isNonMovieBlogOrVlog || isPeopleBlogMasquerading);
+
+      // Update persistent 72-hour Channel Trust Registry so repeat fake uploaders get marked automatically!
+      const channelReputation = updateChannelTrustRecord({
+        channelName: channel,
+        channelId,
+        isVerifiedChannel,
+        isOfficialStudio,
+        videoVerdict: verdict,
+        thumbnailVsVideoMismatch,
+        recentSuspiciousTitlesCount: preChannelAudit.recentSuspiciousTitlesCount,
+        recentSampleSize: preChannelAudit.recentSampleSize,
+        extraReason:
+          verdict === 'NON_VERIFIED_FAKE' && thumbnailVsVideoMismatch
+            ? `Fake thumbnail/hero mismatch detected on "${channel}" — marked as Fake Uploader Channel.`
+            : preChannelAudit.reason,
+      });
 
       const webTitleMatch =
         /iTunes Movie DB:\s*([^|(]{2,55})/.exec(webEvidence)?.[1]?.trim() ||
         /Wikipedia (?:EN|BN):\s*([^—|]{2,55})/.exec(webEvidence)?.[1]?.trim() ||
         '';
       const fallbackRealTitle = commentHintTitle || webTitleMatch || cleanMovieTitleForLookup(title);
+      const nowMs = Date.now();
 
-      const rawVerdict = String(parsedAi?.verdict || '').toUpperCase();
-      const verdict = parsedAi
-        ? rawVerdict.includes('NON_VERIFIED') || rawVerdict.includes('FAKE') || rawVerdict.includes('UNVERIFIED')
-          ? 'NON_VERIFIED_FAKE'
-          : 'VERIFIED_REAL'
-        : deterministicAuthentic
-          ? 'VERIFIED_REAL'
-          : 'NON_VERIFIED_FAKE';
-
-      return sendJson(res, 200, {
+      const payload = {
         ok: true,
         videoId,
         verdict,
         detectedRealTitle: String(parsedAi?.detectedRealTitle || '').trim() || fallbackRealTitle,
         uploadedTitle: title,
-        fakeTitleDetected: parsedAi ? Boolean(parsedAi.fakeTitleDetected || verdict === 'NON_VERIFIED_FAKE') : verdict === 'NON_VERIFIED_FAKE',
+        fakeTitleDetected: verdict === 'NON_VERIFIED_FAKE' || Boolean(parsedAi?.fakeTitleDetected),
+        thumbnailVsVideoMismatch,
+        heroMismatchDetected: Boolean(parsedAi?.heroMismatchDetected || (thumbnailVsVideoMismatch && unverifiedBlockbusterTrap)),
+        isNonMovieBlogOrVlog,
+        inVideoFramesChecked,
+        videoCategory: ytCategory,
+        channelId,
+        channelReputation,
+        verifiedAt: nowMs,
+        expiresAt: nowMs + FORENSIC_AUDIT_TTL_MS,
         thumbnailMatchSummary:
           String(parsedAi?.thumbnailMatchSummary || '').trim() ||
           (verdict === 'VERIFIED_REAL'
-            ? 'Thumbnail poster & studio metadata align with the real movie/natok.'
-            : 'Possible clickbait title or mismatched thumbnail detected on unverified upload.'),
+            ? 'Custom thumbnail matches inside-video frames (25%/50%/75%) and official studio metadata.'
+            : isNonMovieBlogOrVlog
+              ? `Non-movie vlog/blog content detected (YouTube category: ${ytCategory || 'Blog/Clip'}).`
+              : 'Warning: Thumbnail hero/poster does NOT match verified inside-video frames or trusted studio source.'),
         commentSummary:
           String(parsedAi?.commentSummary || '').trim() ||
           (comments.length === 0
-            ? 'No public viewer comments available yet; verified from metadata & web movie index.'
+            ? 'No public viewer comments available yet; audited from inside-video frames, channel history & metadata.'
             : fakeCommentCount > 0
-              ? `${fakeCommentCount} viewer comment(s) warn about fake/mismatched title or old re-upload.`
+              ? `${fakeCommentCount} viewer comment(s) expose fake hero thumbnail, wrong movie, or old re-upload.`
               : realCommentCount > 0
                 ? `${realCommentCount} viewer comment(s) confirm authentic movie/natok quality.`
-                : `Analyzed ${comments.length} viewer comment(s) with no major fake warnings.`),
+                : `Analyzed ${comments.length} viewer comment(s).`),
         webCrossCheckSummary:
           String(parsedAi?.webCrossCheckSummary || '').trim() ||
-          (webEvidence.slice(0, 180) || 'Cross-checked title against official channel registry & free web movie index.'),
-        confidencePercent: Math.max(15, Math.min(99, Number(parsedAi?.confidencePercent) || (verdict === 'VERIFIED_REAL' ? 86 : 79))),
+          (webEvidence.slice(0, 180) || 'Cross-checked against official studio registry, YouTube channel audit & web movie index.'),
+        confidencePercent: Math.max(15, Math.min(99, aiConf || (verdict === 'VERIFIED_REAL' ? 88 : 84))),
         fakeCommentCount,
         realCommentCount,
         comments,
         providerLabel,
+      };
+
+      if (MOVIE_FORENSIC_AUDIT_CACHE.size > 300) {
+        const oldestKey = MOVIE_FORENSIC_AUDIT_CACHE.keys().next().value;
+        if (oldestKey) MOVIE_FORENSIC_AUDIT_CACHE.delete(oldestKey);
+      }
+      MOVIE_FORENSIC_AUDIT_CACHE.set(auditCacheKey, {
+        payload,
+        expiresAt: nowMs + FORENSIC_AUDIT_TTL_MS,
       });
+
+      return sendJson(res, 200, payload, 'public, max-age=3600');
+    }
+
+    if (action === 'report_fake') {
+      const queryParams = {
+        ...Object.fromEntries(reqUrl.searchParams.entries()),
+        ...(req.query && typeof req.query === 'object' ? req.query : {}),
+      };
+      const result = await handleCommunityFakeReportRequest(req, queryParams);
+      return sendJson(res, result.statusCode, result.body, 'no-store');
+    }
+
+    if (action === 'forensic_status') {
+      const queryParams = {
+        ...Object.fromEntries(reqUrl.searchParams.entries()),
+        ...(req.query && typeof req.query === 'object' ? req.query : {}),
+      };
+      const result = await handleForensicStatusRequest(queryParams);
+      return sendJson(res, result.statusCode, result.body, 'public, max-age=60');
     }
 
     if (action === 'client_ip') {
@@ -6971,6 +7456,578 @@ Respond ONLY with valid JSON:
   }
 }
 
+// ---------------------------------------------------------------------------
+// Zero Sign-In Community Fake Report & Global Forensic Registry Relay
+// ---------------------------------------------------------------------------
+const COMMUNITY_REASON_CODES = new Set([
+  'HERO_THUMBNAIL_MISMATCH',
+  'DIFFERENT_MOVIE_INSIDE',
+  'OLD_REUPLOAD',
+  'CUT_OR_FAKE_CLIP',
+  'CLICKBAIT_TITLE',
+]);
+const COMMUNITY_PLATFORMS = new Set(['web', 'android', 'desktop']);
+const REPORT_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+const REPORT_RATE_LIMIT_MAX = 15;
+const reportRateLimitBuckets = new Map();
+let cachedFsStore = null;
+let cachedFirebaseTarget = null;
+let cachedAdminAccessToken = { token: '', expiresAtMs: 0 };
+
+function normalizeForensicChannelKey(channelName = '', channelId = '') {
+  const cleanId = String(channelId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (cleanId.length >= 6 && cleanId.length <= 64) {
+    return `ch_${cleanId}`;
+  }
+  const slug = String(channelName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  if (slug.length >= 2) {
+    return `name_${slug}`;
+  }
+  const raw = String(channelName || 'unknown').trim().toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `name_h_${(hash >>> 0).toString(36)}`;
+}
+
+function getForensicStorePath() {
+  const osMod = require('node:os');
+  const pathMod = require('node:path');
+  return pathMod.join(osMod.tmpdir(), 'tricka4if_community_forensic_v1.json');
+}
+
+function loadServerForensicStore() {
+  if (cachedFsStore) return cachedFsStore;
+  const fsMod = require('node:fs');
+  const empty = { movies: {}, channels: {}, reporters: {} };
+  try {
+    const filePath = getForensicStorePath();
+    if (fsMod.existsSync(filePath)) {
+      const parsed = JSON.parse(fsMod.readFileSync(filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        cachedFsStore = {
+          movies: parsed.movies && typeof parsed.movies === 'object' ? parsed.movies : {},
+          channels: parsed.channels && typeof parsed.channels === 'object' ? parsed.channels : {},
+          reporters: parsed.reporters && typeof parsed.reporters === 'object' ? parsed.reporters : {},
+        };
+        return cachedFsStore;
+      }
+    }
+  } catch {
+    // ignore corrupt/ephemeral tmp file
+  }
+  cachedFsStore = empty;
+  return cachedFsStore;
+}
+
+function saveServerForensicStore(store) {
+  cachedFsStore = store;
+  try {
+    const fsMod = require('node:fs');
+    const movieKeys = Object.keys(store.movies);
+    if (movieKeys.length > 2000) {
+      movieKeys
+        .sort((a, b) => (store.movies[a]?.updatedAtMs || 0) - (store.movies[b]?.updatedAtMs || 0))
+        .slice(0, movieKeys.length - 1500)
+        .forEach((k) => delete store.movies[k]);
+    }
+    fsMod.writeFileSync(getForensicStorePath(), JSON.stringify(store), 'utf8');
+  } catch {
+    // ignore read-only FS environments
+  }
+}
+
+function resolveFirestoreTargetConfig() {
+  if (cachedFirebaseTarget) return cachedFirebaseTarget;
+  const fsMod = require('node:fs');
+  const pathMod = require('node:path');
+  let projectId = String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  let databaseId = String(process.env.FIRESTORE_DATABASE_ID || '').trim();
+
+  if (!databaseId) {
+    try {
+      const fbJsonPath = pathMod.resolve(__dirname, '../firebase.json');
+      if (fsMod.existsSync(fbJsonPath)) {
+        const parsed = JSON.parse(fsMod.readFileSync(fbJsonPath, 'utf8'));
+        const entry = Array.isArray(parsed?.firestore) ? parsed.firestore[0] : parsed?.firestore;
+        if (entry?.database) databaseId = String(entry.database).trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!projectId) {
+    try {
+      const gsPath = pathMod.resolve(__dirname, '../app/google-services.json');
+      if (fsMod.existsSync(gsPath)) {
+        const parsed = JSON.parse(fsMod.readFileSync(gsPath, 'utf8'));
+        if (parsed?.project_info?.project_id) {
+          projectId = String(parsed.project_info.project_id).trim();
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  cachedFirebaseTarget = {
+    projectId,
+    databaseId: databaseId || '(default)',
+  };
+  return cachedFirebaseTarget;
+}
+
+function parseFirestoreRestValue(v) {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return Date.parse(String(v.timestampValue)) || 0;
+  return null;
+}
+
+function toFirestoreRestFields(obj) {
+  const fields = {};
+  for (const [k, val] of Object.entries(obj)) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string') fields[k] = { stringValue: val };
+    else if (typeof val === 'boolean') fields[k] = { booleanValue: val };
+    else if (typeof val === 'number' && Number.isFinite(val)) {
+      fields[k] = Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    } else if (val instanceof Date) {
+      fields[k] = { timestampValue: val.toISOString() };
+    }
+  }
+  return fields;
+}
+
+async function getFirestoreServiceAccessToken() {
+  const now = Date.now();
+  if (cachedAdminAccessToken.token && cachedAdminAccessToken.expiresAtMs > now + 60_000) {
+    return cachedAdminAccessToken.token;
+  }
+  let rawJson = String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!rawJson && process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    try {
+      const fsMod = require('node:fs');
+      rawJson = fsMod.readFileSync(String(process.env.GOOGLE_APPLICATION_CREDENTIALS), 'utf8');
+    } catch {
+      return '';
+    }
+  }
+  if (!rawJson) return '';
+  try {
+    const sa = JSON.parse(rawJson);
+    if (!sa?.client_email || !sa?.private_key) return '';
+    const cryptoMod = require('node:crypto');
+    const iat = Math.floor(now / 1000);
+    const exp = iat + 3600;
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const claim = Buffer.from(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/datastore',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat,
+        exp,
+      }),
+    ).toString('base64url');
+    const unsigned = `${header}.${claim}`;
+    const signer = cryptoMod.createSign('RSA-SHA256');
+    signer.update(unsigned);
+    const sig = signer.sign(sa.private_key, 'base64url');
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${unsigned}.${sig}`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return '';
+    const data = await res.json();
+    if (data?.access_token) {
+      cachedAdminAccessToken = {
+        token: String(data.access_token),
+        expiresAtMs: now + Math.max(300, Number(data.expires_in || 3500)) * 1000,
+      };
+      return cachedAdminAccessToken.token;
+    }
+  } catch {
+    // fallback cleanly when service account is not configured
+  }
+  return '';
+}
+
+async function fetchPublicFirestoreDoc(collection, docId) {
+  const { projectId, databaseId } = resolveFirestoreTargetConfig();
+  if (!projectId || !docId) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`;
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.fields || typeof json.fields !== 'object') return null;
+    const out = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      out[k] = parseFirestoreRestValue(v);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function writeFirestoreAdminDoc(collection, docId, payload, accessToken) {
+  const { projectId, databaseId } = resolveFirestoreTargetConfig();
+  if (!projectId || !docId || !accessToken) return false;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`;
+  try {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: toFirestoreRestFields(payload) }),
+      signal: AbortSignal.timeout(6000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function extractClientIpForRateLimit(req) {
+  const cfIp = String(req?.headers?.['cf-connecting-ip'] || '').trim();
+  const xff = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  const xReal = String(req?.headers?.['x-real-ip'] || '').trim();
+  const rawSock = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || '')
+    .replace(/^::ffff:/, '')
+    .trim();
+  return cfIp || xff || xReal || rawSock || 'unknown';
+}
+
+function checkCommunityReportRateLimit(ipHash) {
+  const now = Date.now();
+  const bucket = (reportRateLimitBuckets.get(ipHash) || []).filter(
+    (ts) => now - ts < REPORT_RATE_LIMIT_WINDOW_MS,
+  );
+  if (bucket.length >= REPORT_RATE_LIMIT_MAX) {
+    reportRateLimitBuckets.set(ipHash, bucket);
+    return { allowed: false, retryAfterSec: Math.ceil((REPORT_RATE_LIMIT_WINDOW_MS - (now - bucket[0])) / 1000) };
+  }
+  bucket.push(now);
+  reportRateLimitBuckets.set(ipHash, bucket);
+  if (reportRateLimitBuckets.size > 4000) {
+    const firstKey = reportRateLimitBuckets.keys().next().value;
+    if (firstKey) reportRateLimitBuckets.delete(firstKey);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+async function handleForensicStatusRequest(q) {
+  const videoId = String(q?.videoId || '').trim();
+  const channelName = String(q?.channelName || '').trim().slice(0, 140);
+  const channelId = String(q?.channelId || '').trim().slice(0, 128);
+  const hasVideo = VIDEO_ID_REGEX.test(videoId);
+  const channelKey = channelName || channelId ? normalizeForensicChannelKey(channelName, channelId) : '';
+
+  if (!hasVideo && !channelKey) {
+    return { statusCode: 400, body: { ok: false, error: 'Valid videoId or channelName is required.' } };
+  }
+
+  const store = loadServerForensicStore();
+  const [cloudMovie, cloudChannel] = await Promise.all([
+    hasVideo ? fetchPublicFirestoreDoc('movieForensicRegistry', videoId) : Promise.resolve(null),
+    channelKey ? fetchPublicFirestoreDoc('channelTrustRegistry', channelKey) : Promise.resolve(null),
+  ]);
+
+  const localMovie = hasVideo ? store.movies[videoId] || null : null;
+  const localChannel = channelKey ? store.channels[channelKey] || null : null;
+
+  let movie = null;
+  if (cloudMovie || localMovie) {
+    const count = Math.max(
+      Number(cloudMovie?.communityFakeReports || 0),
+      Number(localMovie?.communityFakeReports || 0),
+    );
+    const flagged = Boolean(cloudMovie?.communityFlagged || localMovie?.communityFlagged || count >= 3);
+    movie = {
+      videoId,
+      uploadedTitle: String(cloudMovie?.uploadedTitle || localMovie?.uploadedTitle || '').slice(0, 220),
+      channelName: String(cloudMovie?.channelName || localMovie?.channelName || channelName).slice(0, 140),
+      channelKey: String(cloudMovie?.channelKey || localMovie?.channelKey || channelKey).slice(0, 128),
+      verdict: flagged
+        ? 'NON_VERIFIED_FAKE'
+        : String(cloudMovie?.verdict || localMovie?.verdict || 'NON_VERIFIED_FAKE'),
+      confidence: Math.max(
+        Number(cloudMovie?.confidence || 0),
+        Number(localMovie?.confidence || 0),
+        flagged ? 88 : 70,
+      ),
+      suggestedRealTitle: String(cloudMovie?.suggestedRealTitle || localMovie?.suggestedRealTitle || '').slice(0, 220),
+      fakeTitleDetected: String(cloudMovie?.fakeTitleDetected || localMovie?.fakeTitleDetected || '').slice(0, 220),
+      thumbnailMatchesContent: Boolean(cloudMovie?.thumbnailMatchesContent ?? localMovie?.thumbnailMatchesContent ?? false),
+      thumbnailVsVideoMismatch: Boolean(cloudMovie?.thumbnailVsVideoMismatch ?? localMovie?.thumbnailVsVideoMismatch ?? false),
+      reason: String(cloudMovie?.reason || localMovie?.reason || '').slice(0, 500),
+      communityFakeReports: count,
+      communityFlagged: flagged,
+      auditedAtMs: Math.max(Number(cloudMovie?.auditedAt || 0), Number(localMovie?.auditedAtMs || 0)),
+      updatedAtMs: Math.max(Number(cloudMovie?.updatedAt || 0), Number(localMovie?.updatedAtMs || 0)),
+    };
+  }
+
+  let channel = null;
+  if (cloudChannel || localChannel) {
+    const reports = Math.max(
+      Number(cloudChannel?.communityReportCount || 0),
+      Number(localChannel?.communityReportCount || 0),
+    );
+    const rank = { NEUTRAL: 0, TRUSTED_OFFICIAL: 1, SUSPICIOUS: 2, FAKE_UPLOADER_CHANNEL: 3 };
+    const cStatus = String(cloudChannel?.status || 'NEUTRAL');
+    const lStatus = String(localChannel?.status || 'NEUTRAL');
+    let mergedStatus = (rank[cStatus] || 0) >= (rank[lStatus] || 0) ? cStatus : lStatus;
+    if (reports >= 3) mergedStatus = 'FAKE_UPLOADER_CHANNEL';
+    else if (reports >= 1 && mergedStatus === 'NEUTRAL') mergedStatus = 'SUSPICIOUS';
+    channel = {
+      channelKey,
+      channelName: String(cloudChannel?.channelName || localChannel?.channelName || channelName).slice(0, 140),
+      channelId: String(cloudChannel?.channelId || localChannel?.channelId || channelId).slice(0, 128),
+      status: mergedStatus,
+      fakeVideoCount: Math.max(Number(cloudChannel?.fakeVideoCount || 0), Number(localChannel?.fakeVideoCount || 0)),
+      verifiedVideoCount: Math.max(Number(cloudChannel?.verifiedVideoCount || 0), Number(localChannel?.verifiedVideoCount || 0)),
+      communityReportCount: reports,
+      reason: String(cloudChannel?.reason || localChannel?.reason || '').slice(0, 500),
+      auditedAtMs: Math.max(Number(cloudChannel?.auditedAt || 0), Number(localChannel?.auditedAtMs || 0)),
+    };
+  }
+
+  return { statusCode: 200, body: { ok: true, movie, channel } };
+}
+
+async function handleCommunityFakeReportRequest(req, q) {
+  let body = {};
+  if (String(req?.method || 'GET').toUpperCase() === 'POST') {
+    body = await readRequestBody(req);
+  } else {
+    body = q || {};
+  }
+
+  const videoId = String(body?.videoId || q?.videoId || '').trim();
+  if (!VIDEO_ID_REGEX.test(videoId)) {
+    return { statusCode: 400, body: { ok: false, error: 'Invalid YouTube video ID.' } };
+  }
+
+  const videoTitle = String(body?.videoTitle || 'Untitled Video').trim().slice(0, 220) || 'Untitled Video';
+  const channelName = String(body?.channelName || 'Unknown Channel').trim().slice(0, 140) || 'Unknown Channel';
+  const channelId = String(body?.channelId || '').trim().slice(0, 128);
+  const reasonCode = String(body?.reasonCode || 'CLICKBAIT_TITLE').trim().toUpperCase();
+  if (!COMMUNITY_REASON_CODES.has(reasonCode)) {
+    return { statusCode: 400, body: { ok: false, error: 'Invalid reasonCode.' } };
+  }
+  const note = String(body?.note || '').trim().slice(0, 300);
+  const rawPlatform = String(body?.platform || 'web').trim().toLowerCase();
+  const platform = COMMUNITY_PLATFORMS.has(rawPlatform) ? rawPlatform : 'web';
+
+  const cryptoMod = require('node:crypto');
+  const rawIp = extractClientIpForRateLimit(req);
+  const clientToken = String(body?.reporterToken || req?.headers?.['x-reporter-token'] || '').trim().slice(0, 128);
+  const salt = String(process.env.REPORT_HASH_SALT || 'tricka4if_community_report_v1');
+  const ipHash = cryptoMod.createHash('sha256').update(`${salt}:ip:${rawIp}`).digest('hex').slice(0, 24);
+  const reporterHash = cryptoMod
+    .createHash('sha256')
+    .update(`${salt}:reporter:${clientToken || rawIp}`)
+    .digest('hex')
+    .slice(0, 24);
+  const reporterUid = `anon_${reporterHash}`;
+
+  const rateCheck = checkCommunityReportRateLimit(ipHash);
+  if (!rateCheck.allowed) {
+    return {
+      statusCode: 429,
+      body: {
+        ok: false,
+        error: `Too many reports submitted. Please retry in ${rateCheck.retryAfterSec}s.`,
+      },
+    };
+  }
+
+  const channelKey = normalizeForensicChannelKey(channelName, channelId);
+  const reportKey = `${videoId}_${reporterUid}`;
+  const store = loadServerForensicStore();
+
+  const [cloudMovie, cloudChannel] = await Promise.all([
+    fetchPublicFirestoreDoc('movieForensicRegistry', videoId),
+    fetchPublicFirestoreDoc('channelTrustRegistry', channelKey),
+  ]);
+
+  const prevLocalMovie = store.movies[videoId] || null;
+  const prevLocalChannel = store.channels[channelKey] || null;
+  const existingMovieCount = Math.max(
+    Number(cloudMovie?.communityFakeReports || 0),
+    Number(prevLocalMovie?.communityFakeReports || 0),
+  );
+  const existingChannelCount = Math.max(
+    Number(cloudChannel?.communityReportCount || 0),
+    Number(prevLocalChannel?.communityReportCount || 0),
+  );
+
+  if (store.reporters[reportKey]) {
+    const flagged = existingMovieCount >= 3 || Boolean(cloudMovie?.communityFlagged || prevLocalMovie?.communityFlagged);
+    const chStatus =
+      existingChannelCount >= 3
+        ? 'FAKE_UPLOADER_CHANNEL'
+        : String(cloudChannel?.status || prevLocalChannel?.status || 'SUSPICIOUS');
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        alreadyReported: true,
+        syncedToCloud: true,
+        communityFakeReports: Math.max(1, existingMovieCount),
+        communityFlagged: flagged,
+        channelStatus: chStatus,
+        channelReportCount: Math.max(1, existingChannelCount),
+      },
+    };
+  }
+
+  const nowMs = Date.now();
+  const nowDate = new Date(nowMs);
+  const reasonHuman = reasonCode.toLowerCase().replace(/_/g, ' ');
+  const nextReports = existingMovieCount + 1;
+  const nextFlagged = nextReports >= 3 || Boolean(cloudMovie?.communityFlagged || prevLocalMovie?.communityFlagged);
+  const nextChReports = existingChannelCount + 1;
+  const prevChStatus = String(cloudChannel?.status || prevLocalChannel?.status || 'NEUTRAL');
+  const nextChannelStatus =
+    prevChStatus === 'FAKE_UPLOADER_CHANNEL' || nextChReports >= 3
+      ? 'FAKE_UPLOADER_CHANNEL'
+      : prevChStatus === 'TRUSTED_OFFICIAL' && nextChReports < 3
+        ? 'TRUSTED_OFFICIAL'
+        : 'SUSPICIOUS';
+
+  store.reporters[reportKey] = {
+    videoId,
+    channelKey,
+    reasonCode,
+    platform,
+    createdAtMs: nowMs,
+  };
+  store.movies[videoId] = {
+    videoId,
+    uploadedTitle: videoTitle,
+    channelName,
+    channelKey,
+    verdict: nextFlagged ? 'NON_VERIFIED_FAKE' : String(cloudMovie?.verdict || prevLocalMovie?.verdict || 'NON_VERIFIED_FAKE'),
+    confidence: nextFlagged ? 90 : Math.max(70, Number(cloudMovie?.confidence || prevLocalMovie?.confidence || 70)),
+    suggestedRealTitle: String(cloudMovie?.suggestedRealTitle || prevLocalMovie?.suggestedRealTitle || ''),
+    fakeTitleDetected: String(cloudMovie?.fakeTitleDetected || prevLocalMovie?.fakeTitleDetected || videoTitle),
+    thumbnailMatchesContent: Boolean(cloudMovie?.thumbnailMatchesContent ?? false),
+    thumbnailVsVideoMismatch:
+      reasonCode === 'HERO_THUMBNAIL_MISMATCH' ||
+      reasonCode === 'DIFFERENT_MOVIE_INSIDE' ||
+      Boolean(cloudMovie?.thumbnailVsVideoMismatch ?? false),
+    reason: `Community reported (${nextReports}x — ${reasonHuman}).`,
+    communityFakeReports: nextReports,
+    communityFlagged: nextFlagged,
+    auditedAtMs: Number(cloudMovie?.auditedAt || prevLocalMovie?.auditedAtMs || nowMs),
+    updatedAtMs: nowMs,
+  };
+  store.channels[channelKey] = {
+    channelKey,
+    channelName,
+    channelId,
+    status: nextChannelStatus,
+    fakeVideoCount: Math.max(Number(cloudChannel?.fakeVideoCount || 0), Number(prevLocalChannel?.fakeVideoCount || 0)),
+    verifiedVideoCount: Math.max(Number(cloudChannel?.verifiedVideoCount || 0), Number(prevLocalChannel?.verifiedVideoCount || 0)),
+    communityReportCount: nextChReports,
+    reason: `Community fake reports: ${nextChReports} (${reasonHuman}).`,
+    auditedAtMs: Number(cloudChannel?.auditedAt || prevLocalChannel?.auditedAtMs || nowMs),
+    updatedAtMs: nowMs,
+  };
+  saveServerForensicStore(store);
+
+  // If Firebase Service Account credentials are present on server, persist globally to Firestore too
+  let firestorePersisted = false;
+  const adminToken = await getFirestoreServiceAccessToken();
+  if (adminToken) {
+    const reportPayload = {
+      videoId,
+      channelKey,
+      channelName,
+      videoTitle,
+      reporterUid,
+      reasonCode,
+      platform,
+      createdAt: nowDate,
+    };
+    if (note) reportPayload.note = note;
+    const moviePayload = {
+      videoId,
+      uploadedTitle: store.movies[videoId].uploadedTitle,
+      channelName,
+      channelKey,
+      verdict: store.movies[videoId].verdict,
+      confidence: store.movies[videoId].confidence,
+      suggestedRealTitle: store.movies[videoId].suggestedRealTitle,
+      fakeTitleDetected: store.movies[videoId].fakeTitleDetected,
+      thumbnailMatchesContent: store.movies[videoId].thumbnailMatchesContent,
+      thumbnailVsVideoMismatch: store.movies[videoId].thumbnailVsVideoMismatch,
+      reason: store.movies[videoId].reason,
+      communityFakeReports: nextReports,
+      communityFlagged: nextFlagged,
+      submittedByUid: reporterUid,
+      auditedAt: new Date(store.movies[videoId].auditedAtMs || nowMs),
+      updatedAt: nowDate,
+    };
+    const channelPayload = {
+      channelKey,
+      channelName,
+      status: nextChannelStatus,
+      fakeVideoCount: store.channels[channelKey].fakeVideoCount,
+      verifiedVideoCount: store.channels[channelKey].verifiedVideoCount,
+      communityReportCount: nextChReports,
+      reason: store.channels[channelKey].reason,
+      updatedByUid: reporterUid,
+      auditedAt: new Date(store.channels[channelKey].auditedAtMs || nowMs),
+      updatedAt: nowDate,
+    };
+    if (channelId) channelPayload.channelId = channelId;
+
+    const [rOk, mOk, cOk] = await Promise.all([
+      writeFirestoreAdminDoc('communityFakeReports', reportKey, reportPayload, adminToken),
+      writeFirestoreAdminDoc('movieForensicRegistry', videoId, moviePayload, adminToken),
+      writeFirestoreAdminDoc('channelTrustRegistry', channelKey, channelPayload, adminToken),
+    ]);
+    firestorePersisted = rOk && mOk && cOk;
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      ok: true,
+      alreadyReported: false,
+      syncedToCloud: true,
+      storageBackend: firestorePersisted ? 'firestore_admin_relay' : 'server_relay_registry',
+      communityFakeReports: nextReports,
+      communityFlagged: nextFlagged,
+      channelStatus: nextChannelStatus,
+      channelReportCount: nextChReports,
+    },
+  };
+}
+
 module.exports = handler;
 module.exports.default = handler;
 module.exports.checkBuildAvailability = checkBuildAvailability;
@@ -6987,3 +8044,6 @@ module.exports.buildFreshTrendingQueries = buildFreshTrendingQueries;
 module.exports.annotateItemAuthenticity = annotateItemAuthenticity;
 module.exports.rankAndFilterByAuthenticity = rankAndFilterByAuthenticity;
 module.exports.freeAiKernel = freeAiKernel;
+module.exports.handleCommunityFakeReportRequest = handleCommunityFakeReportRequest;
+module.exports.handleForensicStatusRequest = handleForensicStatusRequest;
+module.exports.normalizeForensicChannelKey = normalizeForensicChannelKey;

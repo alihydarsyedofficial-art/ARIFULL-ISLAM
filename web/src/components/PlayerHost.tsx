@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Bell,
   BellRing,
   ChevronDown,
@@ -11,12 +10,15 @@ import {
   Film,
   Headphones,
   Languages,
+  Moon,
   Music,
   Pause,
   PictureInPicture2,
   Play,
   RefreshCw,
   Repeat,
+  RotateCcw,
+  RotateCw,
   SkipForward,
   Sparkles,
   Subtitles,
@@ -88,6 +90,7 @@ interface PlayerHostProps {
   onCycleFaceBlur: () => void;
   onToggleWomenFaceBlur: () => void;
   onToggleMenFaceBlur: () => void;
+  onToggleNoiseFilter?: () => void;
   onToggleAutoSponsorSkip: () => void;
   onUpdateAbLoop: (a: number | null, b: number | null) => void;
   onCycleSpeed: () => void;
@@ -96,11 +99,21 @@ interface PlayerHostProps {
   onRetryDirectStream: (item: MediaItem, resumeSec?: number) => void;
   onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
   onMinimize: () => void;
+  onExpand?: () => void;
+  isMinimized?: boolean;
   onClose: () => void;
   isChannelSubscribed?: boolean;
   onToggleSubscribeChannel?: (channel: string) => void;
   movieVerification?: MovieVerificationResult;
   onMovieVerificationReady?: (result: MovieVerificationResult) => void;
+  isReportedFake?: boolean;
+  onReportFake?: (item: MediaItem) => void;
+  sleepTimerRemainingSec?: number | null;
+  sleepTimerEndOfVideo?: boolean;
+  sleepPauseNonce?: number;
+  onSetSleepTimerMinutes?: (minutes: number) => void;
+  onSetSleepTimerEndOfVideo?: (enabled: boolean) => void;
+  onExtendSleepTimer?: (extraMinutes?: number) => void;
 }
 
 type YtInstance = {
@@ -179,6 +192,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onCycleFaceBlur,
   onToggleWomenFaceBlur,
   onToggleMenFaceBlur,
+  onToggleNoiseFilter,
   onToggleAutoSponsorSkip,
   onUpdateAbLoop,
   onCycleSpeed,
@@ -187,12 +201,23 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onRetryDirectStream,
   onDownload,
   onMinimize,
+  onExpand,
+  isMinimized = false,
   onClose,
   isChannelSubscribed = false,
   onToggleSubscribeChannel,
   movieVerification,
   onMovieVerificationReady,
+  isReportedFake = false,
+  onReportFake,
+  sleepTimerRemainingSec = null,
+  sleepTimerEndOfVideo = false,
+  sleepPauseNonce = 0,
+  onSetSleepTimerMinutes,
+  onSetSleepTimerEndOfVideo,
+  onExtendSleepTimer,
 }) => {
+  const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YtInstance | null>(null);
   const htmlMediaRef = useRef<HTMLVideoElement | null>(null);
@@ -205,9 +230,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     new WeakMap(),
   );
   const activeSourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const highpassFilterRef = useRef<BiquadFilterNode | null>(null);
+  const voiceBandFilterRef = useRef<BiquadFilterNode | null>(null);
+  const lowpassFilterRef = useRef<BiquadFilterNode | null>(null);
+  const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const noiseGateGainRef = useRef<GainNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const bassFilterRef = useRef<BiquadFilterNode | null>(null);
   const trebleFilterRef = useRef<BiquadFilterNode | null>(null);
+  const noiseGateRafRef = useRef<number | null>(null);
+  const [isDubSpeaking, setIsDubSpeaking] = useState(false);
 
   const [currentSec, setCurrentSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -215,8 +248,19 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [needsUserTap, setNeedsUserTap] = useState(false);
   const [embedError, setEmbedError] = useState<string | null>(null);
   const [showAbOverlay, setShowAbOverlay] = useState(false);
+  const [showSleepPanel, setShowSleepPanel] = useState(false);
   const [showDubPanel, setShowDubPanel] = useState(false);
   const [showSummarizer, setShowSummarizer] = useState(false);
+  const [hudToast, setHudToast] = useState<string | null>(null);
+  const hudToastTimerRef = useRef<number | null>(null);
+  const [miniDragOffset, setMiniDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const miniDragStartRef = useRef<{
+    pointerX: number;
+    pointerY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const [isMutedShortcut, setIsMutedShortcut] = useState(false);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [summaryError, setSummaryError] = useState('');
   const [videoSummary, setVideoSummary] = useState<VideoSummaryResult | null>(null);
@@ -228,6 +272,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [endDraft, setEndDraft] = useState(safety.abLoopB?.toString() ?? '');
   const lastSpokenRef = useRef('');
   const appliedStartSeekRef = useRef(false);
+  const seekGuardUntilRef = useRef(0);
   const lastSkippedSponsorEndRef = useRef(-1);
   const playbackSpeedRef = useRef(safety.playbackSpeed);
   const autoFallbackIdsRef = useRef<Set<string>>(new Set());
@@ -318,7 +363,13 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const isCorsSafeDirectSrc = isAlreadyCorsSafeSrc || needsProxyForFaceBlur;
   const isDubActive = autoDub.lang !== 'off';
   const shouldSpeakDub = isDubActive && autoDub.voiceEnabled;
-  const targetVolumePct = !shouldSpeakDub ? 100 : autoDub.muteOriginal ? 0 : 14;
+  const targetVolumePct = !shouldSpeakDub
+    ? 100
+    : autoDub.muteOriginal
+      ? 0
+      : isDubSpeaking
+        ? 10
+        : 78;
 
   useEffect(() => {
     setEmbedError(null);
@@ -341,14 +392,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
     let cancelled = false;
     let playbackStarted = false;
+    let lastYtState = -1;
     const readyFallbackTimer = window.setTimeout(() => {
       if (!cancelled) setIsVideoReady(true);
-    }, 1800);
+    }, 1200);
 
-    // Watchdog: detect silent YouTube "Sign in to confirm you're not a bot" / "age-restricted" overlays
-    // where YT.Player never fires onError and never enters playing state.
+    // Smart Watchdog: only switch to direct stream if YouTube stays truly unstarted/blocked
+    // (never tear down an already buffering/playing/user-paused YouTube player).
     const stallFallbackTimer = window.setTimeout(() => {
-      if (cancelled || playbackStarted) return;
+      if (cancelled || playbackStarted || lastYtState === 1 || lastYtState === 2 || lastYtState === 3) {
+        return;
+      }
       const curT = Number(ytPlayerRef.current?.getCurrentTime?.() || 0);
       if (curT < 0.2 && !autoFallbackIdsRef.current.has(media.id)) {
         autoFallbackIdsRef.current.add(media.id);
@@ -356,7 +410,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         setEmbedError(null);
         onRetryDirectStreamRef.current(media, 0);
       }
-    }, 4500);
+    }, 8500);
 
     const hostEl = ytHostRef.current;
     if (hostEl) {
@@ -371,9 +425,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           : '';
       const iframe = document.createElement('iframe');
       iframe.id = 'tricka4if-yt-embed-frame';
-      iframe.src = `https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&fs=1&vq=${
-        safety.hdClarity ? 'hd1080' : 'large'
-      }${origin}`;
+      iframe.loading = 'eager';
+      iframe.src = `https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&fs=1${origin}`;
       iframe.title = media.title || 'TRICK A4IF TUBE Player';
       iframe.allow =
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen';
@@ -411,6 +464,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               },
               onStateChange: (ev: { data: number }) => {
                 if (cancelled) return;
+                lastYtState = ev.data;
                 if (ev.data === 1 || ev.data === 2 || ev.data === 3) {
                   setIsVideoReady(true);
                 }
@@ -450,7 +504,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       window.clearTimeout(stallFallbackTimer);
       safeDestroyYtPlayer(ytPlayerRef);
     };
-  }, [media.id, isYouTube, isMp3Mode, safety.hdClarity]);
+  }, [media.id, isYouTube, isMp3Mode]);
 
   useEffect(() => {
     if (isYouTube || isMp3Mode) return;
@@ -566,6 +620,10 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
   useEffect(() => {
     return () => {
+      if (noiseGateRafRef.current !== null) {
+        window.clearInterval(noiseGateRafRef.current);
+        noiseGateRafRef.current = null;
+      }
       try {
         activeSourceNodeRef.current?.disconnect();
       } catch {
@@ -592,26 +650,80 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       let ctx = audioCtxRef.current;
       if (!ctx || ctx.state === 'closed') {
         ctx = new Ctx();
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 20;
+        hp.Q.value = 0.707;
+
+        const voicePeak = ctx.createBiquadFilter();
+        voicePeak.type = 'peaking';
+        voicePeak.frequency.value = 1800;
+        voicePeak.Q.value = 0.85;
+        voicePeak.gain.value = 0;
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 20000;
+        lp.Q.value = 0.707;
+
         const bass = ctx.createBiquadFilter();
         bass.type = 'lowshelf';
         bass.frequency.value = 180;
+
         const treble = ctx.createBiquadFilter();
         treble.type = 'highshelf';
         treble.frequency.value = 3400;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -24;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 3.5;
+        compressor.attack.value = 0.008;
+        compressor.release.value = 0.16;
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.75;
+
+        const noiseGateGain = ctx.createGain();
+        noiseGateGain.gain.value = 1.0;
+
         const gain = ctx.createGain();
+
+        hp.connect(voicePeak);
+        voicePeak.connect(lp);
+        lp.connect(bass);
         bass.connect(treble);
-        treble.connect(gain);
+        treble.connect(compressor);
+        compressor.connect(analyser);
+        analyser.connect(noiseGateGain);
+        noiseGateGain.connect(gain);
         gain.connect(ctx.destination);
+
         audioCtxRef.current = ctx;
+        highpassFilterRef.current = hp;
+        voiceBandFilterRef.current = voicePeak;
+        lowpassFilterRef.current = lp;
         bassFilterRef.current = bass;
         trebleFilterRef.current = treble;
+        compressorRef.current = compressor;
+        analyserRef.current = analyser;
+        noiseGateGainRef.current = noiseGateGain;
         gainNodeRef.current = gain;
       }
 
+      const hp = highpassFilterRef.current;
+      const voicePeak = voiceBandFilterRef.current;
+      const lp = lowpassFilterRef.current;
       const bass = bassFilterRef.current;
       const treble = trebleFilterRef.current;
+      const compressor = compressorRef.current;
+      const analyser = analyserRef.current;
+      const noiseGateGain = noiseGateGainRef.current;
       const gain = gainNodeRef.current;
-      if (!bass || !treble || !gain) return;
+      if (!hp || !voicePeak || !lp || !bass || !treble || !compressor || !analyser || !noiseGateGain || !gain) {
+        return;
+      }
 
       let src = mediaSourceMapRef.current.get(el);
       if (!src) {
@@ -624,9 +736,18 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         } catch {
           // ignore
         }
-        src.connect(bass);
+        src.connect(hp);
         activeSourceNodeRef.current = src;
       }
+
+      const now = ctx.currentTime;
+      // Real 300Hz–3400Hz speech-band isolation + dynamic noise floor suppression
+      hp.frequency.setTargetAtTime(safety.noiseFilter ? 280 : 20, now, 0.04);
+      hp.Q.setTargetAtTime(safety.noiseFilter ? 0.9 : 0.707, now, 0.04);
+      voicePeak.gain.setTargetAtTime(safety.noiseFilter ? 3.5 : 0, now, 0.04);
+      lp.frequency.setTargetAtTime(safety.noiseFilter ? 3600 : 20000, now, 0.04);
+      compressor.ratio.setTargetAtTime(safety.noiseFilter ? 5.0 : 2.0, now, 0.04);
+      compressor.threshold.setTargetAtTime(safety.noiseFilter ? -28 : -18, now, 0.04);
 
       const eqMap: Record<SafetySettings['eqPreset'], [number, number]> = {
         FLAT: [0, 0],
@@ -636,15 +757,52 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         NIGHT: [-3, -2],
       };
       const [bGain, tGain] = eqMap[safety.eqPreset];
-      bass.gain.value = safety.noiseFilter ? bGain - 3 : bGain;
-      treble.gain.value = tGain;
-      gain.gain.value = Math.max(0.5, Math.min(2.0, safety.audioBoost));
+      bass.gain.setTargetAtTime(safety.noiseFilter ? Math.min(bGain, 0) - 2 : bGain, now, 0.04);
+      treble.gain.setTargetAtTime(tGain, now, 0.04);
+      gain.gain.setTargetAtTime(Math.max(0.5, Math.min(2.0, safety.audioBoost)), now, 0.04);
+
+      if (noiseGateRafRef.current !== null) {
+        window.clearInterval(noiseGateRafRef.current);
+        noiseGateRafRef.current = null;
+      }
+      if (safety.noiseFilter) {
+        const samples = new Float32Array(analyser.fftSize);
+        let noiseFloorRms = 0.014;
+        noiseGateRafRef.current = window.setInterval(() => {
+          if (!audioCtxRef.current || audioCtxRef.current.state !== 'running') return;
+          analyser.getFloatTimeDomainData(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i += 1) {
+            sumSq += samples[i] * samples[i];
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          if (rms < noiseFloorRms * 1.4) {
+            noiseFloorRms = noiseFloorRms * 0.92 + rms * 0.08;
+          }
+          const threshold = Math.max(0.012, Math.min(0.045, noiseFloorRms * 1.85));
+          const gateTarget = rms >= threshold ? 1.0 : 0.16;
+          noiseGateGain.gain.setTargetAtTime(
+            gateTarget,
+            audioCtxRef.current.currentTime,
+            gateTarget > 0.5 ? 0.015 : 0.085,
+          );
+        }, 35);
+      } else {
+        noiseGateGain.gain.setTargetAtTime(1.0, now, 0.04);
+      }
+
       if (!el.paused && ctx.state === 'suspended') {
         void ctx.resume().catch(() => undefined);
       }
     } catch {
       // ignore cross-origin audio graph limits
     }
+    return () => {
+      if (noiseGateRafRef.current !== null) {
+        window.clearInterval(noiseGateRafRef.current);
+        noiseGateRafRef.current = null;
+      }
+    };
   }, [
     isYouTube,
     isMp3Mode,
@@ -659,6 +817,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   useEffect(() => {
     if (isMp3Mode || !isPlaying) return;
     const timer = window.setInterval(() => {
+      if (Date.now() < seekGuardUntilRef.current) return;
       let t = 0;
       if (isYouTube && ytPlayerRef.current?.getCurrentTime) {
         t = Number(ytPlayerRef.current.getCurrentTime()) || 0;
@@ -691,14 +850,67 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     return () => window.clearInterval(timer);
   }, [isMp3Mode, isPlaying, isYouTube, safety.abLoopA, safety.abLoopB, safety.autoSponsorSkip, sponsorSegments]);
 
+  const showHudToast = (label: string) => {
+    setHudToast(label);
+    if (hudToastTimerRef.current !== null) {
+      window.clearTimeout(hudToastTimerRef.current);
+    }
+    hudToastTimerRef.current = window.setTimeout(() => {
+      setHudToast(null);
+      hudToastTimerRef.current = null;
+    }, 900);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hudToastTimerRef.current !== null) {
+        window.clearTimeout(hudToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sleepPauseNonce) return;
+    if (htmlMediaRef.current && !htmlMediaRef.current.paused) {
+      htmlMediaRef.current.pause();
+    }
+    try {
+      ytPlayerRef.current?.pauseVideo?.();
+    } catch {
+      // ignore
+    }
+    setIsPlaying(false);
+    showHudToast('Sleep Timer • Paused');
+  }, [sleepPauseNonce]);
+
   const seekTo = (sec: number) => {
     const safeSec = Math.max(0, Math.floor(sec));
+    seekGuardUntilRef.current = Date.now() + 900;
     if (isYouTube && ytPlayerRef.current?.seekTo) {
       ytPlayerRef.current.seekTo(safeSec, true);
     } else if (htmlMediaRef.current) {
       htmlMediaRef.current.currentTime = safeSec;
     }
     setCurrentSec(safeSec);
+  };
+
+  const seekRelative = (deltaSec: number) => {
+    if (isMp3Mode) {
+      const baseSec = Math.floor(bgPlayback.currentTimeSec || 0);
+      const nextSec = Math.max(0, baseSec + deltaSec);
+      onSeekMp3(nextSec);
+    } else if (isYouTube && ytPlayerRef.current?.getCurrentTime) {
+      const baseSec = Number(ytPlayerRef.current.getCurrentTime() || currentSec || 0);
+      seekTo(Math.max(0, baseSec + deltaSec));
+    } else if (htmlMediaRef.current) {
+      const baseSec = Number(htmlMediaRef.current.currentTime || currentSec || 0);
+      const dur = Number(htmlMediaRef.current.duration || 0);
+      const target = Math.max(0, dur > 0 ? Math.min(dur, baseSec + deltaSec) : baseSec + deltaSec);
+      seekTo(target);
+    } else {
+      seekTo(Math.max(0, currentSec + deltaSec));
+    }
+    showHudToast(deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`);
   };
 
   const effectiveIsPlaying = isMp3Mode ? bgPlayback.isPlaying : isPlaying;
@@ -709,24 +921,156 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       return;
     }
     if (isYouTube) {
+      const nextPlaying = !isPlaying;
+      setIsPlaying(nextPlaying);
       const yt = ytPlayerRef.current;
-      if (!yt) return;
-      if (isPlaying) {
-        yt.pauseVideo?.();
-        setIsPlaying(false);
-      } else {
-        yt.playVideo?.();
+      if (yt) {
+        try {
+          if (nextPlaying) {
+            yt.playVideo?.();
+          } else {
+            yt.pauseVideo?.();
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      // Fallback: postMessage directly to the embedded YouTube iframe if YT.Player hasn't finished binding yet
+      const iframe = ytHostRef.current?.querySelector('iframe');
+      if (iframe?.contentWindow) {
+        try {
+          iframe.contentWindow.postMessage(
+            JSON.stringify({
+              event: 'command',
+              func: nextPlaying ? 'playVideo' : 'pauseVideo',
+              args: '',
+            }),
+            '*',
+          );
+        } catch {
+          // ignore
+        }
       }
       return;
     }
     const el = htmlMediaRef.current;
     if (!el) return;
     if (el.paused) {
-      el.play().catch(() => setNeedsUserTap(true));
+      setIsPlaying(true);
+      el.play()
+        .then(() => {
+          setNeedsUserTap(false);
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          setIsPlaying(false);
+          setNeedsUserTap(true);
+        });
     } else {
       el.pause();
+      setIsPlaying(false);
     }
   };
+
+  const toggleMuteShortcut = () => {
+    if (isYouTube && ytPlayerRef.current) {
+      const nextMuted = !isMutedShortcut;
+      try {
+        if (nextMuted) ytPlayerRef.current.mute?.();
+        else ytPlayerRef.current.unMute?.();
+      } catch {
+        // ignore
+      }
+      setIsMutedShortcut(nextMuted);
+      showHudToast(nextMuted ? 'Muted' : 'Unmuted');
+      return;
+    }
+    const el = htmlMediaRef.current;
+    if (!el) return;
+    el.muted = !el.muted;
+    setIsMutedShortcut(el.muted);
+    showHudToast(el.muted ? 'Muted' : 'Unmuted');
+  };
+
+  const toggleFullscreenShortcut = () => {
+    const target = stageWrapperRef.current || htmlMediaRef.current;
+    if (!target) return;
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.();
+        showHudToast('Exit Fullscreen');
+      } else {
+        void target.requestFullscreen?.();
+        showHudToast('Fullscreen');
+      }
+    } catch {
+      // ignore fullscreen denial
+    }
+  };
+
+  const shortcutsStateRef = useRef({
+    togglePlayPause,
+    seekRelative,
+    toggleMuteShortcut,
+    toggleFullscreenShortcut,
+    onCycleSpeed,
+    effectiveIsPlaying,
+    playbackSpeed: safety.playbackSpeed,
+  });
+  shortcutsStateRef.current = {
+    togglePlayPause,
+    seekRelative,
+    toggleMuteShortcut,
+    toggleFullscreenShortcut,
+    onCycleSpeed,
+    effectiveIsPlaying,
+    playbackSpeed: safety.playbackSpeed,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key;
+      const lower = key.toLowerCase();
+      const s = shortcutsStateRef.current;
+      if (key === ' ' || lower === 'k') {
+        e.preventDefault();
+        s.togglePlayPause();
+        showHudToast(s.effectiveIsPlaying ? 'Paused' : 'Playing');
+      } else if (lower === 'j' || key === 'ArrowLeft') {
+        e.preventDefault();
+        s.seekRelative(-10);
+      } else if (lower === 'l' || key === 'ArrowRight') {
+        e.preventDefault();
+        s.seekRelative(10);
+      } else if (lower === 'm') {
+        e.preventDefault();
+        s.toggleMuteShortcut();
+      } else if (lower === 'f') {
+        e.preventDefault();
+        s.toggleFullscreenShortcut();
+      } else if (key === '>' || key === '<') {
+        e.preventDefault();
+        s.onCycleSpeed();
+        const steps = [0.75, 1, 1.25, 1.5, 2];
+        const next = steps.find((v) => v > s.playbackSpeed + 0.01) || steps[0];
+        showHudToast(`${next}x`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const activeCueInfo = useMemo(() => {
     if (!isDubActive || !autoDub.cues.length) return null;
@@ -751,6 +1095,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     if (!('speechSynthesis' in window)) return;
     if (!shouldSpeakDub || !isPlaying) {
       window.speechSynthesis.cancel();
+      setIsDubSpeaking(false);
       return;
     }
     if (!activeCue) return;
@@ -777,6 +1122,9 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       0.75,
       Math.min(1.8, safety.playbackSpeed * (activeCueGender === 'female' ? 1.05 : 1.01)),
     );
+    utter.onstart = () => setIsDubSpeaking(true);
+    utter.onend = () => setIsDubSpeaking(false);
+    utter.onerror = () => setIsDubSpeaking(false);
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utter);
   }, [
@@ -892,9 +1240,79 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     return `${m}:${String(r).padStart(2, '0')}`;
   };
 
+  const isSleepActive = sleepTimerRemainingSec !== null || sleepTimerEndOfVideo;
+
+  useEffect(() => {
+    if (!isMinimized) {
+      setMiniDragOffset({ x: 0, y: 0 });
+    }
+  }, [isMinimized, media.id]);
+
+  const handleMiniDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isMinimized) return;
+    e.preventDefault();
+    miniDragStartRef.current = {
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      originX: miniDragOffset.x,
+      originY: miniDragOffset.y,
+    };
+    const onMove = (ev: PointerEvent) => {
+      const st = miniDragStartRef.current;
+      if (!st) return;
+      const dx = ev.clientX - st.pointerX;
+      const dy = ev.clientY - st.pointerY;
+      const maxLeft = -Math.max(0, window.innerWidth - 368);
+      const maxUp = -Math.max(0, window.innerHeight - 280);
+      setMiniDragOffset({
+        x: Math.min(0, Math.max(maxLeft, st.originX + dx)),
+        y: Math.min(0, Math.max(maxUp, st.originY + dy)),
+      });
+    };
+    const onUp = () => {
+      miniDragStartRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   return (
-    <section className="player-shell">
-      <div className="player-stage-wrapper">
+    <section
+      className={`player-shell${isMinimized ? ' player-shell-minimized' : ''}`}
+      data-testid={isMinimized ? 'live-mini-player-shell' : 'expanded-player-shell'}
+      style={
+        isMinimized && (miniDragOffset.x !== 0 || miniDragOffset.y !== 0)
+          ? { transform: `translate3d(${miniDragOffset.x}px, ${miniDragOffset.y}px, 0)` }
+          : undefined
+      }
+    >
+      {isMinimized && (
+        <div
+          className="player-mini-drag-bar"
+          data-testid="floating-mini-player-drag-handle"
+          onPointerDown={handleMiniDragPointerDown}
+          title="Drag to move floating mini-player"
+        >
+          <span className="player-mini-drag-pill" />
+        </div>
+      )}
+      <div className="player-stage-wrapper" ref={stageWrapperRef}>
+        {!isMinimized && (
+          <button
+            type="button"
+            className="player-stage-minimize-btn"
+            data-testid="player-stage-minimize-btn"
+            onClick={onMinimize}
+            title="Minimize to mini-player (browse other videos)"
+            aria-label="Minimize video to mini-player"
+          >
+            <ChevronDown size={20} />
+          </button>
+        )}
         <div className={isMp3Mode ? 'player-stage mp3-mode-stage' : 'player-stage'}>
           {isMp3Mode ? (
             <div className="mp3-audio-stage">
@@ -1178,6 +1596,29 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             </div>
           )}
 
+          {isSleepActive && !embedError && (
+            <button
+              type="button"
+              className="player-sleep-badge"
+              data-testid="web-sleep-timer-badge"
+              onClick={() => setShowSleepPanel((v) => !v)}
+              title={t(language, 'sleepTimerTitle')}
+            >
+              <Moon size={12} />
+              <span>
+                {sleepTimerEndOfVideo
+                  ? t(language, 'sleepTimerEndOfVideo')
+                  : `Sleep ${fmtTime(sleepTimerRemainingSec || 0)}`}
+              </span>
+            </button>
+          )}
+
+          {hudToast && !embedError && (
+            <div className="player-hud-toast" role="status" aria-live="polite" data-testid="player-hud-toast">
+              {hudToast}
+            </div>
+          )}
+
           {embedError && (
             <div className="player-error-overlay">
               <div style={{ fontSize: 14 }}>{embedError}</div>
@@ -1217,21 +1658,91 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               </div>
             </div>
           )}
+          {isMinimized && (
+            <button
+              type="button"
+              className="player-mini-stage-expand-hit"
+              onClick={() => onExpand?.()}
+              aria-label="Expand video player"
+              title="Tap to expand player"
+            />
+          )}
         </div>
       </div>
 
+      {isMinimized ? (
+        <div className="player-mini-controls" data-testid="player-mini-controls">
+          <div
+            className="player-mini-meta"
+            role="button"
+            tabIndex={0}
+            onClick={() => onExpand?.()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onExpand?.();
+              }
+            }}
+          >
+            <div className="player-mini-title">
+              {isMp3Mode ? `🎵 ${media.title}` : media.title}
+            </div>
+            <div className="player-mini-sub">
+              {media.channel} • {effectiveIsPlaying ? 'Playing' : 'Paused'} • Tap to expand
+            </div>
+          </div>
+          <div className="player-mini-actions">
+            <button
+              type="button"
+              className="mini-btn play"
+              onClick={togglePlayPause}
+              aria-label={effectiveIsPlaying ? 'Pause' : 'Play'}
+              title={effectiveIsPlaying ? 'Pause' : 'Play'}
+            >
+              {effectiveIsPlaying ? <Pause size={13} /> : <Play size={13} />}
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={() => onExpand?.()}
+              aria-label="Expand player"
+              title="Expand player"
+            >
+              <ChevronUp size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onNext}
+              aria-label="Next video"
+              title="Next video"
+            >
+              <SkipForward size={13} />
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onClose}
+              aria-label="Close player"
+              title="Close player"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="player-footer">
         <div className="player-footer-top">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
             <button
               type="button"
               className="icon-btn icon-only"
-              onClick={onClose}
-              title="Back to Home feed"
-              aria-label="Back to Home feed"
+              onClick={onMinimize}
+              title="Minimize to mini-player (browse other videos)"
+              aria-label="Minimize to mini-player"
               style={{ flexShrink: 0 }}
             >
-              <ArrowLeft size={16} />
+              <ChevronDown size={18} />
             </button>
             <div className="player-title-block">
               <div className="player-title-text">{media.title}</div>
@@ -1347,6 +1858,30 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               <button
                 type="button"
                 className="icon-btn icon-only"
+                onClick={() => seekRelative(-10)}
+                title="Rewind 10s (J / ←)"
+                aria-label="Rewind 10 seconds"
+                data-testid="player-seek-back-10"
+              >
+                <RotateCcw size={15} />
+                <span className="icon-btn-tag">10</span>
+              </button>
+
+              <button
+                type="button"
+                className="icon-btn icon-only"
+                onClick={() => seekRelative(10)}
+                title="Forward 10s (L / →)"
+                aria-label="Forward 10 seconds"
+                data-testid="player-seek-forward-10"
+              >
+                <RotateCw size={15} />
+                <span className="icon-btn-tag">10</span>
+              </button>
+
+              <button
+                type="button"
+                className="icon-btn icon-only"
                 onClick={onNext}
                 title="Next Video"
                 aria-label="Next video"
@@ -1374,7 +1909,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                     type="button"
                     className={`icon-btn icon-only ${womenBlurOn ? 'active' : ''}`}
                     onClick={onToggleWomenFaceBlur}
-                    title="Auto-Detect & Blur Women Faces"
+                    title={
+                      isYouTube
+                        ? 'Women Face Blur (requires Direct Stream — switches automatically)'
+                        : 'Auto-Detect & Blur Women Faces'
+                    }
                     aria-label="Toggle Women Face Blur"
                     aria-pressed={womenBlurOn}
                   >
@@ -1385,7 +1924,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                     type="button"
                     className={`icon-btn icon-only ${menBlurOn ? 'active' : ''}`}
                     onClick={onToggleMenFaceBlur}
-                    title="Auto-Detect & Blur Men Faces"
+                    title={
+                      isYouTube
+                        ? 'Men Face Blur (requires Direct Stream — switches automatically)'
+                        : 'Auto-Detect & Blur Men Faces'
+                    }
                     aria-label="Toggle Men Face Blur"
                     aria-pressed={menBlurOn}
                   >
@@ -1404,6 +1947,49 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   </button>
                 </>
               )}
+
+              {onToggleNoiseFilter && !isMp3Mode && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={safety.noiseFilter}
+                  data-testid="player-noise-filter-switch"
+                  className={`icon-btn icon-only ${safety.noiseFilter ? 'active' : ''}`}
+                  disabled={isYouTube}
+                  onClick={() => {
+                    onToggleNoiseFilter();
+                    showHudToast(
+                      !safety.noiseFilter ? `${t(language, 'noiseFilter')}: ON` : `${t(language, 'noiseFilter')}: OFF`,
+                    );
+                  }}
+                  title={
+                    isYouTube
+                      ? `${t(language, 'noiseFilter')} requires Direct Stream (YouTube iframe blocks Web Audio DSP)`
+                      : `${t(language, 'noiseFilter')} (300Hz–3.4kHz Voice Gate): ${safety.noiseFilter ? 'ON' : 'OFF'}`
+                  }
+                  aria-label={t(language, 'noiseFilter')}
+                >
+                  <Volume2 size={15} />
+                  <span className="icon-btn-tag">NR</span>
+                </button>
+              )}
+
+              {isYouTube &&
+                !isMp3Mode &&
+                (safety.noiseFilter ||
+                  safety.eqPreset !== 'FLAT' ||
+                  safety.audioBoost > 1.05 ||
+                  needsAutoFaceDetection(safety.faceBlurMode)) && (
+                  <button
+                    type="button"
+                    className="mini-btn play"
+                    data-testid="unlock-direct-stream-dsp-btn"
+                    onClick={() => onRetryDirectStream(media, currentSec)}
+                    title="YouTube iframe restricts Web Audio EQ/Noise Gate & Canvas Face Blur. Click to switch to Direct Stream."
+                  >
+                    Unlock EQ &amp; Blur (Direct Stream)
+                  </button>
+                )}
 
               {features.sponsorSkip && !isMp3Mode && (
                 <button
@@ -1430,12 +2016,37 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               <button
                 type="button"
                 className="icon-btn icon-only speed-btn"
-                onClick={onCycleSpeed}
-                title={`Playback Speed (${safety.playbackSpeed}x)`}
+                onClick={() => {
+                  const steps = [0.75, 1, 1.25, 1.5, 2];
+                  const next = steps.find((v) => v > safety.playbackSpeed + 0.01) || steps[0];
+                  showHudToast(`${next}x`);
+                  onCycleSpeed();
+                }}
+                title={`Playback Speed (${safety.playbackSpeed}x) — shortcut >`}
                 aria-label={`Cycle playback speed (${safety.playbackSpeed}x)`}
               >
                 {safety.playbackSpeed}x
               </button>
+
+              {onSetSleepTimerMinutes && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-only ${showSleepPanel || isSleepActive ? 'active' : ''}`}
+                  onClick={() => setShowSleepPanel((v) => !v)}
+                  title={
+                    sleepTimerEndOfVideo
+                      ? `${t(language, 'sleepTimerTitle')}: ${t(language, 'sleepTimerEndOfVideo')}`
+                      : sleepTimerRemainingSec !== null
+                        ? `${t(language, 'sleepTimerTitle')}: ${fmtTime(sleepTimerRemainingSec)}`
+                        : t(language, 'sleepTimerTitle')
+                  }
+                  aria-label={t(language, 'sleepTimerTitle')}
+                  aria-pressed={showSleepPanel || isSleepActive}
+                  data-testid="player-sleep-timer-btn"
+                >
+                  <Moon size={15} />
+                </button>
+              )}
 
               {!isMp3Mode && (
                 <button
@@ -1538,6 +2149,98 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             </div>
           </div>
         </div>
+
+        {showSleepPanel && onSetSleepTimerMinutes && (
+          <div className="sleep-timer-panel" data-testid="web-sleep-timer-panel">
+            <div className="sleep-timer-panel-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Moon size={14} style={{ color: 'var(--secondary)' }} />
+                <strong style={{ fontSize: 13 }}>
+                  {t(language, 'sleepTimerTitle')}
+                  {sleepTimerEndOfVideo
+                    ? ` • ${t(language, 'sleepTimerEndOfVideo')}`
+                    : sleepTimerRemainingSec !== null
+                      ? ` • ${fmtTime(sleepTimerRemainingSec)}`
+                      : ''}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {sleepTimerRemainingSec !== null && onExtendSleepTimer && (
+                  <button
+                    type="button"
+                    className="mini-btn play"
+                    onClick={() => {
+                      onExtendSleepTimer(5);
+                      showHudToast('Sleep +5m');
+                    }}
+                    data-testid="web-sleep-extend-5m"
+                  >
+                    {t(language, 'sleepTimerExtend5m')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => setShowSleepPanel(false)}
+                  aria-label="Close sleep timer"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+            <div className="sleep-timer-chips">
+              <button
+                type="button"
+                className={`mini-btn ${!isSleepActive ? 'play' : ''}`}
+                onClick={() => {
+                  onSetSleepTimerMinutes(0);
+                  showHudToast('Sleep Off');
+                }}
+              >
+                {t(language, 'sleepTimerOff')}
+              </button>
+              {[15, 30, 45, 60].map((mins) => {
+                const isSelected =
+                  !sleepTimerEndOfVideo &&
+                  sleepTimerRemainingSec !== null &&
+                  (mins === 15
+                    ? sleepTimerRemainingSec <= 900
+                    : mins === 30
+                      ? sleepTimerRemainingSec > 900 && sleepTimerRemainingSec <= 1800
+                      : mins === 45
+                        ? sleepTimerRemainingSec > 1800 && sleepTimerRemainingSec <= 2700
+                        : sleepTimerRemainingSec > 2700);
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    className={`mini-btn ${isSelected ? 'play' : ''}`}
+                    onClick={() => {
+                      onSetSleepTimerMinutes(mins);
+                      showHudToast(`Sleep ${mins}m`);
+                    }}
+                  >
+                    {mins}m
+                  </button>
+                );
+              })}
+              {onSetSleepTimerEndOfVideo && (
+                <button
+                  type="button"
+                  className={`mini-btn ${sleepTimerEndOfVideo ? 'play' : ''}`}
+                  onClick={() => {
+                    const next = !sleepTimerEndOfVideo;
+                    onSetSleepTimerEndOfVideo(next);
+                    showHudToast(next ? 'Sleep: End of video' : 'Sleep Off');
+                  }}
+                  data-testid="web-sleep-end-of-video"
+                >
+                  {t(language, 'sleepTimerEndOfVideo')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {showDubPanel && (
           <div
@@ -1727,8 +2430,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           appLanguage={language}
           externalVerification={movieVerification}
           onVerificationReady={onMovieVerificationReady}
+          isReportedFake={isReportedFake}
+          onReportFake={onReportFake}
         />
       </div>
+      )}
     </section>
   );
 };

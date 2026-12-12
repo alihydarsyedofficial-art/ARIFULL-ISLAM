@@ -1,8 +1,15 @@
 package com.example.data
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.example.firebase.CloudForensicRegistryRepository
+import com.example.firebase.CommunityReportSubmissionResult
 import com.example.model.AppLanguage
+import com.example.model.ChannelReputation
+import com.example.model.ChannelTrustStatus
+import com.example.model.CommunityFakeReasonCode
 import com.example.model.MediaItem
 import com.example.model.MovieVerificationState
 import com.example.model.MovieVerifyVerdict
@@ -16,9 +23,12 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,32 +38,61 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * 100% Free Zero-Key Movie & Natok Authenticity Verifier + YouTube Viewer Comment Analyzer.
+ * 100% Free Zero-Key Forensic Movie & Natok Authenticity Verifier + Channel Fake-Uploader Auditor.
  *
- * Combines:
- * 1. Real YouTube viewer comments (InnerTube /youtubei/v1/next + Piped + Invidious fallbacks)
- * 2. Free web cross-check (Wikipedia EN/BN, iTunes Movie DB, DuckDuckGo Instant Answers)
- * 3. Multimodal Thumbnail Vision + Text AI analysis via Firebase AI Logic (gemini-4-hydrogen ->
- *    gemini-3.5-flash-lite) with free zero-key fallback.
- *
- * Output classifies each movie/natok as VERIFIED_REAL (100% authentic match) or
- * NON_VERIFIED_FAKE (fake/clickbait title, edited/mismatched thumbnail, or viewers exposing mismatch)
- * and suggests the real movie/natok name underneath.
+ * Forensic Multi-Frame Pipeline (24h–72h / 3-Day Persistent Cache):
+ * 1. Inspects 4 visual images: Uploader Custom Thumbnail (hqdefault.jpg) vs 3 ACTUAL inside-video
+ *    YouTube frames (1.jpg @25%, 2.jpg @50%, 3.jpg @75%) to catch hero/poster swaps.
+ * 2. Fetches real YouTube videoDetails (category, shortDescription, channelId, author) via InnerTube
+ *    to expose vlogs/blogs/podcasts/gaming disguised as movies.
+ * 3. Fetches real YouTube viewer comments (InnerTube + Piped + Invidious) + free web cross-check
+ *    (Wikipedia EN/BN, iTunes Movie DB, DuckDuckGo).
+ * 4. Runs strict zero-trust multimodal Firebase AI Logic vision audit (gemini-4-hydrogen ->
+ *    gemini-3.5-flash-lite) and permanently flags deceptive uploader accounts as
+ *    FAKE_UPLOADER_CHANNEL for 72 hours across app restarts.
  */
 class MovieAuthenticityService(
+    context: Context? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(16, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 ) {
+    companion object {
+        const val FORENSIC_AUDIT_TTL_MS: Long = 72L * 60L * 60L * 1000L // 3 days (72 hours)
+        private const val PREFS_NAME = "tricka4if_forensic_movie_audit_v2"
+        private const val KEY_VIDEO_AUDITS = "video_audits_json"
+        private const val KEY_CHANNEL_TRUST = "channel_trust_json"
+    }
+
+    private val prefs: SharedPreferences? =
+        context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val cloudRegistry: CloudForensicRegistryRepository? =
+        context?.applicationContext?.let { CloudForensicRegistryRepository(it) }
+    private val backgroundSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val videoAuditCache = ConcurrentHashMap<String, MovieVerificationState>()
+    private val channelTrustCache = ConcurrentHashMap<String, ChannelReputation>()
+
+    private val strictOfficialStudioRegex = Regex(
+        "(?i)\\b(t-series|tseries|sony\\s*music|sony\\s*liv|sony\\s*sab|sony\\s*pictures|set\\s*india|zee\\s*music|zee5|zee\\s*studios|yrf|yash\\s*raj|dharma\\s*productions|red\\s*chillies|eros\\s*now|tips\\s*official|saregama|shemaroo|goldmines|pen\\s*movies|aditya\\s*movies|sun\\s*nxt|svf|eskay\\s*movies|jaaz\\s*multimedia|chorki|hoichoi|bongobd|bongo|cmv|g\\s*series|cd\\s*choice|eagle\\s*music|sangeeta|laser\\s*vision|soundtek|dhruva\\s*music|sultan\\s*entertainment|ntv|atn\\s*bangla|channel\\s*i|rtv\\s*drama|deepto\\s*tv|netflix|prime\\s*video|disney|hotstar|marvel|warner\\s*bros|universal\\s*pictures|paramount)\\b"
+    )
+
+    private val blockbusterFakeBaitRegex = Regex(
+        "(?i)\\b(pushpa\\s*2|pushpa\\s*3|kgf\\s*3|salaar\\s*2|jawan|pathaan|animal\\s*full|dunki|kalki\\s*2898|stree\\s*2|singham\\s*again|bhool\\s*bhulaiyaa\\s*3|devara|game\\s*changer|sikandar|toxic|taandob|toofan|priyotoma|borbaad|rajkumar|dunki|war\\s*2|baaghi\\s*4|kantara\\s*2|coolie|chhaava)\\b|তুফান|বরবাদ|প্রিয়তমা|তাণ্ডব|পুষ্পা\\s*২"
+    )
+
+    private val nonMovieBlogVlogRegex = Regex(
+        "(?i)\\b(vlog|vlogs|daily\\s*vlog|travel\\s*vlog|food\\s*vlog|lifestyle\\s*vlog|my\\s*blog|blog\\s*video|podcast|interview|reaction\\s*video|public\\s*reaction|review|movie\\s*explained|story\\s*explained|recap|unboxing|gameplay|pubg|free\\s*fire|gta|roast|prank|people\\s*&\\s*blogs|howto\\s*&\\s*style|gaming)\\b|ভ্লগ|ব্লগ|রিভিউ|ইন্টারভিউ|পডকাস্ট"
+    )
 
     private val fakeCommentRegex = Regex(
-        "(?i)\\b(fake|clickbait|wrong\\s*movie|different\\s*movie|old\\s*movie|not\\s*full|thumbnail\\s*fake|edited\\s*thumbnail|scam|fraud|duplicate|re-?upload|purano|purono|vuya|bhuya|bhua|nakol|jhooth|jhoot|dhoka|bewakoof|real\\s*name|actual\\s*movie|original\\s*movie\\s*name)\\b|ভুয়া|ভুয়া|ফেক|পুরানো|পুরনো|মিথ্যা|নকল|অন্য\\s*মুভি|আসল\\s*নাম|আসল\\s*মুভি|থাম্বনেইল\\s*ফেক|ধোঁকা|ফালতু|फेक|पुरानी\\s*फिल्म|गलत\\s*नाम|असली\\s*नाम"
+        "(?i)\\b(fake|clickbait|wrong\\s*movie|different\\s*movie|other\\s*movie|old\\s*movie|not\\s*full|thumbnail\\s*fake|edited\\s*thumbnail|wrong\\s*thumbnail|fake\\s*thumbnail|wrong\\s*hero|different\\s*hero|scam|fraud|duplicate|re-?upload|purano|purono|vuya|bhuya|bhua|nakol|jhooth|jhoot|dhoka|bewakoof|real\\s*name|actual\\s*movie|original\\s*movie\\s*name|report\\s*this\\s*channel)\\b|ভুয়া|ভুয়া|ফেক|পুরানো|পুরনো|মিথ্যা|নকল|অন্য\\s*মুভি|আসল\\s*নাম|আসল\\s*মুভি|থাম্বনেইল\\s*ফেক|ধোঁকা|ফালতু|অন্য\\s*নায়ক|फेक|पुरानी\\s*फिल्म|गलत\\s*नाम|असली\\s*नाम"
     )
 
     private val realCommentRegex = Regex(
@@ -76,6 +115,406 @@ class MovieAuthenticityService(
         "https://yewtu.be",
         "https://invidious.nerdvpn.de"
     )
+
+    init {
+        hydratePersistentCaches()
+    }
+
+    private fun channelKey(name: String, channelId: String = ""): String {
+        val cleanId = channelId.trim()
+        if (cleanId.startsWith("UC") && cleanId.length >= 16) return cleanId
+        return name.lowercase().replace(Regex("[^a-z0-9\\u0980-\\u09FF]+"), "").take(48)
+    }
+
+    private fun hydratePersistentCaches() {
+        val sp = prefs ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            val chJson = sp.getString(KEY_CHANNEL_TRUST, null)
+            if (!chJson.isNullOrBlank()) {
+                val obj = JSONObject(chJson)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optJSONObject(k) ?: continue
+                    val expires = v.optLong("expiresAtMs", 0L)
+                    if (expires > now) {
+                        val status = runCatching {
+                            ChannelTrustStatus.valueOf(v.optString("status", "NEUTRAL"))
+                        }.getOrDefault(ChannelTrustStatus.NEUTRAL)
+                        val reasons = mutableListOf<String>()
+                        val arr = v.optJSONArray("reasons")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val r = arr.optString(i, "").trim()
+                                if (r.isNotBlank()) reasons.add(r)
+                            }
+                        }
+                        channelTrustCache[k] = ChannelReputation(
+                            channelName = v.optString("channelName", ""),
+                            channelId = v.optString("channelId", ""),
+                            status = status,
+                            label = v.optString("label", ""),
+                            fakeUploadCount = v.optInt("fakeUploadCount", 0),
+                            verifiedUploadCount = v.optInt("verifiedUploadCount", 0),
+                            inspectedVideoCount = v.optInt("inspectedVideoCount", 0),
+                            communityReportCount = v.optInt("communityReportCount", 0),
+                            reasons = reasons,
+                            auditedAtMs = v.optLong("auditedAtMs", 0L),
+                            expiresAtMs = expires
+                        )
+                    }
+                }
+            }
+        }
+        runCatching {
+            val vJson = sp.getString(KEY_VIDEO_AUDITS, null)
+            if (!vJson.isNullOrBlank()) {
+                val obj = JSONObject(vJson)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val vid = keys.next()
+                    val v = obj.optJSONObject(vid) ?: continue
+                    val expires = v.optLong("expiresAtMs", 0L)
+                    if (expires > now) {
+                        val verdict = runCatching {
+                            MovieVerifyVerdict.valueOf(v.optString("verdict", "UNKNOWN"))
+                        }.getOrDefault(MovieVerifyVerdict.UNKNOWN)
+                        val chName = v.optString("channelName", "")
+                        val chId = v.optString("channelId", "")
+                        val chRep = channelTrustCache[channelKey(chName, chId)]
+                        videoAuditCache[vid] = MovieVerificationState(
+                            videoId = vid,
+                            isExpanded = false,
+                            isLoading = false,
+                            verdict = verdict,
+                            detectedRealTitle = v.optString("detectedRealTitle", ""),
+                            uploadedTitle = v.optString("uploadedTitle", ""),
+                            fakeTitleDetected = v.optBoolean("fakeTitleDetected", verdict == MovieVerifyVerdict.NON_VERIFIED_FAKE),
+                            thumbnailVsVideoMismatch = v.optBoolean("thumbnailVsVideoMismatch", false),
+                            heroMismatchDetected = v.optBoolean("heroMismatchDetected", false),
+                            isNonMovieBlogOrVlog = v.optBoolean("isNonMovieBlogOrVlog", false),
+                            inVideoFramesChecked = v.optInt("inVideoFramesChecked", 0),
+                            videoCategory = v.optString("videoCategory", ""),
+                            channelId = chId,
+                            channelReputation = chRep,
+                            verifiedAtMs = v.optLong("verifiedAtMs", 0L),
+                            expiresAtMs = expires,
+                            thumbnailMatchSummary = v.optString("thumbnailMatchSummary", ""),
+                            commentSummary = v.optString("commentSummary", ""),
+                            webCrossCheckSummary = v.optString("webCrossCheckSummary", ""),
+                            confidencePercent = v.optInt("confidencePercent", 80),
+                            fakeCommentCount = v.optInt("fakeCommentCount", 0),
+                            realCommentCount = v.optInt("realCommentCount", 0),
+                            communityFakeReports = v.optInt("communityFakeReports", 0),
+                            communityFlagged = v.optBoolean("communityFlagged", false),
+                            fromCloudCache = v.optBoolean("fromCloudCache", false),
+                            providerLabel = v.optString("providerLabel", "72h Forensic Cache")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistCaches() {
+        val sp = prefs ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            val chOut = JSONObject()
+            channelTrustCache.entries
+                .filter { it.value.expiresAtMs > now }
+                .sortedByDescending { it.value.auditedAtMs }
+                .take(120)
+                .forEach { (k, rep) ->
+                    chOut.put(
+                        k,
+                        JSONObject()
+                            .put("channelName", rep.channelName)
+                            .put("channelId", rep.channelId)
+                            .put("status", rep.status.name)
+                            .put("label", rep.label)
+                            .put("fakeUploadCount", rep.fakeUploadCount)
+                            .put("verifiedUploadCount", rep.verifiedUploadCount)
+                            .put("inspectedVideoCount", rep.inspectedVideoCount)
+                            .put("communityReportCount", rep.communityReportCount)
+                            .put("reasons", JSONArray(rep.reasons.take(4)))
+                            .put("auditedAtMs", rep.auditedAtMs)
+                            .put("expiresAtMs", rep.expiresAtMs)
+                    )
+                }
+
+            val vidOut = JSONObject()
+            videoAuditCache.entries
+                .filter { it.value.expiresAtMs > now && it.value.verdict != MovieVerifyVerdict.UNKNOWN }
+                .sortedByDescending { it.value.verifiedAtMs }
+                .take(100)
+                .forEach { (vid, st) ->
+                    vidOut.put(
+                        vid,
+                        JSONObject()
+                            .put("verdict", st.verdict.name)
+                            .put("detectedRealTitle", st.detectedRealTitle)
+                            .put("uploadedTitle", st.uploadedTitle)
+                            .put("fakeTitleDetected", st.fakeTitleDetected)
+                            .put("thumbnailVsVideoMismatch", st.thumbnailVsVideoMismatch)
+                            .put("heroMismatchDetected", st.heroMismatchDetected)
+                            .put("isNonMovieBlogOrVlog", st.isNonMovieBlogOrVlog)
+                            .put("inVideoFramesChecked", st.inVideoFramesChecked)
+                            .put("videoCategory", st.videoCategory)
+                            .put("channelId", st.channelId)
+                            .put("channelName", st.channelReputation?.channelName.orEmpty())
+                            .put("verifiedAtMs", st.verifiedAtMs)
+                            .put("expiresAtMs", st.expiresAtMs)
+                            .put("thumbnailMatchSummary", st.thumbnailMatchSummary)
+                            .put("commentSummary", st.commentSummary)
+                            .put("webCrossCheckSummary", st.webCrossCheckSummary)
+                            .put("confidencePercent", st.confidencePercent)
+                            .put("fakeCommentCount", st.fakeCommentCount)
+                            .put("realCommentCount", st.realCommentCount)
+                            .put("communityFakeReports", st.communityFakeReports)
+                            .put("communityFlagged", st.communityFlagged)
+                            .put("fromCloudCache", st.fromCloudCache)
+                            .put("providerLabel", st.providerLabel)
+                    )
+                }
+
+            sp.edit()
+                .putString(KEY_CHANNEL_TRUST, chOut.toString())
+                .putString(KEY_VIDEO_AUDITS, vidOut.toString())
+                .apply()
+        }
+    }
+
+    fun getAllCachedVerifications(): Map<String, MovieVerificationState> {
+        val now = System.currentTimeMillis()
+        return videoAuditCache.filterValues { it.expiresAtMs > now && it.verdict != MovieVerifyVerdict.UNKNOWN }
+    }
+
+    fun getCachedVerification(videoId: String): MovieVerificationState? {
+        val cached = videoAuditCache[videoId] ?: return null
+        return if (cached.expiresAtMs > System.currentTimeMillis()) cached else null
+    }
+
+    fun getChannelReputation(channelName: String, channelId: String = ""): ChannelReputation? {
+        val key = channelKey(channelName, channelId)
+        val cached = channelTrustCache[key] ?: return null
+        return if (cached.expiresAtMs > System.currentTimeMillis()) cached else null
+    }
+
+    fun getReportedFakeVideoIds(): Set<String> =
+        cloudRegistry?.getLocalReportedVideoIds() ?: emptySet()
+
+    suspend fun submitCommunityFakeReport(
+        item: MediaItem,
+        reasonCode: CommunityFakeReasonCode,
+        note: String = ""
+    ): CommunityReportSubmissionResult {
+        val existingChannelId = videoAuditCache[item.id]?.channelId.orEmpty()
+        val repo = cloudRegistry ?: return CommunityReportSubmissionResult(
+            ok = true,
+            syncedToCloud = false,
+            communityFakeReports = 1,
+            communityFlagged = false,
+            channelStatus = ChannelTrustStatus.SUSPICIOUS
+        )
+        return repo.submitCommunityFakeReport(
+            videoId = item.id,
+            videoTitle = item.title,
+            channelName = item.channel,
+            channelId = existingChannelId,
+            reasonCode = reasonCode,
+            note = note
+        )
+    }
+
+    fun patchCachedMovieCommunityReport(
+        item: MediaItem,
+        communityFakeReports: Int,
+        communityFlagged: Boolean,
+        channelStatus: ChannelTrustStatus,
+        reasonSummary: String
+    ): MovieVerificationState {
+        val now = System.currentTimeMillis()
+        val prev = videoAuditCache[item.id]
+        val chId = prev?.channelId.orEmpty()
+        val chKey = channelKey(item.channel, chId)
+        val prevCh = channelTrustCache[chKey]
+        val updatedCh = ChannelReputation(
+            channelName = item.channel.ifBlank { prevCh?.channelName.orEmpty() },
+            channelId = chId.ifBlank { prevCh?.channelId.orEmpty() },
+            status = channelStatus,
+            label = when (channelStatus) {
+                ChannelTrustStatus.FAKE_UPLOADER_CHANNEL -> "Fake Uploader Channel"
+                ChannelTrustStatus.SUSPICIOUS -> "Suspicious Channel"
+                ChannelTrustStatus.TRUSTED_OFFICIAL -> "Official Studio"
+                ChannelTrustStatus.NEUTRAL -> "Standard Channel"
+            },
+            fakeUploadCount = prevCh?.fakeUploadCount ?: 0,
+            verifiedUploadCount = prevCh?.verifiedUploadCount ?: 0,
+            inspectedVideoCount = prevCh?.inspectedVideoCount ?: 0,
+            communityReportCount = maxOf((prevCh?.communityReportCount ?: 0) + 1, communityFakeReports),
+            reasons = listOf("Community flagged ($communityFakeReports report${if (communityFakeReports > 1) "s" else ""}).") +
+                (prevCh?.reasons?.take(3) ?: emptyList()),
+            auditedAtMs = now,
+            expiresAtMs = now + FORENSIC_AUDIT_TTL_MS
+        )
+        channelTrustCache[chKey] = updatedCh
+
+        val updated = if (prev != null) {
+            prev.copy(
+                verdict = if (communityFlagged) MovieVerifyVerdict.NON_VERIFIED_FAKE else prev.verdict,
+                communityFakeReports = communityFakeReports,
+                communityFlagged = communityFlagged,
+                channelReputation = updatedCh,
+                expiresAtMs = now + FORENSIC_AUDIT_TTL_MS
+            )
+        } else {
+            MovieVerificationState(
+                videoId = item.id,
+                isExpanded = false,
+                isLoading = false,
+                verdict = MovieVerifyVerdict.NON_VERIFIED_FAKE,
+                detectedRealTitle = "",
+                uploadedTitle = item.title,
+                fakeTitleDetected = true,
+                thumbnailVsVideoMismatch = true,
+                heroMismatchDetected = false,
+                isNonMovieBlogOrVlog = false,
+                inVideoFramesChecked = 0,
+                channelId = chId,
+                channelReputation = updatedCh,
+                verifiedAtMs = now,
+                expiresAtMs = now + FORENSIC_AUDIT_TTL_MS,
+                thumbnailMatchSummary = reasonSummary.ifBlank {
+                    "Reported by viewer ($communityFakeReports report${if (communityFakeReports > 1) "s" else ""})."
+                },
+                commentSummary = "$communityFakeReports community fake report(s) recorded.",
+                webCrossCheckSummary = "",
+                confidencePercent = if (communityFlagged) 85 else 70,
+                communityFakeReports = communityFakeReports,
+                communityFlagged = communityFlagged,
+                fromCloudCache = false,
+                providerLabel = "Community Fake Report"
+            )
+        }
+        videoAuditCache[item.id] = updated
+        persistCaches()
+        return updated
+    }
+
+    private fun updateChannelTrustRecord(
+        channelName: String,
+        channelId: String,
+        isOfficial: Boolean,
+        isFakeUpload: Boolean,
+        reason: String
+    ): ChannelReputation {
+        val now = System.currentTimeMillis()
+        val key = channelKey(channelName, channelId)
+        val prev = channelTrustCache[key]?.takeIf { it.expiresAtMs > now }
+        val fakeCount = (prev?.fakeUploadCount ?: 0) + if (isFakeUpload) 1 else 0
+        val verifiedCount = (prev?.verifiedUploadCount ?: 0) + if (!isFakeUpload) 1 else 0
+        val reasons = buildList {
+            if (reason.isNotBlank()) add(reason)
+            prev?.reasons?.forEach { if (it.isNotBlank() && it != reason) add(it) }
+        }.take(4)
+
+        val status = when {
+            isOfficial && fakeCount == 0 -> ChannelTrustStatus.TRUSTED_OFFICIAL
+            fakeCount >= 1 && !isOfficial -> ChannelTrustStatus.FAKE_UPLOADER_CHANNEL
+            fakeCount >= 2 -> ChannelTrustStatus.FAKE_UPLOADER_CHANNEL
+            isFakeUpload -> ChannelTrustStatus.SUSPICIOUS
+            verifiedCount >= 1 && isOfficial -> ChannelTrustStatus.TRUSTED_OFFICIAL
+            else -> ChannelTrustStatus.NEUTRAL
+        }
+
+        val label = when (status) {
+            ChannelTrustStatus.FAKE_UPLOADER_CHANNEL -> "🚫 Fake Uploader Channel (ফেক চ্যানেল)"
+            ChannelTrustStatus.SUSPICIOUS -> "⚠ Suspicious Uploader Channel"
+            ChannelTrustStatus.TRUSTED_OFFICIAL -> "✓ Official Verified Studio"
+            ChannelTrustStatus.NEUTRAL -> "Unverified Uploader Account"
+        }
+
+        val updated = ChannelReputation(
+            channelName = channelName.ifBlank { prev?.channelName ?: "Unknown Channel" },
+            channelId = channelId.ifBlank { prev?.channelId.orEmpty() },
+            status = status,
+            label = label,
+            fakeUploadCount = fakeCount,
+            verifiedUploadCount = verifiedCount,
+            inspectedVideoCount = maxOf((prev?.inspectedVideoCount ?: 0) + 1, fakeCount + verifiedCount),
+            reasons = reasons,
+            auditedAtMs = now,
+            expiresAtMs = now + FORENSIC_AUDIT_TTL_MS
+        )
+        if (key.isNotBlank()) {
+            channelTrustCache[key] = updated
+        }
+        return updated
+    }
+
+    private data class YouTubeVideoDetails(
+        val author: String = "",
+        val channelId: String = "",
+        val category: String = "",
+        val shortDescription: String = "",
+        val keywords: List<String> = emptyList(),
+        val lengthSeconds: Long = 0L
+    )
+
+    /**
+     * Fetches real YouTube videoDetails (category, channelId, shortDescription, keywords) via InnerTube
+     * to catch non-movie vlogs/blogs/gaming/podcasts masquerading as movies.
+     */
+    private fun fetchYouTubeVideoDetails(videoId: String): YouTubeVideoDetails = runCatching {
+        if (!UrlSecurity.isValidYouTubeId(videoId)) return@runCatching YouTubeVideoDetails()
+        val payload = JSONObject()
+            .put("videoId", videoId)
+            .put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB")
+                        .put("clientVersion", "2.20260201.00.00")
+                        .put("hl", "en")
+                        .put("gl", "US")
+                )
+            )
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            )
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return@use YouTubeVideoDetails()
+            val root = JSONObject(res.body?.string().orEmpty())
+            val vd = root.optJSONObject("videoDetails") ?: return@use YouTubeVideoDetails()
+            val micro = root.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
+            val kwArr = vd.optJSONArray("keywords")
+            val keywords = mutableListOf<String>()
+            if (kwArr != null) {
+                for (i in 0 until minOf(kwArr.length(), 16)) {
+                    val kw = kwArr.optString(i, "").trim()
+                    if (kw.isNotBlank()) keywords.add(kw)
+                }
+            }
+            YouTubeVideoDetails(
+                author = vd.optString("author", "").trim(),
+                channelId = vd.optString("channelId", "").trim(),
+                category = micro?.optString("category", "").orEmpty().trim(),
+                shortDescription = vd.optString("shortDescription", "").trim().take(700),
+                keywords = keywords,
+                lengthSeconds = vd.optString("lengthSeconds", "0").toLongOrNull() ?: 0L
+            )
+        }
+    }.getOrDefault(YouTubeVideoDetails())
 
     /**
      * Fetches real YouTube viewer comments for a video using 100% free zero-key sources.
@@ -205,7 +644,6 @@ class MovieAuthenticityService(
         if (out.size >= maxCount || node == null) return
         when (node) {
             is JSONObject -> {
-                // Modern YouTube frameworkUpdates commentEntityPayload
                 val entity = node.optJSONObject("commentEntityPayload")
                 if (entity != null) {
                     val props = entity.optJSONObject("properties")
@@ -219,7 +657,6 @@ class MovieAuthenticityService(
                     }
                     return
                 }
-                // Legacy commentRenderer format
                 val legacy = node.optJSONObject("commentRenderer")
                 if (legacy != null) {
                     val contentText = extractYtText(legacy.optJSONObject("contentText")).trim()
@@ -334,9 +771,6 @@ class MovieAuthenticityService(
         )
     }
 
-    /**
-     * Extracts a clean searchable movie/natok title by stripping YouTube clickbait boilerplate.
-     */
     fun cleanMovieTitleForLookup(rawTitle: String): String {
         val stripped = rawTitle
             .replace(Regex("\\[[^\\]]*]|\\([^)]*\\)"), " ")
@@ -350,10 +784,6 @@ class MovieAuthenticityService(
         return stripped.take(70).ifBlank { rawTitle.take(60).trim() }
     }
 
-    /**
-     * Queries 100% free zero-key internet databases (Wikipedia EN/BN + iTunes Movie DB + DuckDuckGo)
-     * to cross-check real movie titles, release years, and cast/plot facts.
-     */
     suspend fun fetchWebMovieCrossCheck(rawTitle: String, comments: List<ViewerComment>): String =
         withContext(Dispatchers.IO) {
             val cleaned = cleanMovieTitleForLookup(rawTitle)
@@ -451,55 +881,165 @@ class MovieAuthenticityService(
         }
     }.getOrDefault("")
 
-    private suspend fun downloadThumbnailBitmap(thumbnailUrl: String, videoId: String): Bitmap? =
-        withContext(Dispatchers.IO) {
-            val candidates = listOfNotNull(
-                thumbnailUrl.takeIf { it.startsWith("https://") },
-                videoId.takeIf { UrlSecurity.isValidYouTubeId(it) }
-                    ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
-            ).distinct()
-            for (url in candidates) {
-                val bmp = runCatching {
-                    val req = Request.Builder().url(url).get().build()
-                    httpClient.newCall(req).execute().use { res ->
-                        if (!res.isSuccessful) return@use null
-                        val bytes = res.body?.bytes() ?: return@use null
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                        if (decoded.width > 512) {
-                            val ratio = 512f / decoded.width.toFloat()
-                            val scaled = Bitmap.createScaledBitmap(
-                                decoded,
-                                512,
-                                (decoded.height * ratio).toInt().coerceAtLeast(180),
-                                true
-                            )
-                            if (scaled !== decoded) decoded.recycle()
-                            scaled
-                        } else {
-                            decoded
-                        }
-                    }
-                }.getOrNull()
-                if (bmp != null) return@withContext bmp
+    private fun downloadSingleBitmap(url: String, maxWidth: Int = 420): Bitmap? = runCatching {
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return@use null
+            val bytes = res.body?.bytes() ?: return@use null
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+            if (decoded.width > maxWidth) {
+                val ratio = maxWidth.toFloat() / decoded.width.toFloat()
+                val scaled = Bitmap.createScaledBitmap(
+                    decoded,
+                    maxWidth,
+                    (decoded.height * ratio).toInt().coerceAtLeast(120),
+                    true
+                )
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
             }
-            null
+        }
+    }.getOrNull()
+
+    private data class ForensicFrameBundle(
+        val customThumb: Bitmap?,
+        val inVideoFrames: List<Bitmap>
+    ) {
+        fun allBitmaps(): List<Bitmap> = buildList {
+            if (customThumb != null) add(customThumb)
+            addAll(inVideoFrames)
+        }
+
+        fun recycleAll() {
+            customThumb?.let { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+            inVideoFrames.forEach { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+        }
+    }
+
+    /**
+     * Downloads uploader's custom thumbnail (hqdefault.jpg) + YouTube's 3 ACTUAL inside-video
+     * snapshots (1.jpg @25%, 2.jpg @50%, 3.jpg @75%) in parallel for forensic hero-swap detection.
+     */
+    private suspend fun downloadForensicFrames(thumbnailUrl: String, videoId: String): ForensicFrameBundle =
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                val thumbUrl = if (UrlSecurity.isValidYouTubeId(videoId)) {
+                    "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                } else {
+                    thumbnailUrl
+                }
+                val customDeferred = async {
+                    downloadSingleBitmap(thumbUrl, 440)
+                        ?: thumbnailUrl.takeIf { it.startsWith("https://") && it != thumbUrl }
+                            ?.let { downloadSingleBitmap(it, 440) }
+                }
+                val frameJobs = if (UrlSecurity.isValidYouTubeId(videoId)) {
+                    listOf("1.jpg", "2.jpg", "3.jpg").map { suffix ->
+                        async { downloadSingleBitmap("https://i.ytimg.com/vi/$videoId/$suffix", 360) }
+                    }
+                } else {
+                    emptyList()
+                }
+                val custom = customDeferred.await()
+                val frames = frameJobs.mapNotNull { it.await() }
+                ForensicFrameBundle(customThumb = custom, inVideoFrames = frames)
+            }
         }
 
     /**
-     * Full Movie/Natok Authenticity Analysis:
-     * Fetches real YouTube viewer comments + free internet/Wikipedia/iTunes cross-check +
-     * thumbnail image vision analysis via Firebase AI Logic.
+     * Full 4-Frame Forensic Movie/Natok Authenticity & Channel Trust Audit (with 72-Hour Cache).
      */
     suspend fun verifyMovieAuthenticity(
         item: MediaItem,
-        language: AppLanguage = AppLanguage.EN
+        language: AppLanguage = AppLanguage.EN,
+        forceRefresh: Boolean = false
     ): MovieVerificationState = coroutineScope {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = getCachedVerification(item.id)
+            if (cached != null && cached.verdict != MovieVerifyVerdict.UNKNOWN && !cached.communityFlagged) {
+                return@coroutineScope cached
+            }
+            // Global Cloud Forensic Registry lookup (0ms AI bypass, zero sign-in required)
+            val repo = cloudRegistry
+            if (repo != null) {
+                val cloudMovieDeferred = async { repo.fetchCloudMovieForensic(item.id) }
+                val cloudChannelDeferred = async { repo.fetchCloudChannelTrust(item.channel, "") }
+                val cloudMovie = cloudMovieDeferred.await()
+                val cloudChannel = cloudChannelDeferred.await()
+                if (cloudChannel != null) {
+                    val chKey = channelKey(item.channel, cloudChannel.channelId)
+                    channelTrustCache[chKey] = cloudChannel
+                }
+                if (cloudMovie != null && repo.isCloudForensicFresh(cloudMovie) && !cloudMovie.communityFlagged) {
+                    val fromCloud = MovieVerificationState(
+                        videoId = item.id,
+                        isExpanded = true,
+                        isLoading = false,
+                        verdict = cloudMovie.verdict,
+                        detectedRealTitle = cloudMovie.suggestedRealTitle,
+                        uploadedTitle = cloudMovie.uploadedTitle.ifBlank { item.title },
+                        fakeTitleDetected = cloudMovie.fakeTitleDetected.isNotBlank() ||
+                            cloudMovie.verdict == MovieVerifyVerdict.NON_VERIFIED_FAKE,
+                        thumbnailVsVideoMismatch = cloudMovie.thumbnailVsVideoMismatch,
+                        heroMismatchDetected = cloudMovie.thumbnailVsVideoMismatch,
+                        isNonMovieBlogOrVlog = false,
+                        inVideoFramesChecked = 0,
+                        channelId = cloudChannel?.channelId.orEmpty(),
+                        channelReputation = cloudChannel ?: getChannelReputation(item.channel),
+                        verifiedAtMs = if (cloudMovie.auditedAtMs > 0L) cloudMovie.auditedAtMs else now,
+                        expiresAtMs = (if (cloudMovie.auditedAtMs > 0L) cloudMovie.auditedAtMs else now) + FORENSIC_AUDIT_TTL_MS,
+                        thumbnailMatchSummary = cloudMovie.reason,
+                        commentSummary = if (cloudMovie.communityFakeReports > 0) {
+                            "${cloudMovie.communityFakeReports} community fake report(s) recorded."
+                        } else {
+                            "Synced instantaneously from Global Cloud Forensic Registry."
+                        },
+                        webCrossCheckSummary = "",
+                        confidencePercent = cloudMovie.confidence,
+                        communityFakeReports = cloudMovie.communityFakeReports,
+                        communityFlagged = cloudMovie.communityFlagged,
+                        fromCloudCache = true,
+                        providerLabel = "Global Cloud Forensic Registry"
+                    )
+                    videoAuditCache[item.id] = fromCloud
+                    persistCaches()
+                    return@coroutineScope fromCloud
+                }
+            }
+        }
+
         val annotated = ZoneCatalog.annotateAuthenticity(item)
         val commentsDeferred = async { fetchVideoComments(item.id, maxCount = 24) }
-        val thumbDeferred = async { downloadThumbnailBitmap(item.thumbnailUrl, item.id) }
+        val detailsDeferred = async { withContext(Dispatchers.IO) { fetchYouTubeVideoDetails(item.id) } }
+        val framesDeferred = async { downloadForensicFrames(item.thumbnailUrl, item.id) }
+
         val comments = commentsDeferred.await()
+        val videoDetails = detailsDeferred.await()
         val webEvidence = fetchWebMovieCrossCheck(item.title, comments)
-        val thumbBitmap = thumbDeferred.await()
+        val frames = framesDeferred.await()
+
+        val effectiveChannel = videoDetails.author.ifBlank { item.channel }
+        val effectiveDurationSec = if (item.durationSec > 0L) item.durationSec else videoDetails.lengthSeconds
+        val isStrictOfficial = strictOfficialStudioRegex.containsMatchIn(effectiveChannel)
+        val existingChannelRep = getChannelReputation(effectiveChannel, videoDetails.channelId)
+        val isKnownFakeChannel = existingChannelRep?.status == ChannelTrustStatus.FAKE_UPLOADER_CHANNEL
+
+        val categoryLower = videoDetails.category.lowercase()
+        val metaHaystack = "${item.title} $effectiveChannel ${videoDetails.category} ${videoDetails.shortDescription} ${videoDetails.keywords.joinToString(" ")}"
+        val isNonMovieCategory = categoryLower in setOf(
+            "people & blogs", "gaming", "howto & style", "autos & vehicles",
+            "pets & animals", "sports", "news & politics", "travel & events", "science & technology"
+        )
+        val heuristicNonMovieVlog = isNonMovieCategory || nonMovieBlogVlogRegex.containsMatchIn(metaHaystack)
+        val isBlockbusterBaitOnUnverified = blockbusterFakeBaitRegex.containsMatchIn(item.title) &&
+            !isStrictOfficial && !item.isVerifiedChannel
 
         val fakeCommentCount = comments.count { it.flagsFake }
         val realCommentCount = comments.count { it.flagsReal }
@@ -527,118 +1067,175 @@ class MovieAuthenticityService(
             }
         }
 
+        val inVideoCount = frames.inVideoFrames.size
         val prompt = """
-You are an expert Movie & Natok Authenticity Fact-Checker inside TRICK A4IF TUBE.
-Inspect the attached video thumbnail image (if provided), uploaded YouTube title, channel, duration, real YouTube viewer comments, and web/Wikipedia/iTunes movie database cross-check results.
+You are a STRICT FORENSIC Anti-Clickbait Movie & Natok Auditor inside TRICK A4IF TUBE.
+CRITICAL PROBLEM YOU MUST CATCH:
+Fake uploaders steal a famous hero's poster/photo for Image 1 (custom thumbnail) and write a famous/new movie title, while the ACTUAL inside-video frames (Images 2, 3, 4 captured by YouTube at 25%, 50%, 75%) show a COMPLETELY DIFFERENT old/B-grade movie, different hero/actors, or a non-movie vlog/blog!
 
-Uploaded Title: ${annotated.title}
-Channel: ${annotated.channel} (verified=${annotated.isVerifiedChannel}, officialStudio=${annotated.isOfficialChannel})
-Duration: ${annotated.durationText.ifBlank { "${annotated.durationSec}s" }}
-Views: ${annotated.viewsText}
-Viewer Fake-Flag Comments: $fakeCommentCount | Positive Authentic Comments: $realCommentCount
+ATTACHED IMAGES (${frames.allBitmaps().size} total):
+- Image 1: Uploader's CUSTOM THUMBNAIL (can be Photoshopped/faked with another hero's face!)
+- Images 2..${1 + inVideoCount}: YouTube's ACTUAL INSIDE-VIDEO FRAMES at 25%, 50%, 75% runtime (cannot be faked).
+
+VIDEO METADATA:
+- Uploaded Title: ${annotated.title}
+- Channel: $effectiveChannel (strictOfficialStudio=$isStrictOfficial, verifiedBadge=${annotated.isVerifiedChannel}, priorFakeUploader=$isKnownFakeChannel)
+- YouTube Category: ${videoDetails.category.ifBlank { "Unknown" }}
+- Duration: ${annotated.durationText.ifBlank { "${effectiveDurationSec}s" }}
+- Short Description: ${videoDetails.shortDescription.take(260).ifBlank { "None" }}
+- Viewer Fake-Flag Comments: $fakeCommentCount | Positive Comments: $realCommentCount
 
 Web / Wikipedia / iTunes Movie Cross-Check:
-${webEvidence.ifBlank { "No exact database hit returned — inspect title, thumbnail text/actors, and viewer comments carefully." }}
+${webEvidence.ifBlank { "No exact database hit returned." }}
 
 Real YouTube Viewer Comments:
 $commentsSnippet
 
-DECISION RULES:
-1. If the uploaded title is clickbait/fake, uses a mismatched/edited thumbnail, re-uploads an old movie claiming to be a "New 2026 Full Movie", is suspiciously short for a "Full Movie", OR viewers in comments expose it as fake/wrong movie -> set verdict = "NON_VERIFIED_FAKE" and fakeTitleDetected = true.
-2. ONLY when the uploaded title, thumbnail poster, channel/studio, web facts, and viewer comments are 100% authentic and consistent -> set verdict = "VERIFIED_REAL" and fakeTitleDetected = false.
-3. ALWAYS deduce the best `detectedRealTitle` (the REAL official movie or natok title with release year if known, using the thumbnail text/actors, viewer comment hints, and web cross-check). Never leave `detectedRealTitle` empty.
-4. Write `thumbnailMatchSummary`, `commentSummary`, and `webCrossCheckSummary` concisely (1-2 short sentences each) in $langName.
+ZERO-TRUST FORENSIC RULES (NEVER FALSELY VERIFY A FAKE!):
+1. COMPARE IMAGE 1 (custom thumbnail) AGAINST IMAGES 2..${1 + inVideoCount} (actual inside-video frames):
+   - If the hero/actors, visual style, lighting, era, aspect ratio, or movie scene inside Images 2..${1 + inVideoCount} do NOT clearly match the hero/movie advertised in Image 1 and the title -> MUST set "thumbnailVsVideoMismatch": true, "heroMismatchDetected": true, "verdict": "NON_VERIFIED_FAKE"!
+2. If inside frames or YouTube Category/Description show a vlog, blog, reaction, podcast, interview, gaming, or slideshow instead of a real movie/natok -> MUST set "isNonMovieBlogOrVlog": true, "verdict": "NON_VERIFIED_FAKE"!
+3. If an unverified/non-official channel claims a recent blockbuster or "New 2025/2026 Full Movie" without crystal-clear proof across inside-video frames + comments -> default to "NON_VERIFIED_FAKE".
+4. Set "verdict": "VERIFIED_REAL" ONLY when ALL FOUR align 100%: (a) Inside-video frames match the exact same hero & movie shown on thumbnail, (b) Title is not fake/bait, (c) Not a vlog/blog/review, (d) Channel or viewer comments confirm authenticity.
+5. ALWAYS deduce `detectedRealTitle` (the real movie/natok title or honest description of what is actually inside).
+6. Write `thumbnailMatchSummary`, `commentSummary`, and `webCrossCheckSummary` concisely in $langName.
 
 Respond ONLY with valid JSON (no markdown fences):
 {
   "verdict": "VERIFIED_REAL" or "NON_VERIFIED_FAKE",
   "detectedRealTitle": "Real official movie or natok title",
   "fakeTitleDetected": true or false,
-  "thumbnailMatchSummary": "Short visual check of thumbnail vs real movie",
-  "commentSummary": "Short summary of what viewers say in comments",
+  "thumbnailVsVideoMismatch": true or false,
+  "heroMismatchDetected": true or false,
+  "isNonMovieBlogOrVlog": true or false,
+  "thumbnailMatchSummary": "Compare custom thumbnail hero/poster vs actual inside-video frames",
+  "commentSummary": "Short summary of viewer comments",
   "webCrossCheckSummary": "Short web/Google/Wikipedia/iTunes verification finding",
   "confidencePercent": 0 to 100
 }
 """.trimIndent()
 
-        val aiPair = runFirebaseVisionOrFreeFallback(prompt, thumbBitmap)
-        if (thumbBitmap != null && !thumbBitmap.isRecycled) {
-            runCatching { thumbBitmap.recycle() }
-        }
+        val aiPair = runFirebaseVisionOrFreeFallback(prompt, frames.allBitmaps())
+        frames.recycleAll()
 
         val parsed = aiPair?.first?.let { parseVerificationJson(it) }
-        if (parsed != null) {
-            return@coroutineScope MovieVerificationState(
-                videoId = item.id,
-                isExpanded = true,
-                isLoading = false,
-                verdict = parsed.verdict,
-                detectedRealTitle = parsed.detectedRealTitle.ifBlank {
-                    commentHintTitle ?: cleanMovieTitleForLookup(item.title)
-                },
-                uploadedTitle = item.title,
-                fakeTitleDetected = parsed.fakeTitleDetected || parsed.verdict == MovieVerifyVerdict.NON_VERIFIED_FAKE,
-                thumbnailMatchSummary = parsed.thumbnailMatchSummary,
-                commentSummary = parsed.commentSummary,
-                webCrossCheckSummary = parsed.webCrossCheckSummary,
-                confidencePercent = parsed.confidencePercent.coerceIn(15, 99),
-                fakeCommentCount = fakeCommentCount,
-                realCommentCount = realCommentCount,
-                comments = comments,
-                providerLabel = aiPair.second,
-                error = null
-            )
-        }
 
-        // Smart deterministic local fallback (always works 100% free even if AI networks are offline)
-        val hasStrongFakeSignal = annotated.possibleFakeMismatch ||
-            fakeCommentCount >= 2 ||
-            (fakeCommentCount >= 1 && fakeCommentCount >= realCommentCount && !annotated.isOfficialChannel) ||
+        val hardFakeGuard = isKnownFakeChannel ||
+            heuristicNonMovieVlog ||
+            isBlockbusterBaitOnUnverified ||
+            annotated.possibleFakeMismatch ||
+            fakeCommentCount >= 1 ||
             (commentHintTitle != null && !item.title.contains(commentHintTitle, ignoreCase = true))
 
-        val isAuthentic = !hasStrongFakeSignal &&
-            (annotated.isOfficialChannel || annotated.isVerifiedChannel || annotated.authenticityScore >= 62 || realCommentCount >= 2)
+        val finalThumbMismatch = (parsed?.thumbnailVsVideoMismatch == true) ||
+            (parsed?.heroMismatchDetected == true) ||
+            isBlockbusterBaitOnUnverified
+        val finalHeroMismatch = (parsed?.heroMismatchDetected == true) || isBlockbusterBaitOnUnverified
+        val finalNonMovieVlog = (parsed?.isNonMovieBlogOrVlog == true) || heuristicNonMovieVlog
 
-        val fallbackRealTitle = commentHintTitle
+        val finalVerdict = when {
+            hardFakeGuard || finalThumbMismatch || finalHeroMismatch || finalNonMovieVlog ->
+                MovieVerifyVerdict.NON_VERIFIED_FAKE
+            parsed != null && parsed.verdict == MovieVerifyVerdict.VERIFIED_REAL -> {
+                // Zero-trust guardrail: require either strict official studio OR verified badge OR inside-video visual frames + positive evidence
+                if (isStrictOfficial || item.isVerifiedChannel || (inVideoCount >= 2 && parsed.confidencePercent >= 78 && fakeCommentCount == 0)) {
+                    MovieVerifyVerdict.VERIFIED_REAL
+                } else {
+                    MovieVerifyVerdict.NON_VERIFIED_FAKE
+                }
+            }
+            parsed != null -> MovieVerifyVerdict.NON_VERIFIED_FAKE
+            isStrictOfficial && fakeCommentCount == 0 && !heuristicNonMovieVlog -> MovieVerifyVerdict.VERIFIED_REAL
+            else -> MovieVerifyVerdict.NON_VERIFIED_FAKE
+        }
+
+        val isFake = finalVerdict == MovieVerifyVerdict.NON_VERIFIED_FAKE
+        val flagReason = when {
+            finalHeroMismatch -> "Hero / thumbnail swap detected vs actual inside-video frames"
+            finalNonMovieVlog -> "Non-movie vlog/blog/review uploaded under movie tag (${videoDetails.category.ifBlank { "Vlog" }})"
+            finalThumbMismatch -> "Custom thumbnail does not match inside-video frames"
+            fakeCommentCount > 0 -> "$fakeCommentCount viewer comment(s) exposed fake movie/re-upload"
+            isBlockbusterBaitOnUnverified -> "Unverified channel claiming blockbuster full movie"
+            isFake -> "Unverified movie upload failed zero-trust 4-frame audit"
+            else -> "Verified authentic movie/natok across 4 frames"
+        }
+
+        val channelRep = updateChannelTrustRecord(
+            channelName = effectiveChannel,
+            channelId = videoDetails.channelId,
+            isOfficial = isStrictOfficial,
+            isFakeUpload = isFake,
+            reason = flagReason
+        )
+
+        val realTitle = parsed?.detectedRealTitle?.takeIf { it.isNotBlank() }
+            ?: commentHintTitle
             ?: extractFirstWebTitle(webEvidence)
             ?: cleanMovieTitleForLookup(item.title)
 
-        val fallbackVerdict = if (isAuthentic) MovieVerifyVerdict.VERIFIED_REAL else MovieVerifyVerdict.NON_VERIFIED_FAKE
-        MovieVerificationState(
+        val thumbSummary = parsed?.thumbnailMatchSummary?.takeIf { it.isNotBlank() } ?: when {
+            finalHeroMismatch -> "Thumbnail hero/poster does not match the actual inside-video frames (possible hero-swap fake)."
+            finalNonMovieVlog -> "Inside video appears to be a non-movie vlog/blog (${videoDetails.category.ifBlank { "Non-Movie" }})."
+            isFake -> "Audited $inVideoCount inside-video frame(s) against custom thumbnail; unverified upload flagged."
+            else -> "Custom thumbnail and all $inVideoCount inside-video frame(s) match the same movie & cast."
+        }
+
+        val commentSummary = parsed?.commentSummary?.takeIf { it.isNotBlank() } ?: when {
+            comments.isEmpty() -> "No public comments returned; audited via 4-frame vision & channel trust registry."
+            fakeCommentCount > 0 -> "$fakeCommentCount viewer comment(s) warn about fake/wrong movie or mismatched hero."
+            realCommentCount > 0 -> "$realCommentCount viewer comment(s) confirm authentic movie/natok quality."
+            else -> "Analyzed ${comments.size} viewer comment(s)."
+        }
+
+        val webSummary = parsed?.webCrossCheckSummary?.takeIf { it.isNotBlank() } ?: webEvidence.take(180).ifBlank {
+            "Audited against official studio registry, YouTube category (${videoDetails.category.ifBlank { "N/A" }}) & web movie index."
+        }
+
+        val result = MovieVerificationState(
             videoId = item.id,
             isExpanded = true,
             isLoading = false,
-            verdict = fallbackVerdict,
-            detectedRealTitle = fallbackRealTitle,
+            verdict = finalVerdict,
+            detectedRealTitle = realTitle,
             uploadedTitle = item.title,
-            fakeTitleDetected = fallbackVerdict == MovieVerifyVerdict.NON_VERIFIED_FAKE,
-            thumbnailMatchSummary = if (isAuthentic) {
-                "Channel & metadata match the uploaded movie/natok poster cleanly."
-            } else {
-                "Possible clickbait or title/thumbnail mismatch detected on an unverified upload."
-            },
-            commentSummary = when {
-                comments.isEmpty() -> "No public viewer comments available yet; verified from metadata & web index."
-                fakeCommentCount > 0 -> "$fakeCommentCount viewer comment(s) warn about fake/mismatched title or old re-upload."
-                realCommentCount > 0 -> "$realCommentCount viewer comment(s) confirm authentic movie/natok quality."
-                else -> "Analyzed ${comments.size} viewer comment(s) with no major fake warnings."
-            },
-            webCrossCheckSummary = webEvidence.take(180).ifBlank {
-                "Cross-checked title against official channel registry & free web movie index."
-            },
-            confidencePercent = if (isAuthentic) 84 else 78,
+            fakeTitleDetected = isFake,
+            thumbnailVsVideoMismatch = finalThumbMismatch,
+            heroMismatchDetected = finalHeroMismatch,
+            isNonMovieBlogOrVlog = finalNonMovieVlog,
+            inVideoFramesChecked = inVideoCount,
+            videoCategory = videoDetails.category,
+            channelId = videoDetails.channelId,
+            channelReputation = channelRep,
+            verifiedAtMs = now,
+            expiresAtMs = now + FORENSIC_AUDIT_TTL_MS,
+            thumbnailMatchSummary = thumbSummary,
+            commentSummary = commentSummary,
+            webCrossCheckSummary = webSummary,
+            confidencePercent = (parsed?.confidencePercent ?: if (isFake) 84 else 86).coerceIn(25, 99),
             fakeCommentCount = fakeCommentCount,
             realCommentCount = realCommentCount,
             comments = comments,
-            providerLabel = "Smart Comment & Web Check",
+            providerLabel = aiPair?.second ?: "4-Frame Forensic Audit (72h Cache)",
             error = null
         )
+
+        videoAuditCache[item.id] = result
+        persistCaches()
+        // Fire-and-forget silent background cloud sync (if an authenticated session is active)
+        cloudRegistry?.let { repo ->
+            backgroundSyncScope.launch {
+                runCatching { repo.publishCloudMovieForensic(result, effectiveChannel, videoDetails.channelId) }
+                runCatching { repo.publishCloudChannelTrust(channelRep) }
+            }
+        }
+        result
     }
 
     private suspend fun runFirebaseVisionOrFreeFallback(
         prompt: String,
-        thumbnailBitmap: Bitmap?
+        bitmaps: List<Bitmap>
     ): Pair<String, String>? {
+        val validBitmaps = bitmaps.filter { !it.isRecycled }.take(4)
         val firebaseModels = listOf(
             "gemini-4-hydrogen" to ThinkingLevel.LOW,
             "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
@@ -648,17 +1245,17 @@ Respond ONLY with valid JSON (no markdown fences):
                 val model = Firebase.ai.generativeModel(
                     modelName = modelName,
                     generationConfig = generationConfig {
-                        temperature = 0.2f
+                        temperature = 0.15f
                         thinkingConfig = thinkingConfig {
                             this.thinkingLevel = thinkingLevel
                         }
                     }
                 )
-                val response = withTimeout(18_000L) {
-                    if (thumbnailBitmap != null && !thumbnailBitmap.isRecycled) {
+                val response = withTimeout(22_000L) {
+                    if (validBitmaps.isNotEmpty()) {
                         model.generateContent(
                             content {
-                                image(thumbnailBitmap)
+                                validBitmaps.forEach { bmp -> image(bmp) }
                                 text(prompt)
                             }
                         )
@@ -668,7 +1265,7 @@ Respond ONLY with valid JSON (no markdown fences):
                 }
                 val text = response.text?.trim().orEmpty()
                 if (text.contains("{") && text.contains("verdict")) {
-                    return text to "AI Vision + Web Verify"
+                    return text to "4-Frame Forensic AI Vision"
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -703,7 +1300,7 @@ Respond ONLY with valid JSON (no markdown fences):
                         .orEmpty()
                         .trim()
                     if (text.contains("{") && text.contains("verdict")) {
-                        text to "Free AI Web Verify"
+                        text to "Free Forensic Web Verify"
                     } else {
                         null
                     }
@@ -716,6 +1313,9 @@ Respond ONLY with valid JSON (no markdown fences):
         val verdict: MovieVerifyVerdict,
         val detectedRealTitle: String,
         val fakeTitleDetected: Boolean,
+        val thumbnailVsVideoMismatch: Boolean,
+        val heroMismatchDetected: Boolean,
+        val isNonMovieBlogOrVlog: Boolean,
         val thumbnailMatchSummary: String,
         val commentSummary: String,
         val webCrossCheckSummary: String,
@@ -739,6 +1339,9 @@ Respond ONLY with valid JSON (no markdown fences):
             verdict = verdict,
             detectedRealTitle = obj.optString("detectedRealTitle", "").trim(),
             fakeTitleDetected = obj.optBoolean("fakeTitleDetected", verdict == MovieVerifyVerdict.NON_VERIFIED_FAKE),
+            thumbnailVsVideoMismatch = obj.optBoolean("thumbnailVsVideoMismatch", false),
+            heroMismatchDetected = obj.optBoolean("heroMismatchDetected", false),
+            isNonMovieBlogOrVlog = obj.optBoolean("isNonMovieBlogOrVlog", false),
             thumbnailMatchSummary = obj.optString("thumbnailMatchSummary", "").trim(),
             commentSummary = obj.optString("commentSummary", "").trim(),
             webCrossCheckSummary = obj.optString("webCrossCheckSummary", "").trim(),

@@ -154,15 +154,7 @@
         },
         "logoChangeLocked": {
           "type": "boolean",
-          "description": "When true, app logo switching is blocked until unlocked via the Firebase removal password."
-        },
-        "passwordSalt": {
-          "type": "string",
-          "description": "Random hex salt for removal password verification."
-        },
-        "passwordHash": {
-          "type": "string",
-          "description": "SHA-256 hex digest of salted removal password."
+          "description": "When true, app logo switching is locked by Master Admin."
         },
         "activeLogoId": {
           "type": "string",
@@ -271,8 +263,6 @@
       "required": [
         "adminUid",
         "logoChangeLocked",
-        "passwordSalt",
-        "passwordHash",
         "activeLogoId",
         "welcomeMessage",
         "promoTeamName",
@@ -374,6 +364,108 @@
         "bannedByUid",
         "createdAt"
       ]
+    },
+    "MovieForensicEntry": {
+      "title": "MovieForensicEntry",
+      "description": "Shared global 4-frame forensic movie verification & community report counter keyed by 11-character YouTube videoId.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "description": "11-character YouTube video ID matching doc ID." },
+        "uploadedTitle": { "type": "string" },
+        "channelName": { "type": "string" },
+        "channelKey": { "type": "string" },
+        "verdict": { "type": "string", "enum": ["VERIFIED_REAL", "NON_VERIFIED_FAKE"] },
+        "confidence": { "type": "integer" },
+        "suggestedRealTitle": { "type": "string" },
+        "fakeTitleDetected": { "type": "string" },
+        "thumbnailMatchesContent": { "type": "boolean" },
+        "thumbnailVsVideoMismatch": { "type": "boolean" },
+        "thumbnailHeroName": { "type": "string" },
+        "videoActualHeroName": { "type": "string" },
+        "reason": { "type": "string" },
+        "communityFakeReports": { "type": "integer" },
+        "communityFlagged": { "type": "boolean" },
+        "submittedByUid": { "type": "string" },
+        "auditedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "videoId",
+        "uploadedTitle",
+        "channelName",
+        "channelKey",
+        "verdict",
+        "confidence",
+        "suggestedRealTitle",
+        "fakeTitleDetected",
+        "thumbnailMatchesContent",
+        "thumbnailVsVideoMismatch",
+        "reason",
+        "communityFakeReports",
+        "communityFlagged",
+        "submittedByUid",
+        "auditedAt",
+        "updatedAt"
+      ]
+    },
+    "ChannelTrustEntry": {
+      "title": "ChannelTrustEntry",
+      "description": "Shared global channel reputation & fake-uploader audit record keyed by normalized channelKey.",
+      "type": "object",
+      "properties": {
+        "channelKey": { "type": "string" },
+        "channelName": { "type": "string" },
+        "channelId": { "type": "string" },
+        "status": { "type": "string", "enum": ["TRUSTED_OFFICIAL", "NEUTRAL", "SUSPICIOUS", "FAKE_UPLOADER_CHANNEL"] },
+        "fakeVideoCount": { "type": "integer" },
+        "verifiedVideoCount": { "type": "integer" },
+        "communityReportCount": { "type": "integer" },
+        "reason": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "auditedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "channelKey",
+        "channelName",
+        "status",
+        "fakeVideoCount",
+        "verifiedVideoCount",
+        "communityReportCount",
+        "reason",
+        "updatedByUid",
+        "auditedAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityFakeReport": {
+      "title": "CommunityFakeReport",
+      "description": "Single-per-user community report flagging fake thumbnail, hero mismatch, or fake movie upload, keyed deterministically as {videoId}_{reporterUid}.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string" },
+        "channelKey": { "type": "string" },
+        "channelName": { "type": "string" },
+        "videoTitle": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "reasonCode": {
+          "type": "string",
+          "enum": ["HERO_THUMBNAIL_MISMATCH", "DIFFERENT_MOVIE_INSIDE", "OLD_REUPLOAD", "CUT_OR_FAKE_CLIP", "CLICKBAIT_TITLE"]
+        },
+        "note": { "type": "string" },
+        "platform": { "type": "string", "enum": ["web", "android", "desktop"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "videoId",
+        "channelKey",
+        "channelName",
+        "videoTitle",
+        "reporterUid",
+        "reasonCode",
+        "platform",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -424,6 +516,24 @@
         "$ref": "#/entities/BannedClient"
       },
       "description": "Legacy IP and device ban records maintained for backward compatibility."
+    },
+    "/movieForensicRegistry/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/MovieForensicEntry"
+      },
+      "description": "Global shared forensic movie verification cache and community flag counts keyed by YouTube videoId."
+    },
+    "/channelTrustRegistry/{channelKey}": {
+      "schema": {
+        "$ref": "#/entities/ChannelTrustEntry"
+      },
+      "description": "Global shared fake-uploader channel audit registry keyed by deterministic channelKey."
+    },
+    "/communityFakeReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/CommunityFakeReport"
+      },
+      "description": "One-per-user-per-video community fake movie reports keyed as {videoId}_{reporterUid}."
     }
   }
 }
