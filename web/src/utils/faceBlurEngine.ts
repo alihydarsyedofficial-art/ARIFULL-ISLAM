@@ -1,4 +1,10 @@
 import type { FaceBlurMode } from '../types';
+import {
+  GENDER_MODEL_INPUT_SIZE,
+  TfliteGenderModel,
+  buildGenderInputFromCanvas,
+  loadBundledGenderModel,
+} from './tfliteGenderRunner';
 
 export type FaceGender = 'WOMAN' | 'MAN' | 'UNKNOWN';
 
@@ -91,30 +97,47 @@ interface TrackedFaceInternal {
   womanScoreEma: number;
   womanVotes: number;
   manVotes: number;
+  neuralFrames: number;
+  lastNeuralLogit: number | null;
   missFrames: number;
 }
 
-const SCAN_W = 240;
-const SCAN_H = 135;
+const SCAN_W = 384;
+const SCAN_H = 216;
 
 export class FaceBlurTracker {
   private scanCanvas: HTMLCanvasElement;
   private scanCtx: CanvasRenderingContext2D | null;
+  private cropCanvas: HTMLCanvasElement;
+  private cropCtx: CanvasRenderingContext2D | null;
+  private genderInputBuffer: Float32Array;
+  private genderModel: TfliteGenderModel | null = null;
+  private genderInitStarted = false;
   private mosaicCanvas: HTMLCanvasElement;
   private mosaicCtx: CanvasRenderingContext2D | null;
   private nativeDetector: NativeFaceDetectorLike | null = null;
   private nativeFailed = false;
   private mpDetector: MediaPipeFaceDetectorLike | null = null;
+  private mpInitStarted = false;
   private tracks: TrackedFaceInternal[] = [];
   private nextId = 1;
   private busy = false;
   public taintedFrameError = false;
+  public activeModelLabel = 'Structural Fallback';
 
   constructor() {
     this.scanCanvas = document.createElement('canvas');
     this.scanCanvas.width = SCAN_W;
     this.scanCanvas.height = SCAN_H;
     this.scanCtx = this.scanCanvas.getContext('2d', { willReadFrequently: true });
+
+    this.cropCanvas = document.createElement('canvas');
+    this.cropCanvas.width = GENDER_MODEL_INPUT_SIZE;
+    this.cropCanvas.height = GENDER_MODEL_INPUT_SIZE;
+    this.cropCtx = this.cropCanvas.getContext('2d', { willReadFrequently: true });
+    this.genderInputBuffer = new Float32Array(
+      GENDER_MODEL_INPUT_SIZE * GENDER_MODEL_INPUT_SIZE * 3,
+    );
 
     this.mosaicCanvas = document.createElement('canvas');
     this.mosaicCanvas.width = 48;
@@ -128,7 +151,11 @@ export class FaceBlurTracker {
       };
       if (win.__TRICKA4IF_MP_FACE_DETECTOR__?.detect) {
         this.mpDetector = win.__TRICKA4IF_MP_FACE_DETECTOR__;
+        this.refreshModelLabel();
+      } else {
+        this.initBundledBlazeFace();
       }
+      this.initBundledGenderModel();
       if (typeof win.FaceDetector === 'function') {
         try {
           this.nativeDetector = new win.FaceDetector({ fastMode: true, maxDetectedFaces: 8 });
@@ -137,6 +164,53 @@ export class FaceBlurTracker {
         }
       }
     }
+  }
+
+  private refreshModelLabel(): void {
+    if (this.mpDetector && this.genderModel) {
+      this.activeModelLabel = 'BlazeFace + UTKFace Gender TFLite';
+    } else if (this.genderModel) {
+      this.activeModelLabel = 'UTKFace Gender TFLite';
+    } else if (this.mpDetector) {
+      this.activeModelLabel = 'BlazeFace Short Range (tflite)';
+    } else {
+      this.activeModelLabel = 'Structural Fallback';
+    }
+  }
+
+  private initBundledGenderModel(): void {
+    if (this.genderInitStarted || typeof window === 'undefined') return;
+    this.genderInitStarted = true;
+    void (async () => {
+      const model = await loadBundledGenderModel('/models/model_gender_q.tflite');
+      if (model) {
+        this.genderModel = model;
+        this.refreshModelLabel();
+      }
+    })();
+  }
+
+  private initBundledBlazeFace(): void {
+    if (this.mpInitStarted || typeof window === 'undefined' || typeof WebAssembly !== 'object') return;
+    this.mpInitStarted = true;
+    void (async () => {
+      try {
+        const vision = await import('@mediapipe/tasks-vision');
+        const fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe/wasm');
+        const detector = await vision.FaceDetector.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: '/models/blaze_face_short_range.tflite',
+          },
+          runningMode: 'IMAGE',
+          minDetectionConfidence: 0.45,
+          minSuppressionThreshold: 0.3,
+        });
+        this.mpDetector = detector as unknown as MediaPipeFaceDetectorLike;
+        this.refreshModelLabel();
+      } catch {
+        // Fallback smoothly to native FaceDetector or offline structural scanner
+      }
+    })();
   }
 
   public reset(): void {
@@ -175,11 +249,12 @@ export class FaceBlurTracker {
 
       let rawFaces: RawFaceRect[] = [];
 
-      // Stage 1: MediaPipe FaceDetector / FaceLandmarker if loaded on host runtime
+      // Stage 1: MediaPipe BlazeFace Short Range (.tflite) if loaded
       if (this.mpDetector?.detect) {
         try {
           const mpRes = this.mpDetector.detect(this.scanCanvas);
           if (Array.isArray(mpRes?.detections)) {
+            this.refreshModelLabel();
             rawFaces = mpRes.detections
               .map((det) => {
                 const bb = det.boundingBox;
@@ -255,10 +330,6 @@ export class FaceBlurTracker {
       if (right - left < 0.045 || bottom - top < 0.06) continue;
       if (right - left > 0.78 && bottom - top > 0.85) continue;
 
-      const womanScore = estimateWomanScore(img, raw);
-      const votedWoman = womanScore >= 0.6;
-      const votedMan = womanScore <= 0.4;
-
       let bestTrack: TrackedFaceInternal | null = null;
       let bestIou = 0.2;
       for (const t of this.tracks) {
@@ -270,6 +341,53 @@ export class FaceBlurTracker {
         }
       }
 
+      const heuristicWomanProb = estimateWomanScore(img, raw);
+      let womanScore = heuristicWomanProb;
+      let useNeuralHysteresis = false;
+      let neuralLogitUsed: number | null = bestTrack?.lastNeuralLogit ?? null;
+      let ranNeuralThisFrame = false;
+
+      if (this.genderModel && this.cropCtx) {
+        const shouldRunNeural =
+          !bestTrack ||
+          bestTrack.lastNeuralLogit === null ||
+          bestTrack.neuralFrames < 3 ||
+          bestTrack.neuralFrames % 4 === 0;
+        if (shouldRunNeural) {
+          try {
+            const gPadX = raw.w * 0.14;
+            const gPadY = raw.h * 0.18;
+            const input = buildGenderInputFromCanvas(
+              this.scanCanvas,
+              this.cropCanvas,
+              this.cropCtx,
+              this.genderInputBuffer,
+              raw.x - gPadX,
+              raw.y - gPadY,
+              raw.w + gPadX * 2,
+              raw.h + gPadY * 2,
+            );
+            const pred = this.genderModel.predict(input);
+            neuralLogitUsed = pred.womanLogit;
+            ranNeuralThisFrame = true;
+          } catch {
+            neuralLogitUsed = bestTrack?.lastNeuralLogit ?? null;
+          }
+        }
+        if (neuralLogitUsed !== null) {
+          const clampedH = Math.min(0.99, Math.max(0.01, heuristicWomanProb));
+          const heuristicLogit = Math.log(clampedH / (1 - clampedH));
+          const fusedLogit = Math.max(
+            -4.2,
+            Math.min(4.2, neuralLogitUsed * 0.9 + heuristicLogit * 0.1),
+          );
+          womanScore = 1 / (1 + Math.exp(-fusedLogit));
+          useNeuralHysteresis = true;
+        }
+      }
+      const votedWoman = useNeuralHysteresis ? womanScore >= 0.56 : womanScore >= 0.6;
+      const votedMan = useNeuralHysteresis ? womanScore <= 0.44 : womanScore <= 0.4;
+
       if (bestTrack) {
         usedTrackIds.add(bestTrack.id);
         bestTrack.left = bestTrack.left * 0.42 + left * 0.58;
@@ -279,6 +397,8 @@ export class FaceBlurTracker {
         bestTrack.womanScoreEma = bestTrack.womanScoreEma * 0.65 + womanScore * 0.35;
         if (votedWoman) bestTrack.womanVotes = Math.min(12, bestTrack.womanVotes + 1);
         if (votedMan) bestTrack.manVotes = Math.min(12, bestTrack.manVotes + 1);
+        bestTrack.neuralFrames = bestTrack.neuralFrames + (ranNeuralThisFrame || neuralLogitUsed !== null ? 1 : 0);
+        bestTrack.lastNeuralLogit = neuralLogitUsed;
         bestTrack.missFrames = 0;
       } else {
         const id = this.nextId++;
@@ -292,6 +412,8 @@ export class FaceBlurTracker {
           womanScoreEma: womanScore,
           womanVotes: votedWoman ? 1 : 0,
           manVotes: votedMan ? 1 : 0,
+          neuralFrames: ranNeuralThisFrame ? 1 : 0,
+          lastNeuralLogit: neuralLogitUsed,
           missFrames: 0,
         });
       }

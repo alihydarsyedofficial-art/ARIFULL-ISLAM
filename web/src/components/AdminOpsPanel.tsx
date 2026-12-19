@@ -1,23 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowUp,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   CloudUpload,
   Download,
-  ExternalLink,
   Monitor,
-  Plus,
   RefreshCw,
-  Rocket,
   RotateCcw,
   ShieldAlert,
   Smartphone,
   Trash2,
   Upload,
   Globe,
+  Wrench,
 } from 'lucide-react';
 import {
   type AdminConfigBackupSnapshot,
@@ -31,18 +26,8 @@ import {
   listAdminConfigBackups,
   normalizePlatformControls,
 } from '../utils/firebaseAdmin';
-import {
-  CLOUDFLARE_DASHBOARD_WORKERS_URL,
-  CLOUDFLARE_ONE_CLICK_DEPLOY_URL,
-  type CloudflareEdgeConfig,
-  type CloudflareWorkerProbeResult,
-  loadCloudflareEdgeConfig,
-  probeAllCloudflareWorkers,
-  sanitizeBackupWorkerUrls,
-  sanitizeCloudflareWorkerUrl,
-  saveCloudflareEdgeConfig,
-  testCloudflareEdgeRelay,
-} from '../utils/cloudflareEdge';
+import { type CloudflareEdgeConfig, webStreamHealthMonitor } from '../utils/cloudflareEdge';
+import { clearAiProviderCooldowns, getAiCooldownSnapshot } from '../utils/zeroKeyAiClient';
 import { ToggleSwitch } from './ToggleSwitch';
 
 interface HealthEndpointRecord {
@@ -67,6 +52,9 @@ interface HealthSnapshotPayload {
     healthyEndpoints?: number;
     coolingDownEndpoints?: number;
     youtubeDataApiConfigured: boolean;
+    youtubeCookieConfigured?: boolean;
+    youtubeCookieAuthReady?: boolean;
+    youtubeCookieExpired?: boolean;
     streamCacheEntries: number;
     feedCacheEntries: number;
   };
@@ -78,160 +66,54 @@ interface HealthSnapshotPayload {
   };
 }
 
+export type WebDebugProbeStatus = 'pass' | 'warn' | 'error';
+
+export interface WebFeatureDiagnosticItem {
+  id: string;
+  featureName: string;
+  sourceModule: string;
+  status: WebDebugProbeStatus;
+  summary: string;
+  errorDetail?: string;
+  fixActionLabel: string;
+  canAutoFix: boolean;
+  latencyMs?: number;
+}
+
 export interface AdminHealthPanelProps {
   apiBase: string;
   cloudflareConfig?: CloudflareEdgeConfig;
   onCloudflareConfigChange?: (config: CloudflareEdgeConfig) => void;
+  firebaseSynced?: boolean;
+  failedDownloadsCount?: number;
+  stalledDownloadsCount?: number;
+  onRecoverStalledDownloads?: () => number;
+  onRefreshFirebaseConfig?: () => Promise<boolean>;
+  onStatusMessage?: (msg: string) => void;
 }
 
 export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
   apiBase,
-  cloudflareConfig,
-  onCloudflareConfigChange,
+  cloudflareConfig: _cloudflareConfig,
+  onCloudflareConfigChange: _onCloudflareConfigChange,
+  firebaseSynced = false,
+  failedDownloadsCount = 0,
+  stalledDownloadsCount = 0,
+  onRecoverStalledDownloads,
+  onRefreshFirebaseConfig,
+  onStatusMessage,
 }) => {
   const [snapshot, setSnapshot] = useState<HealthSnapshotPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [probing, setProbing] = useState(false);
   const [error, setError] = useState('');
-  const initialCf = cloudflareConfig ?? loadCloudflareEdgeConfig();
-  const [cfConfig, setCfConfig] = useState<CloudflareEdgeConfig>(initialCf);
-  const [cfUrlDraft, setCfUrlDraft] = useState(initialCf.workerUrl);
-  const [cfBackupsDraft, setCfBackupsDraft] = useState<string[]>(initialCf.backupWorkerUrls ?? []);
-  const [backupInput, setBackupInput] = useState('');
-  const [guideOpen, setGuideOpen] = useState(!initialCf.workerUrl);
-  const [cfProbing, setCfProbing] = useState(false);
-  const [probingUrl, setProbingUrl] = useState<string | null>(null);
-  const [probeMap, setProbeMap] = useState<Record<string, CloudflareWorkerProbeResult>>({});
-  const [cfFeedback, setCfFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-
-  useEffect(() => {
-    if (!cloudflareConfig) return;
-    setCfConfig(cloudflareConfig);
-    setCfUrlDraft(cloudflareConfig.workerUrl);
-    setCfBackupsDraft(cloudflareConfig.backupWorkerUrls ?? []);
-  }, [cloudflareConfig?.workerUrl, cloudflareConfig?.enabled, (cloudflareConfig?.backupWorkerUrls || []).join('|')]);
-
-  const commitCloudflarePool = (
-    nextEnabled: boolean,
-    rawPrimary: string,
-    rawBackups: string[],
-    customMessage?: string,
-  ) => {
-    const cleanUrl = sanitizeCloudflareWorkerUrl(rawPrimary);
-    if (rawPrimary.trim() && !cleanUrl) {
-      setCfFeedback({
-        ok: false,
-        text: 'Enter a valid public HTTPS Cloudflare Worker URL (e.g. https://trick-a4if-edge.yourname.workers.dev).',
-      });
-      return;
-    }
-    const cleanBackups = sanitizeBackupWorkerUrls(rawBackups, cleanUrl);
-    const saved = saveCloudflareEdgeConfig({
-      enabled: nextEnabled && Boolean(cleanUrl || cleanBackups.length > 0),
-      workerUrl: cleanUrl,
-      backupWorkerUrls: cleanBackups,
-    });
-    setCfConfig(saved);
-    setCfUrlDraft(saved.workerUrl);
-    setCfBackupsDraft(saved.backupWorkerUrls ?? []);
-    onCloudflareConfigChange?.(saved);
-    const total = (saved.workerUrl ? 1 : 0) + (saved.backupWorkerUrls?.length ?? 0);
-    setCfFeedback({
-      ok: true,
-      text:
-        customMessage ||
-        (saved.enabled
-          ? `Cloudflare Edge Pool active (${total} worker${total > 1 ? 's' : ''}). Click Publish to sync Android & Web.`
-          : total > 0
-            ? 'Cloudflare Worker pool saved (relay paused).'
-            : 'Cloudflare Edge Relay cleared; using primary Vercel CDN.'),
-    });
-  };
-
-  const handleAddBackupWorker = () => {
-    const clean = sanitizeCloudflareWorkerUrl(backupInput);
-    const cleanPrimary = sanitizeCloudflareWorkerUrl(cfUrlDraft);
-    if (!clean) {
-      setCfFeedback({ ok: false, text: 'Backup Worker URL must be a valid public https:// URL.' });
-      return;
-    }
-    if (
-      clean.toLowerCase() === cleanPrimary.toLowerCase() ||
-      cfBackupsDraft.some((u) => u.toLowerCase() === clean.toLowerCase())
-    ) {
-      setCfFeedback({ ok: false, text: 'This Worker URL is already in your edge pool.' });
-      return;
-    }
-    if (cfBackupsDraft.length >= 5) {
-      setCfFeedback({ ok: false, text: 'Maximum 5 backup Cloudflare Workers allowed.' });
-      return;
-    }
-    const nextBackups = [...cfBackupsDraft, clean];
-    setBackupInput('');
-    commitCloudflarePool(
-      cfConfig.enabled || Boolean(cleanPrimary),
-      cfUrlDraft,
-      nextBackups,
-      `Added Backup #${nextBackups.length} to automatic failover pool.`,
-    );
-  };
-
-  const handlePromoteBackup = (targetUrl: string) => {
-    const prevPrimary = sanitizeCloudflareWorkerUrl(cfUrlDraft);
-    const remaining = cfBackupsDraft.filter((u) => u.toLowerCase() !== targetUrl.toLowerCase());
-    const nextBackups = prevPrimary ? [prevPrimary, ...remaining].slice(0, 5) : remaining;
-    commitCloudflarePool(true, targetUrl, nextBackups, `Promoted ${targetUrl.replace(/^https:\/\//, '')} to Primary.`);
-  };
-
-  const handleRemoveBackup = (targetUrl: string) => {
-    const nextBackups = cfBackupsDraft.filter((u) => u.toLowerCase() !== targetUrl.toLowerCase());
-    setProbeMap((prev) => {
-      const copy = { ...prev };
-      delete copy[targetUrl];
-      return copy;
-    });
-    commitCloudflarePool(cfConfig.enabled, cfUrlDraft, nextBackups, 'Removed backup worker from pool.');
-  };
-
-  const handleTestSingleWorker = async (url: string) => {
-    setProbingUrl(url);
-    const res = await testCloudflareEdgeRelay(url);
-    setProbeMap((prev) => ({ ...prev, [res.url || url]: res }));
-    setProbingUrl(null);
-  };
-
-  const handleTestAllWorkers = async () => {
-    const urls = Array.from(
-      new Set([cfUrlDraft.trim() || cfConfig.workerUrl, ...cfBackupsDraft].filter(Boolean)),
-    );
-    if (!urls.length) return;
-    setCfProbing(true);
-    setCfFeedback(null);
-    const results = await probeAllCloudflareWorkers(urls);
-    const nextMap: Record<string, CloudflareWorkerProbeResult> = { ...probeMap };
-    results.forEach((r) => {
-      nextMap[r.url || sanitizeCloudflareWorkerUrl(r.url)] = r;
-    });
-    setProbeMap(nextMap);
-    setCfProbing(false);
-    const online = results.filter((r) => r.ok);
-    const fastest = [...online].sort((a, b) => a.latencyMs - b.latencyMs)[0];
-    if (online.length > 0) {
-      setCfFeedback({
-        ok: true,
-        text: `${online.length}/${results.length} Worker(s) Online • Fastest ${fastest.latencyMs}ms${fastest.colo ? ` • POP ${fastest.colo}` : ''}${fastest.version ? ` • v${fastest.version}` : ''}`,
-      });
-    } else {
-      const first = results[0];
-      setCfFeedback({
-        ok: false,
-        text: `${first?.error || 'All Cloudflare Workers unreachable'}${first?.latencyMs ? ` (${first.latencyMs}ms)` : ''}`,
-      });
-    }
-  };
+  const [debugRunning, setDebugRunning] = useState(false);
+  const [debugItems, setDebugItems] = useState<WebFeatureDiagnosticItem[]>([]);
+  const [debugSummary, setDebugSummary] = useState('');
+  const [fixFeedback, setFixFeedback] = useState('');
 
   const loadHealth = useCallback(
-    async (withProbe: boolean) => {
+    async (withProbe: boolean): Promise<HealthSnapshotPayload | null> => {
       if (withProbe) setProbing(true);
       else setLoading(true);
       setError('');
@@ -242,14 +124,366 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
         if (!res.ok) throw new Error(`Health API returned HTTP ${res.status}`);
         const data = (await res.json()) as HealthSnapshotPayload;
         setSnapshot(data);
+        return data;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to fetch mirror health');
+        return null;
       } finally {
         setLoading(false);
         setProbing(false);
       }
     },
     [apiBase],
+  );
+
+  const runLiveFeatureDebugger = useCallback(async () => {
+    setDebugRunning(true);
+    setFixFeedback('');
+    const base = apiBase.replace(/\/+$/, '');
+    const results: WebFeatureDiagnosticItem[] = [];
+
+    const healthPromise = (async (): Promise<{
+      item: WebFeatureDiagnosticItem;
+      payload: HealthSnapshotPayload | null;
+    }> => {
+      const t0 = Date.now();
+      const payload = await loadHealth(true);
+      const ms = Math.max(1, Date.now() - t0);
+      if (!payload || !payload.ok) {
+        return {
+          payload,
+          item: {
+            id: 'network_edge',
+            featureName: 'Origin & Edge Relay',
+            sourceModule: 'cloudflare-worker/worker.js • cloudflareEdge.ts',
+            status: 'error',
+            summary: `Health probe failed (${ms}ms)`,
+            errorDetail: 'Unable to reach /api/yt?action=health&probe=1.',
+            fixActionLabel: 'Reset Relay Cooldowns',
+            canAutoFix: true,
+            latencyMs: ms,
+          },
+        };
+      }
+      const cooling = payload.totals?.coolingDownEndpoints ?? payload.health?.totals?.coolingDownEndpoints ?? 0;
+      const healthy = payload.totals?.healthyEndpoints ?? payload.health?.totals?.healthyEndpoints ?? 0;
+      return {
+        payload,
+        item: {
+          id: 'network_edge',
+          featureName: 'Origin & Edge Relay',
+          sourceModule: 'cloudflare-worker/worker.js • cloudflareEdge.ts',
+          status: cooling > 0 && healthy === 0 ? 'warn' : 'pass',
+          summary: `${healthy} healthy endpoint(s), ${cooling} cooling down (${ms}ms)`,
+          errorDetail: cooling > 0 ? `${cooling} upstream relay mirror(s) currently in cooldown.` : '',
+          fixActionLabel: 'Reset Relay Cooldowns',
+          canAutoFix: cooling > 0,
+          latencyMs: ms,
+        },
+      };
+    })();
+
+    const streamsPromise = (async (): Promise<{
+      ytItem: WebFeatureDiagnosticItem;
+      mp3Item: WebFeatureDiagnosticItem;
+    }> => {
+      const t0 = Date.now();
+      try {
+        const res = await fetch(`${base}/api/yt?action=streams&v=dQw4w9WgXcQ`, {
+          headers: { Accept: 'application/json' },
+        });
+        const ms = Math.max(1, Date.now() - t0);
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          videoStreams?: unknown[];
+          audioStreams?: unknown[];
+          formats?: unknown[];
+        };
+        const videoCount = Array.isArray(data.videoStreams)
+          ? data.videoStreams.length
+          : Array.isArray(data.formats)
+            ? data.formats.length
+            : 0;
+        const audioCount = Array.isArray(data.audioStreams) ? data.audioStreams.length : 0;
+        const ytItem: WebFeatureDiagnosticItem =
+          res.ok && (videoCount > 0 || audioCount > 0)
+            ? {
+                id: 'yt_streams',
+                featureName: 'YouTube Search & Stream Extractor',
+                sourceModule: 'api/yt.ts • cloudflare-worker/worker.js',
+                status: 'pass',
+                summary: `${videoCount} MP4 + ${audioCount} audio stream(s) extracted (${ms}ms)`,
+                fixActionLabel: 'Reset Mirrors',
+                canAutoFix: false,
+                latencyMs: ms,
+              }
+            : {
+                id: 'yt_streams',
+                featureName: 'YouTube Search & Stream Extractor',
+                sourceModule: 'api/yt.ts • cloudflare-worker/worker.js',
+                status: res.status === 429 || res.status === 403 ? 'error' : 'warn',
+                summary: `Stream extraction HTTP ${res.status} (${ms}ms)`,
+                errorDetail: data.error || 'Zero playable MP4/audio candidates returned for probe video.',
+                fixActionLabel: 'Reset Mirror Pool',
+                canAutoFix: true,
+                latencyMs: ms,
+              };
+
+        const hasAudioSupport = typeof Audio !== 'undefined';
+        const mp3Item: WebFeatureDiagnosticItem =
+          !hasAudioSupport
+            ? {
+                id: 'mp3_engine',
+                featureName: 'MP3 & Background Audio Engine',
+                sourceModule: 'web/src/App.tsx',
+                status: 'error',
+                summary: 'Browser HTMLAudioElement unavailable',
+                errorDetail: 'window.Audio API is missing in this environment.',
+                fixActionLabel: 'Check Audio',
+                canAutoFix: false,
+              }
+            : audioCount === 0
+              ? {
+                  id: 'mp3_engine',
+                  featureName: 'MP3 & Background Audio Engine',
+                  sourceModule: 'web/src/App.tsx • api/yt.ts',
+                  status: 'warn',
+                  summary: 'No MP3 audio candidate resolved in probe',
+                  errorDetail: 'Audio extraction returned 0 streams; reset mirror cooldowns and re-probe.',
+                  fixActionLabel: 'Reset Audio Mirrors',
+                  canAutoFix: true,
+                }
+              : {
+                  id: 'mp3_engine',
+                  featureName: 'MP3 & Background Audio Engine',
+                  sourceModule: 'web/src/App.tsx',
+                  status: 'pass',
+                  summary: `${audioCount} audio stream(s) ready • MediaSession active`,
+                  fixActionLabel: 'Reset Audio Mirrors',
+                  canAutoFix: false,
+                };
+        return { ytItem, mp3Item };
+      } catch (err) {
+        const ms = Math.max(1, Date.now() - t0);
+        const msg = err instanceof Error ? err.message : 'Stream probe request failed';
+        return {
+          ytItem: {
+            id: 'yt_streams',
+            featureName: 'YouTube Search & Stream Extractor',
+            sourceModule: 'api/yt.ts • cloudflare-worker/worker.js',
+            status: 'error',
+            summary: `Stream probe error (${ms}ms)`,
+            errorDetail: msg,
+            fixActionLabel: 'Reset Mirror Pool',
+            canAutoFix: true,
+            latencyMs: ms,
+          },
+          mp3Item: {
+            id: 'mp3_engine',
+            featureName: 'MP3 & Background Audio Engine',
+            sourceModule: 'web/src/App.tsx',
+            status: 'warn',
+            summary: 'Audio verification skipped due to stream error',
+            errorDetail: msg,
+            fixActionLabel: 'Reset Audio Mirrors',
+            canAutoFix: true,
+          },
+        };
+      }
+    })();
+
+    const aiPromise = (async (): Promise<WebFeatureDiagnosticItem> => {
+      const cooling = getAiCooldownSnapshot();
+      if (cooling.length > 0) {
+        return {
+          id: 'ai_pool',
+          featureName: 'Zero-Key & Gemini AI Pool',
+          sourceModule: 'web/src/utils/zeroKeyAiClient.ts',
+          status: 'warn',
+          summary: `${cooling.length} AI route(s) currently cooling down`,
+          errorDetail: cooling.map((c) => `${c.routeId} (${c.remainingSec}s)`).join(', '),
+          fixActionLabel: 'Clear AI Cooldowns',
+          canAutoFix: true,
+        };
+      }
+      return {
+        id: 'ai_pool',
+        featureName: 'Zero-Key & Gemini AI Pool',
+        sourceModule: 'web/src/utils/zeroKeyAiClient.ts',
+        status: 'pass',
+        summary: 'Google Firebase AI & backend rotation pool ready (0 cooldowns)',
+        fixActionLabel: 'Clear AI Cooldowns',
+        canAutoFix: false,
+      };
+    })();
+
+    const blazefacePromise = (async (): Promise<WebFeatureDiagnosticItem> => {
+      const t0 = Date.now();
+      try {
+        const [modelRes, wasmRes] = await Promise.all([
+          fetch('/models/blaze_face_short_range.tflite', { method: 'HEAD' }),
+          fetch('/mediapipe/wasm/vision_wasm_internal.js', { method: 'HEAD' }),
+        ]);
+        const ms = Math.max(1, Date.now() - t0);
+        if (!modelRes.ok || !wasmRes.ok) {
+          return {
+            id: 'blazeface_tflite',
+            featureName: 'BlazeFace TFLite & MediaPipe WASM',
+            sourceModule: 'web/src/utils/faceBlurEngine.ts',
+            status: 'error',
+            summary: `Asset check failed (TFLite HTTP ${modelRes.status}, WASM HTTP ${wasmRes.status})`,
+            errorDetail: 'Ensure /models/blaze_face_short_range.tflite and /mediapipe/wasm/ are served.',
+            fixActionLabel: 'Re-Check Model',
+            canAutoFix: true,
+            latencyMs: ms,
+          };
+        }
+        return {
+          id: 'blazeface_tflite',
+          featureName: 'BlazeFace TFLite & MediaPipe WASM',
+          sourceModule: 'web/src/utils/faceBlurEngine.ts',
+          status: 'pass',
+          summary: `TFLite model & WASM runtime served HTTP 200 (${ms}ms)`,
+          fixActionLabel: 'Re-Check Model',
+          canAutoFix: false,
+          latencyMs: ms,
+        };
+      } catch (err) {
+        return {
+          id: 'blazeface_tflite',
+          featureName: 'BlazeFace TFLite & MediaPipe WASM',
+          sourceModule: 'web/src/utils/faceBlurEngine.ts',
+          status: 'error',
+          summary: 'Failed to reach BlazeFace model assets',
+          errorDetail: err instanceof Error ? err.message : 'Asset request failed',
+          fixActionLabel: 'Re-Check Model',
+          canAutoFix: true,
+        };
+      }
+    })();
+
+    const storagePromise = (async (): Promise<WebFeatureDiagnosticItem> => {
+      const hasIdb = typeof indexedDB !== 'undefined';
+      if (!hasIdb) {
+        return {
+          id: 'storage_sync',
+          featureName: 'IndexedDB Storage & Firebase Sync',
+          sourceModule: 'web/src/utils/downloadQueueEngine.ts • firebaseAdmin.ts',
+          status: 'error',
+          summary: 'IndexedDB unavailable in this browser context',
+          errorDetail: 'Offline library and download resume require IndexedDB support.',
+          fixActionLabel: 'Recover Queue',
+          canAutoFix: false,
+        };
+      }
+      if (failedDownloadsCount > 0 || stalledDownloadsCount > 0) {
+        return {
+          id: 'storage_sync',
+          featureName: 'IndexedDB Storage & Firebase Sync',
+          sourceModule: 'web/src/utils/downloadQueueEngine.ts',
+          status: 'warn',
+          summary: `${failedDownloadsCount} failed / ${stalledDownloadsCount} stalled download(s)`,
+          errorDetail: 'Download queue has failed or stalled tasks; click Recover Queue to resume cleanly.',
+          fixActionLabel: 'Recover Queue',
+          canAutoFix: true,
+        };
+      }
+      if (!firebaseSynced) {
+        return {
+          id: 'storage_sync',
+          featureName: 'IndexedDB Storage & Firebase Sync',
+          sourceModule: 'web/src/utils/firebaseAdmin.ts',
+          status: 'warn',
+          summary: 'Running on cached local Admin config',
+          errorDetail: 'Live Firestore config not currently synced; click Re-Sync Firebase.',
+          fixActionLabel: 'Re-Sync Firebase',
+          canAutoFix: true,
+        };
+      }
+      return {
+        id: 'storage_sync',
+        featureName: 'IndexedDB Storage & Firebase Sync',
+        sourceModule: 'web/src/utils/downloadQueueEngine.ts • firebaseAdmin.ts',
+        status: 'pass',
+        summary: 'IndexedDB queue & live Firebase config healthy',
+        fixActionLabel: 'Recover Queue',
+        canAutoFix: false,
+      };
+    })();
+
+    const [{ item: netItem }, { ytItem, mp3Item }, aiItem, bfItem, storageItem] = await Promise.all([
+      healthPromise,
+      streamsPromise,
+      aiPromise,
+      blazefacePromise,
+      storagePromise,
+    ]);
+
+    const assembled = [netItem, ytItem, mp3Item, aiItem, bfItem, storageItem];
+    const passCount = assembled.filter((i) => i.status === 'pass').length;
+    const warnCount = assembled.filter((i) => i.status === 'warn').length;
+    const errCount = assembled.filter((i) => i.status === 'error').length;
+    setDebugItems(assembled);
+    setDebugSummary(
+      errCount === 0 && warnCount === 0
+        ? `All ${passCount} web subsystems verified healthy.`
+        : `${passCount} healthy • ${warnCount} warning(s) • ${errCount} error(s) — click Fix on affected items.`,
+    );
+    setDebugRunning(false);
+  }, [apiBase, failedDownloadsCount, firebaseSynced, loadHealth, stalledDownloadsCount]);
+
+  const applyFixForIssue = useCallback(
+    async (issueId: string, silent = false): Promise<string> => {
+      let note = '';
+      if (issueId === 'network_edge' || issueId === 'yt_streams' || issueId === 'mp3_engine') {
+        const cleared = webStreamHealthMonitor.clearAllCooldowns();
+        note = `Reset ${cleared} mirror/relay cooldown(s) and triggered live re-probe.`;
+      } else if (issueId === 'ai_pool') {
+        const cleared = clearAiProviderCooldowns();
+        note = `Cleared ${cleared} AI route cooldown(s).`;
+      } else if (issueId === 'storage_sync') {
+        const recovered = onRecoverStalledDownloads ? onRecoverStalledDownloads() : 0;
+        const synced = onRefreshFirebaseConfig ? await onRefreshFirebaseConfig() : false;
+        note = `Recovered ${recovered} queued task(s)${synced ? ' & re-synced Firebase' : ''}.`;
+      } else if (issueId === 'blazeface_tflite') {
+        note = 'Re-verified BlazeFace TFLite & MediaPipe WASM asset availability.';
+      }
+      if (!silent) {
+        setFixFeedback(note);
+        onStatusMessage?.(note);
+        await runLiveFeatureDebugger();
+      }
+      return note;
+    },
+    [onRecoverStalledDownloads, onRefreshFirebaseConfig, onStatusMessage, runLiveFeatureDebugger],
+  );
+
+  const handleAutoFixAll = useCallback(async () => {
+    const fixable = debugItems.filter((d) => d.status !== 'pass' && d.canAutoFix);
+    if (fixable.length === 0) {
+      await applyFixForIssue('network_edge', true);
+      await applyFixForIssue('ai_pool', true);
+    } else {
+      for (const item of fixable) {
+        await applyFixForIssue(item.id, true);
+      }
+    }
+    const summaryMsg = `Auto-fixed ${Math.max(1, fixable.length)} web subsystem(s) and re-probed.`;
+    setFixFeedback(summaryMsg);
+    onStatusMessage?.(summaryMsg);
+    await runLiveFeatureDebugger();
+  }, [applyFixForIssue, debugItems, onStatusMessage, runLiveFeatureDebugger]);
+
+  const handleFixMirror = useCallback(
+    async (mirrorKey: string) => {
+      webStreamHealthMonitor.clearMirrorCooldown(mirrorKey);
+      const msg = `Reset cooldown for mirror ${mirrorKey} and re-probing…`;
+      setFixFeedback(msg);
+      onStatusMessage?.(msg);
+      await loadHealth(true);
+    },
+    [loadHealth, onStatusMessage],
   );
 
   useEffect(() => {
@@ -297,17 +531,65 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
         </div>
       </div>
 
-      {/* Free Cloudflare Edge Acceleration Card (1-Click Deploy + Multi-Worker Failover) */}
+      {/* Cloudflare Edge relay operates silently in the background when configured; UI card is intentionally hidden. */}
+
+      {/* YouTube Cookie Auth Health Indicator (boolean secret status only — never exposes cookie values) */}
+      {totals && (
+        <div
+          data-testid="admin-cookie-health-pill"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '8px 12px',
+            borderRadius: 12,
+            background: totals.youtubeCookieExpired
+              ? 'rgba(245,158,11,0.12)'
+              : totals.youtubeCookieAuthReady
+                ? 'rgba(16,185,129,0.10)'
+                : 'rgba(255,255,255,0.03)',
+            border: `1px solid ${
+              totals.youtubeCookieExpired
+                ? 'rgba(245,158,11,0.4)'
+                : totals.youtubeCookieAuthReady
+                  ? 'rgba(16,185,129,0.35)'
+                  : 'rgba(255,255,255,0.10)'
+            }`,
+            fontSize: 12,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>YouTube Cookie Auth (Bot Bypass)</span>
+          <span
+            style={{
+              fontWeight: 700,
+              color: totals.youtubeCookieExpired
+                ? '#F59E0B'
+                : totals.youtubeCookieAuthReady
+                  ? '#10B981'
+                  : 'rgba(255,255,255,0.65)',
+            }}
+          >
+            {totals.youtubeCookieExpired
+              ? 'Expired — Refresh Server Secret'
+              : totals.youtubeCookieAuthReady
+                ? 'Active • SAPISIDHASH Ready'
+                : totals.youtubeCookieConfigured
+                  ? 'Configured (Consent Only)'
+                  : 'Not Configured'}
+          </span>
+        </div>
+      )}
+
+      {/* Live Feature & Code Debugger with 1-click Fix */}
       <div
+        data-testid="admin-live-debugger-card"
         style={{
-          padding: '14px',
+          padding: 12,
           borderRadius: 14,
-          background: cfConfig.enabled
-            ? 'rgba(34,211,238,0.08)'
-            : 'rgba(15,23,42,0.55)',
-          border: cfConfig.enabled
-            ? '1px solid rgba(34,211,238,0.42)'
-            : '1px solid rgba(255,255,255,0.12)',
+          background: 'rgba(255,255,255,0.03)',
+          border: '1px solid rgba(34,211,238,0.28)',
           display: 'flex',
           flexDirection: 'column',
           gap: 10,
@@ -322,300 +604,132 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
             gap: 8,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Globe size={16} color="#22D3EE" />
-            <div>
-              <strong style={{ fontSize: 13 }}>
-                Cloudflare Free Edge Relay &amp; Multi-Worker Failover
-              </strong>
-              <div style={{ fontSize: 10.5, color: '#94A3B8' }}>
-                {(() => {
-                  const total =
-                    (sanitizeCloudflareWorkerUrl(cfUrlDraft) ? 1 : 0) + cfBackupsDraft.length;
-                  return total > 0
-                    ? `${total} worker${total > 1 ? 's' : ''} configured • up to ${total * 100}k free req/day`
-                    : 'Not connected yet • 100k free req/day per Cloudflare Worker';
-                })()}
-              </div>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: '#F8FAFC' }}>
+              Live Feature &amp; Code Debugger
+            </div>
+            <div style={{ fontSize: 11, color: '#94A3B8' }}>
+              {debugSummary || 'Probes internet routes, YouTube extractor, MP3 audio, AI pool, BlazeFace WASM, and queue state.'}
             </div>
           </div>
-          <ToggleSwitch
-            checked={cfConfig.enabled}
-            onChange={(checked) => commitCloudflarePool(checked, cfUrlDraft, cfBackupsDraft)}
-            label={cfConfig.enabled ? 'Edge Enabled' : 'Disabled'}
-            compact
-          />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="admin-run-live-debug-btn"
+              className="btn-primary"
+              disabled={debugRunning}
+              onClick={() => void runLiveFeatureDebugger()}
+              style={{ fontSize: 11, padding: '6px 12px' }}
+            >
+              <Activity size={12} /> {debugRunning ? 'Probing Live…' : 'Run Live Debug Probe'}
+            </button>
+            {debugItems.some((d) => d.status !== 'pass' && d.canAutoFix) && (
+              <button
+                type="button"
+                data-testid="admin-auto-fix-all-btn"
+                className="btn-secondary"
+                disabled={debugRunning}
+                onClick={() => void handleAutoFixAll()}
+                style={{ fontSize: 11, padding: '6px 12px' }}
+              >
+                <Wrench size={12} /> Auto-Fix All
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* 1-Click Deploy CTA + Step-by-Step Permission Guide Toggle */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <a
-            href={CLOUDFLARE_ONE_CLICK_DEPLOY_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '7px 12px',
-              borderRadius: 10,
-              background: 'linear-gradient(135deg, #F38020 0%, #EA580C 100%)',
-              color: '#FFFFFF',
-              fontWeight: 700,
-              fontSize: 11.5,
-              textDecoration: 'none',
-            }}
-          >
-            <Rocket size={13} /> Deploy to Cloudflare (1-Click)
-          </a>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setGuideOpen((prev) => !prev)}
-            style={{ fontSize: 11, padding: '6px 10px' }}
-          >
-            {guideOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />} Step-by-Step Permission Guide
-          </button>
-          <a
-            href={CLOUDFLARE_DASHBOARD_WORKERS_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-secondary"
-            style={{
-              fontSize: 11,
-              padding: '6px 10px',
-              textDecoration: 'none',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-            }}
-          >
-            <ExternalLink size={12} /> Cloudflare Dashboard
-          </a>
-        </div>
-
-        {guideOpen && (
+        {fixFeedback && (
           <div
             style={{
-              padding: '10px 12px',
+              padding: '7px 10px',
               borderRadius: 10,
-              background: 'rgba(15,23,42,0.75)',
-              border: '1px solid rgba(243,128,32,0.32)',
-              fontSize: 11.5,
-              color: '#E2E8F0',
-              lineHeight: 1.55,
+              background: 'rgba(34,197,94,0.12)',
+              border: '1px solid rgba(34,197,94,0.32)',
+              color: '#86EFAC',
+              fontSize: 11,
             }}
           >
-            <div style={{ fontWeight: 700, color: '#FB923C', marginBottom: 4 }}>
-              Cloudflare 1-Click Permission Guide (60 Seconds)
-            </div>
-            <div>1. উপরের <strong>Deploy to Cloudflare (1-Click)</strong> বাটনে ক্লিক করুন।</div>
-            <div>2. আপনার ফ্রি Cloudflare অ্যাকাউন্টে লগইন করে GitHub ও Worker পারমিশন Allow করুন এবং <strong>Deploy</strong> চাপুন।</div>
-            <div>3. ডিপ্লয় শেষে পাওয়া <code>https://...workers.dev</code> লিংকটি কপি করে নিচে Paste করুন।</div>
-            <div>4. <strong>Test All Workers</strong> দিয়ে স্পিড ও POP চেক করুন এবং নিচের <strong>Publish</strong> বাটনে ক্লিক করলে Android ও Web দুটোতেই সাথে সাথে চালু হয়ে যাবে।</div>
+            {fixFeedback}
           </div>
         )}
 
-        {/* Primary Worker Quick Connect */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <label style={{ fontSize: 11, color: '#CBD5E1', fontWeight: 600 }}>
-            Primary Cloudflare Worker URL
-          </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="url"
-              className="field"
-              value={cfUrlDraft}
-              onChange={(e) => setCfUrlDraft(e.target.value)}
-              placeholder="https://trick-a4if-edge.your-subdomain.workers.dev"
-              style={{ flex: 1, minWidth: 210, fontSize: 12 }}
-            />
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() =>
-                commitCloudflarePool(
-                  cfConfig.enabled || Boolean(cfUrlDraft.trim()),
-                  cfUrlDraft,
-                  cfBackupsDraft,
-                )
-              }
-              style={{ fontSize: 11, padding: '6px 10px' }}
-            >
-              <CheckCircle2 size={12} /> Apply Pool
-            </button>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={cfProbing || (!cfUrlDraft.trim() && cfBackupsDraft.length === 0)}
-              onClick={() => void handleTestAllWorkers()}
-              style={{ fontSize: 11, padding: '6px 10px' }}
-            >
-              <Activity size={12} /> {cfProbing ? 'Testing All…' : 'Test All Workers'}
-            </button>
-          </div>
-          {(() => {
-            const pKey = sanitizeCloudflareWorkerUrl(cfUrlDraft);
-            const pRes = pKey ? probeMap[pKey] : undefined;
-            if (!pRes) return null;
-            return (
-              <div
-                style={{
-                  fontSize: 11,
-                  color: pRes.ok ? '#4ADE80' : '#FCA5A5',
-                  fontFamily: 'monospace',
-                }}
-              >
-                {pRes.ok
-                  ? `Primary Online • POP ${pRes.colo || 'CF'}${pRes.version ? ` • v${pRes.version}` : ''} • ${pRes.latencyMs}ms`
-                  : `Primary Failed • ${pRes.error} (${pRes.latencyMs}ms)`}
-              </div>
-            );
-          })()}
-        </div>
-
-        {/* Backup Free Workers (Failover Pool up to 5) */}
-        <div
-          style={{
-            borderTop: '1px solid rgba(255,255,255,0.08)',
-            paddingTop: 10,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-        >
-          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#E2E8F0' }}>
-            Backup Free Workers • Automatic Failover ({cfBackupsDraft.length}/5)
-          </div>
-          <div style={{ fontSize: 10.5, color: '#94A3B8' }}>
-            Add extra free Worker URLs so playback &amp; feeds automatically rotate if one hits 100k/day quota (HTTP 429) or slows down.
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="url"
-              className="field"
-              value={backupInput}
-              onChange={(e) => setBackupInput(e.target.value)}
-              placeholder="https://trick-a4if-edge-2.your-subdomain.workers.dev"
-              style={{ flex: 1, minWidth: 200, fontSize: 12 }}
-            />
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={cfBackupsDraft.length >= 5 || !backupInput.trim()}
-              onClick={handleAddBackupWorker}
-              style={{ fontSize: 11, padding: '6px 10px' }}
-            >
-              <Plus size={12} /> Add Backup
-            </button>
-          </div>
-
-          {cfBackupsDraft.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {cfBackupsDraft.map((bUrl, idx) => {
-                const res = probeMap[bUrl];
-                const isTestingThis = probingUrl === bUrl;
-                return (
+        {debugItems.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {debugItems.map((diag) => {
+              const isPass = diag.status === 'pass';
+              const isErr = diag.status === 'error';
+              return (
+                <div
+                  key={diag.id}
+                  data-testid={`admin-debug-item-${diag.id}`}
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 10,
+                    background: 'rgba(15,23,42,0.55)',
+                    border: isPass
+                      ? '1px solid rgba(34,197,94,0.3)'
+                      : isErr
+                        ? '1px solid rgba(239,68,68,0.45)'
+                        : '1px solid rgba(245,158,11,0.45)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
                   <div
-                    key={bUrl}
                     style={{
-                      padding: '8px 10px',
-                      borderRadius: 10,
-                      background: 'rgba(15,23,42,0.65)',
-                      border: '1px solid rgba(255,255,255,0.09)',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <span
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            color: '#22D3EE',
-                            marginRight: 6,
-                          }}
-                        >
-                          BACKUP #{idx + 1}
-                        </span>
-                        <span style={{ fontSize: 11.5, fontFamily: 'monospace', color: '#E2E8F0' }}>
-                          {bUrl.replace(/^https:\/\//, '')}
-                        </span>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: '#F8FAFC' }}>
+                        {diag.featureName}
                       </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          disabled={isTestingThis || cfProbing}
-                          onClick={() => void handleTestSingleWorker(bUrl)}
-                          style={{ fontSize: 10.5, padding: '4px 8px' }}
-                          title="Test latency & POP"
-                        >
-                          <Activity size={11} /> {isTestingThis ? '…' : 'Test'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => handlePromoteBackup(bUrl)}
-                          style={{ fontSize: 10.5, padding: '4px 8px' }}
-                          title="Promote to Primary Worker"
-                        >
-                          <ArrowUp size={11} /> Primary
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => handleRemoveBackup(bUrl)}
-                          style={{ fontSize: 10.5, padding: '4px 8px', color: '#FCA5A5' }}
-                          title="Remove backup worker"
-                        >
-                          <Trash2 size={11} />
-                        </button>
+                      <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#38BDF8' }}>
+                        {diag.sourceModule}
                       </div>
                     </div>
-                    {res && (
-                      <div
-                        style={{
-                          fontSize: 10.5,
-                          fontFamily: 'monospace',
-                          color: res.ok ? '#4ADE80' : '#FCA5A5',
-                        }}
-                      >
-                        {res.ok
-                          ? `Online • POP ${res.colo || 'CF'}${res.version ? ` • v${res.version}` : ''} • ${res.latencyMs}ms`
-                          : `Failed • ${res.error} (${res.latencyMs}ms)`}
-                      </div>
-                    )}
+                    <span
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10,
+                        fontWeight: 700,
+                        background: isPass
+                          ? 'rgba(34,197,94,0.16)'
+                          : isErr
+                            ? 'rgba(239,68,68,0.18)'
+                            : 'rgba(245,158,11,0.18)',
+                        color: isPass ? '#4ADE80' : isErr ? '#FCA5A5' : '#FBBF24',
+                      }}
+                    >
+                      {diag.status.toUpperCase()}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {cfFeedback && (
-          <div
-            style={{
-              fontSize: 11.5,
-              color: cfFeedback.ok ? '#4ADE80' : '#FCA5A5',
-              padding: '7px 10px',
-              borderRadius: 8,
-              background: cfFeedback.ok
-                ? 'rgba(34,197,94,0.12)'
-                : 'rgba(239,68,68,0.12)',
-            }}
-          >
-            {cfFeedback.text}
+                  <div style={{ fontSize: 11, color: '#E2E8F0' }}>{diag.summary}</div>
+                  {diag.errorDetail && (
+                    <div style={{ fontSize: 11, color: '#FCA5A5' }}>{diag.errorDetail}</div>
+                  )}
+                  {diag.status !== 'pass' && diag.canAutoFix && (
+                    <div style={{ marginTop: 4 }}>
+                      <button
+                        type="button"
+                        data-testid={`admin-fix-issue-${diag.id}`}
+                        className="btn-primary"
+                        disabled={debugRunning}
+                        onClick={() => void applyFixForIssue(diag.id)}
+                        style={{ fontSize: 11, padding: '5px 10px' }}
+                      >
+                        <Wrench size={12} /> {diag.fixActionLabel}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -754,6 +868,18 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
                   >
                     Healthy
                   </span>
+                )}
+                {(ep.coolingDown || ep.failCount > ep.okCount) && (
+                  <button
+                    type="button"
+                    data-testid={`admin-fix-mirror-${ep.key}`}
+                    className="btn-secondary"
+                    disabled={loading || probing}
+                    onClick={() => void handleFixMirror(ep.key)}
+                    style={{ fontSize: 10, padding: '3px 8px' }}
+                  >
+                    Fix
+                  </button>
                 )}
               </div>
             </div>

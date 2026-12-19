@@ -136,7 +136,9 @@ enum class DrawerTab {
     ZONES,
     PLAYLISTS,
     SAFETY,
-    AI_BOT
+    PLAYBACK,
+    DOWNLOADS,
+    SUPPORT
 }
 
 enum class DurationFilter(val label: String) {
@@ -206,6 +208,23 @@ data class BackgroundPlaybackState(
     val error: String? = null
 )
 
+enum class ThermalTier(val label: String) {
+    NOMINAL("Nominal"),
+    WARM("Warm"),
+    HOT("Hot"),
+    CRITICAL("Critical")
+}
+
+data class ThermalGuardSnapshot(
+    val tier: ThermalTier = ThermalTier.NOMINAL,
+    val batteryTempCelsius: Float? = null,
+    val platformThermalStatus: Int = -1,
+    val effectiveMaxHeightPx: Int = 1080,
+    val recommendedFaceScanIntervalMs: Long = 200L,
+    val isThrottled: Boolean = false,
+    val statusLabel: String = "1080p Smooth"
+)
+
 data class SafetySettings(
     val safe18Plus: Boolean = true,
     val kidsZone: Boolean = false,
@@ -219,6 +238,9 @@ data class SafetySettings(
     val eqPreset: EqPreset = EqPreset.FLAT,
     val audioBoost: Float = 1.0f,
     val hdClarity: Boolean = true,
+    val smooth1080pEnabled: Boolean = true,
+    val thermalGuardEnabled: Boolean = true,
+    val videoFillCrop: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val abLoopA: Int? = null,
     val abLoopB: Int? = null,
@@ -247,7 +269,9 @@ data class AiConfig(
     val provider: AiProvider = AiProvider.GEMINI,
     val model: String = "gemini-4-hydrogen",
     val apiKey: String = "",
-    val customEndpoint: String = ""
+    val customEndpoint: String = "",
+    val customHeadersRaw: String = "",
+    val bypassFreePoolFallback: Boolean = false
 )
 
 data class AiChatMessage(
@@ -436,6 +460,7 @@ data class DownloadQueueTask(
     val item: MediaItem,
     val format: String,
     val qualityLabel: String = "HD 720p",
+    val destinationOverride: DownloadDestination? = null,
     val status: DownloadTaskStatus = DownloadTaskStatus.QUEUED,
     val progressPercent: Int = 0,
     val downloadedBytes: Long = 0L,

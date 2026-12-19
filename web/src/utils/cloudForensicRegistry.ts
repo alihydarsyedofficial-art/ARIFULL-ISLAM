@@ -365,7 +365,7 @@ export async function fetchCloudChannelTrust(
   if (!firestoreRep) return relayCh;
   if (!relayCh) return firestoreRep;
 
-  const mergedReports = Math.max(firestoreRep.communityReportCount, relayCh.communityReportCount);
+  const mergedReports = Math.max(firestoreRep.communityReportCount ?? 0, relayCh.communityReportCount ?? 0);
   const mergedStatus: ChannelTrustStatus =
     firestoreRep.status === 'FAKE_UPLOADER_CHANNEL' ||
     relayCh.status === 'FAKE_UPLOADER_CHANNEL' ||

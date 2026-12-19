@@ -203,6 +203,9 @@ service cloud.firestore {
              (!('defaultZoneId' in data) || (data.defaultZoneId is string && data.defaultZoneId.size() <= 40)) &&
              (!('minSupportedVersion' in data) || (data.minSupportedVersion is string && data.minSupportedVersion.size() <= 24)) &&
              (!('customAiTrainingNotes' in data) || (data.customAiTrainingNotes is string && data.customAiTrainingNotes.size() <= 3000)) &&
+             (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 160)) &&
+             (!('supportWhatsapp' in data) || (data.supportWhatsapp is string && data.supportWhatsapp.size() <= 40)) &&
+             (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40)) &&
              (!('features' in data) || isValidFeatureFlags(data.features)) &&
              (!('platformControls' in data) || isValidPlatformControls(data.platformControls)) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -325,7 +328,7 @@ service cloud.firestore {
                           'customAnnouncementBody', 'customAnnouncementUrl',
                           'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
                           'accentColorHex', 'defaultPlaybackMode',
-                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'features', 'platformControls', 'updatedAt'
+                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                         ]) &&
                         isValidAppControllerConfig(incoming());
       allow update: if isMasterAdmin() &&
@@ -345,7 +348,7 @@ service cloud.firestore {
                          'customAnnouncementBody', 'customAnnouncementUrl',
                          'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
                          'accentColorHex', 'defaultPlaybackMode',
-                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'features', 'platformControls', 'updatedAt'
+                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                        ]) &&
                        isValidAppControllerConfig(incoming());
       allow delete: if false;
@@ -630,6 +633,168 @@ service cloud.firestore {
                        isValidCommunityFakeReport(incoming());
       allow update: if false;
       allow delete: if isMasterAdmin() && isValidId(reportId);
+    }
+
+    function isValidActivationCodeId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 40 && id.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidActivationCode(data) {
+      return isValidActivationCodeId(data.code) &&
+             data.label is string && data.label.size() <= 120 &&
+             data.active is bool &&
+             data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 100 &&
+             data.usedDeviceCount is int && data.usedDeviceCount >= 0 && data.usedDeviceCount <= data.maxDevices &&
+             data.deviceHashes is list && data.deviceHashes.size() <= data.maxDevices &&
+             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650 &&
+             (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
+             (!('lastDeviceInfo' in data) || (data.lastDeviceInfo is string && data.lastDeviceInfo.size() <= 200)) &&
+             (!('lastIpHash' in data) || (data.lastIpHash is string && data.lastIpHash.size() <= 64)) &&
+             (!('lastNickname' in data) || (data.lastNickname is string && data.lastNickname.size() <= 60)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTamperAlert(data) {
+      return data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.deviceHash is string && data.deviceHash.size() >= 16 && data.deviceHash.size() <= 64 &&
+             data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 64 &&
+             data.ipHash is string && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240 &&
+             data.deviceInfo is string && data.deviceInfo.size() <= 200 &&
+             data.platform is string && (data.platform == 'android' || data.platform == 'web') &&
+             data.appVersion is string && data.appVersion.size() <= 32 &&
+             data.reportedAt is timestamp && data.reportedAt <= request.time;
+    }
+
+    match /activationCodes/{codeId} {
+      // Point-get ONLY by exact normalized code ID so clients cannot scrape/list codes.
+      allow get: if isValidActivationCodeId(codeId);
+      allow list: if isMasterAdmin();
+      allow create: if isMasterAdmin() &&
+                       isValidActivationCodeId(codeId) &&
+                       incoming().code == codeId &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'code', 'label', 'active', 'maxDevices', 'usedDeviceCount',
+                         'deviceHashes', 'durationDays', 'createdByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'code', 'label', 'active', 'maxDevices', 'usedDeviceCount',
+                         'deviceHashes', 'deviceSummaries', 'durationDays', 'expiresAtMs',
+                         'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'createdByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidActivationCode(incoming());
+      allow update: if isValidActivationCodeId(codeId) &&
+                       isValidActivationCode(incoming()) &&
+                       incoming().code == existing().code &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Master Admin full management (toggle, revoke device, extend expiry)
+                         isMasterAdmin() ||
+                         // Action 2: Client device redemption / heartbeat binding (strictly bounded)
+                         (
+                           existing().active == true &&
+                           incoming().active == true &&
+                           incoming().maxDevices == existing().maxDevices &&
+                           incoming().durationDays == existing().durationDays &&
+                           incoming().label == existing().label &&
+                           (
+                             !('expiresAtMs' in existing()) ||
+                             existing().expiresAtMs == 0 ||
+                             request.time.toMillis() <= existing().expiresAtMs
+                           ) &&
+                           (
+                             (
+                               ('expiresAtMs' in existing()) &&
+                               existing().expiresAtMs > 0 &&
+                               incoming().expiresAtMs == existing().expiresAtMs
+                             ) ||
+                             (
+                               (!('expiresAtMs' in existing()) || existing().expiresAtMs == 0) &&
+                               ('expiresAtMs' in incoming()) &&
+                               incoming().expiresAtMs > request.time.toMillis() &&
+                               incoming().expiresAtMs <= request.time.toMillis() + existing().durationDays * 86400000 + 300000
+                             )
+                           ) &&
+                           incoming().deviceHashes.hasAll(existing().deviceHashes) &&
+                           incoming().deviceHashes.size() == existing().deviceHashes.size() + 1 &&
+                           incoming().deviceHashes.size() <= existing().maxDevices &&
+                           incoming().usedDeviceCount == incoming().deviceHashes.size() &&
+                           (!('deviceSummaries' in incoming()) || (
+                             incoming().deviceSummaries is list &&
+                             incoming().deviceSummaries.size() <= existing().maxDevices
+                           )) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'deviceHashes', 'deviceSummaries', 'usedDeviceCount',
+                             'expiresAtMs', 'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isMasterAdmin() && isValidActivationCodeId(codeId);
+    }
+
+    match /tamperAlerts/{alertId} {
+      // Strictly Master Admin only for reading, listing, and clearing tamper alerts.
+      allow get, list, delete: if isMasterAdmin();
+      allow update: if false;
+      // Append-only tamper telemetry create so modified/reverse-engineered clients get flagged immediately.
+      allow create: if isValidId(alertId) &&
+                       incoming().keys().hasAll([
+                         'deviceId', 'deviceHash', 'ipAddress', 'ipHash',
+                         'reason', 'deviceInfo', 'platform', 'appVersion', 'reportedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceHash', 'ipAddress', 'ipHash',
+                         'reason', 'detail', 'deviceInfo', 'platform', 'appVersion', 'reportedAt'
+                       ]) &&
+                       (!('detail' in incoming()) || (incoming().detail is string && incoming().detail.size() <= 400)) &&
+                       isValidTamperAlert(incoming());
+    }
+
+    function isValidUserFeedback(data) {
+      return data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.deviceHash is string && data.deviceHash.size() >= 16 && data.deviceHash.size() <= 64 &&
+             data.nickname is string && data.nickname.size() <= 60 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             data.platform is string && (data.platform == 'android' || data.platform == 'web') &&
+             data.appVersion is string && data.appVersion.size() <= 32 &&
+             data.status is string && (data.status == 'OPEN' || data.status == 'REPLIED') &&
+             data.adminReply is string && data.adminReply.size() <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (!('repliedAt' in data) || (data.repliedAt is timestamp && data.repliedAt <= request.time));
+    }
+
+    match /userFeedback/{feedbackId} {
+      // Users check Admin reply ONLY via point-get of their locally saved feedback ID (never list/scrape others).
+      allow get: if isValidId(feedbackId);
+      allow list: if isMasterAdmin();
+      allow create: if isValidId(feedbackId) &&
+                       incoming().status == 'OPEN' &&
+                       incoming().adminReply == '' &&
+                       incoming().keys().hasAll([
+                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'platform', 'appVersion', 'status', 'adminReply', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'platform', 'appVersion', 'status', 'adminReply', 'createdAt'
+                       ]) &&
+                       isValidUserFeedback(incoming());
+      allow update: if isMasterAdmin() &&
+                       isValidId(feedbackId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().deviceHash == existing().deviceHash &&
+                       incoming().message == existing().message &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'platform', 'appVersion', 'status', 'adminReply', 'createdAt', 'repliedAt'
+                       ]) &&
+                       isValidUserFeedback(incoming());
+      allow delete: if isMasterAdmin() && isValidId(feedbackId);
     }
   }
 }

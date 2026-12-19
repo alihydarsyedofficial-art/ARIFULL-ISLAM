@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   Bell,
   BellRing,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
@@ -19,6 +21,7 @@ import {
   Repeat,
   RotateCcw,
   RotateCw,
+  Share2,
   SkipForward,
   Sparkles,
   Subtitles,
@@ -41,6 +44,8 @@ import {
   type VideoSummaryResult,
 } from '../types';
 import { MovieVerifyCommentsPanel } from './MovieVerifyCommentsPanel';
+import { AdvancedFeaturesBar } from './AdvancedFeaturesBar';
+import { buildSafeShareUrl } from '../utils/advancedPlayerFeatures';
 import type { AdminFeatureFlags } from '../utils/firebaseAdmin';
 import {
   buildStreamProxyUrl,
@@ -120,6 +125,8 @@ type YtInstance = {
   getCurrentTime?: () => number;
   seekTo?: (sec: number, allowSeekAhead: boolean) => void;
   setPlaybackRate?: (rate: number) => void;
+  setPlaybackQuality?: (suggestedQuality: string) => void;
+  setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
   setVolume?: (vol: number) => void;
   mute?: () => void;
   unMute?: () => void;
@@ -253,6 +260,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [showSummarizer, setShowSummarizer] = useState(false);
   const [hudToast, setHudToast] = useState<string | null>(null);
   const hudToastTimerRef = useRef<number | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareCopiedTimerRef = useRef<number | null>(null);
+  const [vocalFilterOverride, setVocalFilterOverride] = useState<boolean>(
+    Boolean(safety.islamicMode),
+  );
   const [miniDragOffset, setMiniDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const miniDragStartRef = useRef<{
     pointerX: number;
@@ -275,13 +287,31 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const seekGuardUntilRef = useRef(0);
   const lastSkippedSponsorEndRef = useRef(-1);
   const playbackSpeedRef = useRef(safety.playbackSpeed);
+  const hdClarityRef = useRef(safety.hdClarity);
   const autoFallbackIdsRef = useRef<Set<string>>(new Set());
   const onVideoEndedRef = useRef(onVideoEnded);
   const onRetryDirectStreamRef = useRef(onRetryDirectStream);
+  const mediaRef = useRef(media);
 
   useEffect(() => {
     playbackSpeedRef.current = safety.playbackSpeed;
   }, [safety.playbackSpeed]);
+
+  useEffect(() => {
+    setVocalFilterOverride(Boolean(safety.islamicMode));
+  }, [safety.islamicMode]);
+
+  useEffect(() => {
+    hdClarityRef.current = safety.hdClarity;
+    if (safety.hdClarity && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.setPlaybackQualityRange?.('hd720', 'hd1080');
+        ytPlayerRef.current.setPlaybackQuality?.('hd1080');
+      } catch {
+        // ignore
+      }
+    }
+  }, [safety.hdClarity]);
 
   useEffect(() => {
     onVideoEndedRef.current = onVideoEnded;
@@ -290,6 +320,10 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   useEffect(() => {
     onRetryDirectStreamRef.current = onRetryDirectStream;
   }, [onRetryDirectStream]);
+
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
 
   useEffect(() => {
     setStartDraft(safety.abLoopA !== null ? String(safety.abLoopA) : '');
@@ -315,19 +349,41 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
   const isMp3Mode = playbackMode === 'MP3';
   const isYouTube = media.source === 'YOUTUBE' && !isMp3Mode;
+  const isHlsUrl = (u: string): boolean => {
+    const low = String(u || '').toLowerCase();
+    return low.includes('.m3u8') || low.includes('mpegurl') || low.includes('/hls/');
+  };
   const directCandidates = useMemo(() => {
-    const list: string[] = [];
-    if (media.blobUrl) list.push(media.blobUrl);
-    if (media.streamUrl && !list.includes(media.streamUrl)) list.push(media.streamUrl);
+    const progressive: string[] = [];
+    const hlsList: string[] = [];
+    const audioSet = new Set<string>(media.audioUrl ? [media.audioUrl] : []);
+    const pushCandidate = (raw?: string | null, mime?: string | null) => {
+      const u = String(raw || '').trim();
+      if (!u) return;
+      // Strict MP4 lock: NEVER fall back to an audio-only track inside the <video> player
+      if (!isMp3Mode && audioSet.has(u) && !String(mime || '').startsWith('video/')) return;
+      const cleanMime = String(mime || '').toLowerCase();
+      if (cleanMime.startsWith('audio/') && !isMp3Mode) return;
+      if (isHlsUrl(u) || cleanMime.includes('mpegurl')) {
+        if (!hlsList.includes(u)) hlsList.push(u);
+      } else if (!progressive.includes(u)) {
+        progressive.push(u);
+      }
+    };
+    pushCandidate(media.blobUrl, 'video/mp4');
+    pushCandidate(media.streamUrl, media.mimeType);
     if (Array.isArray(media.streamCandidates)) {
       for (const c of media.streamCandidates) {
-        if (c?.url && !list.includes(c.url)) list.push(c.url);
+        pushCandidate(c?.url, c?.mimeType);
       }
     }
-    if (media.audioUrl && !list.includes(media.audioUrl)) list.push(media.audioUrl);
-    return list;
-  }, [media.blobUrl, media.streamUrl, media.streamCandidates, media.audioUrl]);
+    if (isMp3Mode) {
+      pushCandidate(media.audioUrl, 'audio/mp4');
+    }
+    return [...progressive, ...hlsList];
+  }, [isMp3Mode, media.blobUrl, media.streamUrl, media.mimeType, media.streamCandidates, media.audioUrl]);
   const rawDirectSrc = directCandidates[directCandidateIdx] || directCandidates[0] || '';
+  const isDirectHls = !isYouTube && !isMp3Mode && isHlsUrl(rawDirectSrc);
   const edgeCfg = useMemo(() => loadCloudflareEdgeConfig(), []);
   const effectiveApiBase = useMemo(() => resolveEdgeApiBase('', edgeCfg), [edgeCfg]);
   const isAlreadyCorsSafeSrc = useMemo(() => {
@@ -410,7 +466,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         setEmbedError(null);
         onRetryDirectStreamRef.current(media, 0);
       }
-    }, 8500);
+    }, 4200);
 
     const hostEl = ytHostRef.current;
     if (hostEl) {
@@ -456,15 +512,29 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 if (cancelled) return;
                 setIsVideoReady(true);
                 try {
+                  if (hdClarityRef.current) {
+                    ev.target.setPlaybackQualityRange?.('hd720', 'hd1080');
+                    ev.target.setPlaybackQuality?.('hd1080');
+                  }
                   ev.target.setPlaybackRate?.(playbackSpeedRef.current);
                   ev.target.playVideo?.();
                 } catch {
                   // ignore mobile autoplay gate
                 }
               },
-              onStateChange: (ev: { data: number }) => {
+              onStateChange: (ev: { data: number; target?: YtInstance }) => {
                 if (cancelled) return;
                 lastYtState = ev.data;
+                if (ev.data === 1 || ev.data === 3) {
+                  if (hdClarityRef.current) {
+                    try {
+                      ev.target?.setPlaybackQualityRange?.('hd720', 'hd1080');
+                      ev.target?.setPlaybackQuality?.('hd1080');
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
                 if (ev.data === 1 || ev.data === 2 || ev.data === 3) {
                   setIsVideoReady(true);
                 }
@@ -488,7 +558,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                     return;
                   }
                 }
-                setEmbedError('Switching player stream — tap Retry Direct Stream or MP3 Audio below.');
+                setEmbedError('Embed restricted — tap Retry Direct Stream below to load MP4.');
               },
             },
           });
@@ -511,22 +581,101 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     const el = htmlMediaRef.current;
     if (!el || !directSrc) return;
     setNeedsUserTap(false);
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        setNeedsUserTap(true);
-      });
+
+    let hlsInstance: Hls | null = null;
+    let hlsRecoveredNetwork = false;
+    let hlsRecoveredMedia = false;
+
+    const startPlayback = () => {
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          setNeedsUserTap(true);
+        });
+      }
+    };
+
+    const advanceOrRefresh = (reasonMsg: string) => {
+      if (directCandidateIdx + 1 < directCandidates.length) {
+        setIsVideoReady(false);
+        setDirectCandidateIdx((idx) => idx + 1);
+        return;
+      }
+      if (!directDecodeRetryIdsRef.current.has(mediaRef.current.id)) {
+        directDecodeRetryIdsRef.current.add(mediaRef.current.id);
+        const curT = Math.floor(el.currentTime || 0);
+        setIsVideoReady(false);
+        onRetryDirectStreamRef.current(mediaRef.current, curT);
+        return;
+      }
+      setEmbedError(reasonMsg);
+    };
+
+    if (isDirectHls) {
+      // Safari / iOS native HLS playback
+      if (el.canPlayType('application/vnd.apple.mpegurl')) {
+        el.src = directSrc;
+        startPlayback();
+      } else if (Hls.isSupported()) {
+        const navConn = (navigator as unknown as { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
+        const slowNet = Boolean(navConn?.saveData) || /(^|-)2g|3g/.test(String(navConn?.effectiveType || ''));
+        hlsInstance = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          capLevelToPlayerSize: true,
+          maxBufferLength: slowNet ? 18 : 30,
+          maxMaxBufferLength: slowNet ? 36 : 60,
+          startLevel: slowNet ? 0 : -1,
+        });
+        hlsInstance.loadSource(directSrc);
+        hlsInstance.attachMedia(el);
+        hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+          setIsVideoReady(true);
+          startPlayback();
+        });
+        hlsInstance.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data?.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !hlsRecoveredNetwork) {
+            hlsRecoveredNetwork = true;
+            hlsInstance?.startLoad();
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !hlsRecoveredMedia) {
+            hlsRecoveredMedia = true;
+            hlsInstance?.recoverMediaError();
+            return;
+          }
+          hlsInstance?.destroy();
+          hlsInstance = null;
+          advanceOrRefresh('HLS stream failed or expired — tap Retry Stream for fresh candidates.');
+        });
+      } else {
+        advanceOrRefresh('HLS playback is not supported in this browser — tap Retry Stream or MP3 Audio.');
+      }
+    } else {
+      startPlayback();
     }
-    // Load timeout watchdog: if a direct mirror hangs before metadata/frames arrive, rotate cleanly to next mirror
+
+    // Load timeout watchdog: if a direct mirror hangs before metadata/frames arrive, rotate fast to next mirror or refresh once
     const loadWatchdog = window.setTimeout(() => {
       const currentEl = htmlMediaRef.current;
       if (!currentEl || currentEl.readyState >= 2) return;
       if (directCandidateIdx + 1 < directCandidates.length) {
         setIsVideoReady(false);
         setDirectCandidateIdx((idx) => idx + 1);
+      } else if (!directDecodeRetryIdsRef.current.has(mediaRef.current.id)) {
+        directDecodeRetryIdsRef.current.add(mediaRef.current.id);
+        setIsVideoReady(false);
+        onRetryDirectStreamRef.current(mediaRef.current, Math.floor(currentEl.currentTime || 0));
       }
-    }, 8500);
-    return () => window.clearTimeout(loadWatchdog);
+    }, 4800);
+    return () => {
+      window.clearTimeout(loadWatchdog);
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
+    };
   }, [isYouTube, isMp3Mode, directSrc, media.id, directCandidateIdx, directCandidates.length]);
 
   useEffect(() => {
@@ -741,11 +890,13 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       }
 
       const now = ctx.currentTime;
-      // Real 300Hz–3400Hz speech-band isolation + dynamic noise floor suppression
-      hp.frequency.setTargetAtTime(safety.noiseFilter ? 280 : 20, now, 0.04);
+      const useVocalDsp = !safety.noiseFilter && vocalFilterOverride;
+      // Real 300Hz–3400Hz speech-band isolation + Islamic vocal clarity mode
+      hp.frequency.setTargetAtTime(safety.noiseFilter ? 280 : useVocalDsp ? 140 : 20, now, 0.04);
       hp.Q.setTargetAtTime(safety.noiseFilter ? 0.9 : 0.707, now, 0.04);
-      voicePeak.gain.setTargetAtTime(safety.noiseFilter ? 3.5 : 0, now, 0.04);
-      lp.frequency.setTargetAtTime(safety.noiseFilter ? 3600 : 20000, now, 0.04);
+      voicePeak.frequency.setTargetAtTime(useVocalDsp ? 1450 : 1800, now, 0.04);
+      voicePeak.gain.setTargetAtTime(safety.noiseFilter ? 3.5 : useVocalDsp ? 5.5 : 0, now, 0.04);
+      lp.frequency.setTargetAtTime(safety.noiseFilter ? 3600 : useVocalDsp ? 4200 : 20000, now, 0.04);
       compressor.ratio.setTargetAtTime(safety.noiseFilter ? 5.0 : 2.0, now, 0.04);
       compressor.threshold.setTargetAtTime(safety.noiseFilter ? -28 : -18, now, 0.04);
 
@@ -812,6 +963,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     safety.eqPreset,
     safety.noiseFilter,
     safety.audioBoost,
+    vocalFilterOverride,
   ]);
 
   useEffect(() => {
@@ -861,10 +1013,77 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     }, 900);
   };
 
+  const handleCopyMediaLink = async () => {
+    const rawDirect =
+      media.source !== 'YOUTUBE' &&
+      media.source !== 'OFFLINE_LOCAL' &&
+      media.streamUrl &&
+      /^https:\/\//i.test(media.streamUrl)
+        ? media.streamUrl
+        : null;
+    const isYtId = /^[A-Za-z0-9_-]{11}$/.test(String(media.id || '').trim());
+    if (media.source === 'OFFLINE_LOCAL' && !rawDirect && !isYtId) {
+      showHudToast('Offline file has no share link');
+      return;
+    }
+    const targetUrl = rawDirect || buildSafeShareUrl(media.id, media.title).url;
+
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(targetUrl);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const tempInput = document.createElement('textarea');
+        tempInput.value = targetUrl;
+        tempInput.setAttribute('readonly', '');
+        tempInput.style.position = 'fixed';
+        tempInput.style.opacity = '0';
+        tempInput.style.pointerEvents = 'none';
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setShareCopied(true);
+      if (shareCopiedTimerRef.current !== null) {
+        window.clearTimeout(shareCopiedTimerRef.current);
+      }
+      shareCopiedTimerRef.current = window.setTimeout(() => {
+        setShareCopied(false);
+        shareCopiedTimerRef.current = null;
+      }, 2000);
+      showHudToast('Link copied!');
+    } else {
+      showHudToast('Could not copy link');
+    }
+  };
+
+  useEffect(() => {
+    setShareCopied(false);
+    if (shareCopiedTimerRef.current !== null) {
+      window.clearTimeout(shareCopiedTimerRef.current);
+      shareCopiedTimerRef.current = null;
+    }
+  }, [media.id]);
+
   useEffect(() => {
     return () => {
       if (hudToastTimerRef.current !== null) {
         window.clearTimeout(hudToastTimerRef.current);
+      }
+      if (shareCopiedTimerRef.current !== null) {
+        window.clearTimeout(shareCopiedTimerRef.current);
       }
     };
   }, []);
@@ -1091,6 +1310,43 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const activeCue = activeCueInfo?.cue || null;
   const activeCueGender = activeCueInfo?.gender || 'male';
 
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+    return window.speechSynthesis.getVoices?.() || [];
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      setAvailableVoices(window.speechSynthesis.getVoices?.() || []);
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+    };
+  }, []);
+
+  const missingDubVoiceNotice = useMemo(() => {
+    if (!shouldSpeakDub) return '';
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return 'Browser TTS voice engine is unavailable — captions only.';
+    }
+    const langObj = DUBBING_LANGUAGES.find((l) => l.code === autoDub.lang);
+    const targetPrefix = String(langObj?.bcp47 || autoDub.lang || '')
+      .toLowerCase()
+      .split('-')[0];
+    if (!targetPrefix) return '';
+    if (!availableVoices.length) return '';
+    const hasMatch = availableVoices.some((v) =>
+      String(v.lang || '')
+        .toLowerCase()
+        .startsWith(targetPrefix),
+    );
+    if (hasMatch) return '';
+    return `No ${langObj?.label || targetPrefix.toUpperCase()} voice installed on this device/browser. Captions work, but spoken dubbing needs a system ${langObj?.label || ''} TTS voice pack.`;
+  }, [shouldSpeakDub, autoDub.lang, availableVoices]);
+
   useEffect(() => {
     if (!('speechSynthesis' in window)) return;
     if (!shouldSpeakDub || !isPlaying) {
@@ -1108,7 +1364,9 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     const langObj = DUBBING_LANGUAGES.find((l) => l.code === autoDub.lang);
     const utter = new SpeechSynthesisUtterance(cleanText);
     if (langObj?.bcp47) utter.lang = langObj.bcp47;
-    const voices = window.speechSynthesis.getVoices?.() || [];
+    const voices = availableVoices.length
+      ? availableVoices
+      : window.speechSynthesis.getVoices?.() || [];
     const matchedVoice = pickSpeechVoiceByGender(
       voices,
       langObj?.bcp47 || 'en-US',
@@ -1130,6 +1388,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   }, [
     activeCue,
     activeCueGender,
+    availableVoices,
     shouldSpeakDub,
     isPlaying,
     autoDub.lang,
@@ -1415,7 +1674,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 <video
                   ref={htmlMediaRef}
                   key={`${media.id}_${directSrc}_${isCorsSafeDirectSrc ? 'cors' : 'raw'}`}
-                  src={directSrc}
+                  src={isDirectHls ? undefined : directSrc}
                   crossOrigin={isCorsSafeDirectSrc ? 'anonymous' : undefined}
                   controls
                   autoPlay
@@ -1448,7 +1707,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   }}
                   onPause={() => setIsPlaying(false)}
                   onEnded={() => onVideoEndedRef.current()}
-                  onError={() => {
+                  onError={(e) => {
                     if (directCandidateIdx + 1 < directCandidates.length) {
                       setIsVideoReady(false);
                       setDirectCandidateIdx((idx) => idx + 1);
@@ -1461,13 +1720,26 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                       onRetryDirectStreamRef.current(media, curT);
                       return;
                     }
+                    const mediaErrCode = e.currentTarget.error?.code || 0;
+                    const errReason =
+                      mediaErrCode === 4
+                        ? 'Video codec or stream format unsupported by browser.'
+                        : mediaErrCode === 2
+                          ? 'Stream link expired or blocked by network (403/timeout).'
+                          : mediaErrCode === 3
+                            ? 'Video decode failed midway — tap Retry Stream.'
+                            : 'Direct stream could not play.';
                     setEmbedError(
                       autoFaceBlurActive
-                        ? 'Direct stream could not be decoded for Face Blur. Try MP3 Mode or Next Video.'
-                        : 'Direct or offline media could not be decoded. Try MP3 Mode or Next Video.',
+                        ? `${errReason} (Face Blur active) — try Retry Stream or MP3 Mode.`
+                        : `${errReason} Tap Retry Stream or Play MP3 Audio.`,
                     );
                   }}
                 />
+              )}
+
+              {!isVideoReady && !embedError && (
+                <div className="player-buffering-shimmer-bar" aria-hidden="true" />
               )}
 
               {features.faceBlur && !isYouTube && !embedError && autoFaceBlurActive && (
@@ -2130,6 +2402,21 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
               <button
                 type="button"
+                className={`icon-btn icon-only ${shareCopied ? 'active' : ''}`}
+                data-testid="player-share-btn"
+                onClick={() => void handleCopyMediaLink()}
+                title={shareCopied ? 'Link copied!' : 'Copy direct media link'}
+                aria-label={
+                  shareCopied
+                    ? 'Direct media link copied to clipboard'
+                    : 'Share and copy direct media link'
+                }
+              >
+                {shareCopied ? <Check size={15} /> : <Share2 size={15} />}
+              </button>
+
+              <button
+                type="button"
                 className="icon-btn icon-only"
                 onClick={onMinimize}
                 title="Mini / Floating Player"
@@ -2284,7 +2571,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   onClick={() => onToggleDubMuteOriginal(!autoDub.muteOriginal)}
                 >
                   {autoDub.muteOriginal ? <VolumeX size={13} /> : <Volume2 size={13} />}
-                  {autoDub.muteOriginal ? t(language, 'dubMuteOriginal') : 'Duck 14%'}
+                  {autoDub.muteOriginal ? t(language, 'dubMuteOriginal') : 'Duck 10%'}
                 </button>
                 <button
                   className={`mini-btn ${autoDub.showSubtitles ? 'play' : ''}`}
@@ -2329,6 +2616,14 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 style={{ fontSize: 12, color: autoDub.errorText ? '#fb7185' : 'var(--muted)' }}
               >
                 {autoDub.errorText || autoDub.statusText}
+              </div>
+            )}
+            {missingDubVoiceNotice && (
+              <div
+                data-testid="web-dub-missing-voice-notice"
+                style={{ fontSize: 11.5, color: '#fbbf24' }}
+              >
+                {missingDubVoiceNotice}
               </div>
             )}
           </div>
@@ -2423,6 +2718,30 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             )}
           </div>
         )}
+
+        <AdvancedFeaturesBar
+          media={media}
+          currentSec={currentSec}
+          safety={safety}
+          apiBase={apiBase}
+          description={
+            videoSummary?.timestamps?.length
+              ? videoSummary.timestamps.map((ts) => `${ts.timeLabel} ${ts.text}`).join('\n')
+              : videoSummary?.overview || ''
+          }
+          videoRef={htmlMediaRef}
+          onSeekSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
+          onUpdateAbLoop={onUpdateAbLoop}
+          onCycleSpeed={onCycleSpeed}
+          onNext={onNext}
+          onTogglePlayPause={isMp3Mode ? onToggleMp3PlayPause : togglePlayPause}
+          vocalFilterOn={vocalFilterOverride}
+          onToggleVocalFilter={() => {
+            const next = !vocalFilterOverride;
+            setVocalFilterOverride(next);
+            return !isYouTube && !isMp3Mode && isCorsSafeDirectSrc;
+          }}
+        />
 
         <MovieVerifyCommentsPanel
           media={media}

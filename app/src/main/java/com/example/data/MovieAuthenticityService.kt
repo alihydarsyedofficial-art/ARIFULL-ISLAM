@@ -1095,9 +1095,9 @@ ZERO-TRUST FORENSIC RULES (NEVER FALSELY VERIFY A FAKE!):
 1. COMPARE IMAGE 1 (custom thumbnail) AGAINST IMAGES 2..${1 + inVideoCount} (actual inside-video frames):
    - If the hero/actors, visual style, lighting, era, aspect ratio, or movie scene inside Images 2..${1 + inVideoCount} do NOT clearly match the hero/movie advertised in Image 1 and the title -> MUST set "thumbnailVsVideoMismatch": true, "heroMismatchDetected": true, "verdict": "NON_VERIFIED_FAKE"!
 2. If inside frames or YouTube Category/Description show a vlog, blog, reaction, podcast, interview, gaming, or slideshow instead of a real movie/natok -> MUST set "isNonMovieBlogOrVlog": true, "verdict": "NON_VERIFIED_FAKE"!
-3. If an unverified/non-official channel claims a recent blockbuster or "New 2025/2026 Full Movie" without crystal-clear proof across inside-video frames + comments -> default to "NON_VERIFIED_FAKE".
+3. If an unverified/non-official channel claims a recent blockbuster, unreleased/upcoming film, or "New 2025/2026/2027 Full Movie" without crystal-clear proof across inside-video frames + official studio + web release confirmation -> default to "NON_VERIFIED_FAKE" and explicitly state in `thumbnailMatchSummary` / `webCrossCheckSummary` that this movie does NOT appear to be officially released or uploaded on YouTube yet (do NOT invent or substitute unrelated old movie info!).
 4. Set "verdict": "VERIFIED_REAL" ONLY when ALL FOUR align 100%: (a) Inside-video frames match the exact same hero & movie shown on thumbnail, (b) Title is not fake/bait, (c) Not a vlog/blog/review, (d) Channel or viewer comments confirm authenticity.
-5. ALWAYS deduce `detectedRealTitle` (the real movie/natok title or honest description of what is actually inside).
+5. ALWAYS deduce `detectedRealTitle` honestly (if unreleased/unavailable, clearly write "Not yet officially released / unverified upload" instead of guessing a fake title).
 6. Write `thumbnailMatchSummary`, `commentSummary`, and `webCrossCheckSummary` concisely in $langName.
 
 Respond ONLY with valid JSON (no markdown fences):

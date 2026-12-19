@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -73,6 +74,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -265,7 +267,7 @@ fun FullScreenAiBotModal(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Close Full-Screen AI Studio",
+                            contentDescription = "Close Full-Screen AI Assistant",
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -298,7 +300,7 @@ fun FullScreenAiBotModal(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = config.name.ifBlank { "A4IF AI Studio" },
+                                text = config.name.ifBlank { "A4IF AI Assistant" },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -337,7 +339,7 @@ fun FullScreenAiBotModal(
                             if (showMemoryPanel) showConfigPanel = false
                         },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("fullscreen_ai_memory_button")
                     ) {
                         Icon(
@@ -353,7 +355,7 @@ fun FullScreenAiBotModal(
                             if (showConfigPanel) showMemoryPanel = false
                         },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("fullscreen_ai_settings_button")
                     ) {
                         Icon(
@@ -367,7 +369,7 @@ fun FullScreenAiBotModal(
                         IconButton(
                             onClick = onClearChat,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("fullscreen_ai_clear_button")
                         ) {
                             Icon(
@@ -420,7 +422,7 @@ fun FullScreenAiBotModal(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
                     AiEmptyStudioWelcome(
-                        botName = config.name.ifBlank { "A4IF AI Studio" },
+                        botName = config.name.ifBlank { "A4IF AI Assistant" },
                         memoryProfile = memoryProfile,
                         countryFilter = countryFilter,
                         onQuickPrompt = { suggestion ->
@@ -578,7 +580,7 @@ fun FullScreenAiBotModal(
                                 }
                                 IconButton(
                                     onClick = { pendingAttachment = null },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
@@ -614,9 +616,9 @@ fun FullScreenAiBotModal(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(34.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("ai_upload_photo_button")
                         ) {
                             Icon(
@@ -634,9 +636,9 @@ fun FullScreenAiBotModal(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(34.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("ai_upload_video_button")
                         ) {
                             Icon(
@@ -1235,9 +1237,9 @@ internal fun AiVerifiedMovieCard(
                 item {
                     Button(
                         onClick = onPlayInApp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .height(34.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("ai_movie_play_${item.id}")
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1248,8 +1250,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onCopyLink,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1259,8 +1261,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onPlayAudio,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1270,8 +1272,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onDownloadMp4,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1281,8 +1283,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onDownloadMp3,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1292,8 +1294,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onAddToPlaylist,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1303,8 +1305,8 @@ internal fun AiVerifiedMovieCard(
                 item {
                     OutlinedButton(
                         onClick = onOpenExternal,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1432,8 +1434,8 @@ internal fun AiSelfTrainingMemoryCard(
             ) {
                 OutlinedButton(
                     onClick = onClearMemory,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Reset Memory", style = MaterialTheme.typography.labelSmall)
                 }
@@ -1507,32 +1509,135 @@ internal fun AiEngineSettingsCard(
             }
 
             OutlinedTextField(
+                value = config.model,
+                onValueChange = { onUpdateConfig(config.copy(model = it)) },
+                label = { Text("Active Model ID (Editable)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_model_id_input")
+            )
+
+            OutlinedTextField(
                 value = config.apiKey,
                 onValueChange = { onUpdateConfig(config.copy(apiKey = it)) },
                 label = { Text("Optional Personal API Key (Leave blank for Free Pool)") },
                 singleLine = true,
                 visualTransformation = if (revealApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
-                    IconButton(onClick = onToggleReveal) {
+                    IconButton(
+                        onClick = onToggleReveal,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(
                             imageVector = if (revealApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                             contentDescription = "Toggle API key visibility"
                         )
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_api_key_input")
             )
 
             if (config.provider == AiProvider.CUSTOM) {
-                val urlCheck = UrlSecurity.validateStrictHttpsUrl(config.customEndpoint)
+                Text(
+                    text = "Quick Custom Endpoint Presets",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(AiAssistantClient.CUSTOM_ENDPOINT_PRESETS) { preset ->
+                        val isPresetSelected = config.customEndpoint.trim()
+                            .equals(preset.endpointUrl, ignoreCase = true)
+                        FilterChip(
+                            selected = isPresetSelected,
+                            onClick = {
+                                onUpdateConfig(
+                                    config.copy(
+                                        customEndpoint = preset.endpointUrl,
+                                        model = preset.defaultModel,
+                                        customHeadersRaw = preset.sampleHeaders.ifBlank { config.customHeadersRaw }
+                                    )
+                                )
+                            },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                val normalizedEndpoint = AiAssistantClient.normalizeOpenAiCompatibleEndpoint(config.customEndpoint)
+                val urlCheck = UrlSecurity.validateStrictHttpsUrl(normalizedEndpoint)
                 OutlinedTextField(
                     value = config.customEndpoint,
                     onValueChange = { onUpdateConfig(config.copy(customEndpoint = it)) },
-                    label = { Text("Custom HTTPS Endpoint") },
+                    label = { Text("Custom HTTPS Base URL or /chat/completions") },
                     singleLine = true,
                     isError = config.customEndpoint.isNotBlank() && !urlCheck.valid,
-                    modifier = Modifier.fillMaxWidth()
+                    supportingText = if (config.customEndpoint.isNotBlank()) {
+                        {
+                            Text(
+                                text = if (!urlCheck.valid) {
+                                    urlCheck.reason ?: "Enter a valid public https:// URL"
+                                } else if (normalizedEndpoint != config.customEndpoint.trim()) {
+                                    "Resolved: $normalizedEndpoint"
+                                } else {
+                                    "Strict HTTPS OpenAI-compatible endpoint ready"
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_ai_endpoint_input")
                 )
+
+                OutlinedTextField(
+                    value = config.customHeadersRaw,
+                    onValueChange = { onUpdateConfig(config.copy(customHeadersRaw = it)) },
+                    label = { Text("Optional Headers (Key: Value per line)") },
+                    placeholder = { Text("X-Title: TRICK A4IF TUBE") },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_ai_headers_input")
+                )
+            }
+
+            if (config.apiKey.isNotBlank() || config.provider == AiProvider.CUSTOM) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable {
+                            onUpdateConfig(config.copy(bypassFreePoolFallback = !config.bypassFreePoolFallback))
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Strict Custom Mode (Disable Free Fallback)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Surface exact endpoint/auth errors instead of falling back to the free pool",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = config.bypassFreePoolFallback,
+                        onCheckedChange = {
+                            onUpdateConfig(config.copy(bypassFreePoolFallback = it))
+                        },
+                        modifier = Modifier.testTag("custom_ai_strict_switch")
+                    )
+                }
             }
 
             Row(
@@ -1542,7 +1647,10 @@ internal fun AiEngineSettingsCard(
                 Button(
                     onClick = onTestKey,
                     enabled = !isTestingKey,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_test_connection_button")
                 ) {
                     Text(if (isTestingKey) "Testing..." else "Test AI Connection")
                 }

@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
@@ -58,6 +59,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -81,6 +83,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BlurOn
@@ -96,23 +99,29 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -181,10 +190,13 @@ import com.example.model.MovieVerificationState
 import com.example.model.PlaybackMode
 import com.example.model.SafetySettings
 import com.example.model.SponsorSegment
+import com.example.model.ThermalGuardSnapshot
 import com.example.model.VideoSummaryState
 import com.example.service.AudioStreamPreloader
 import com.example.service.BackgroundAudioController
 import com.example.service.PrebufferedHttpMediaDataSource
+import com.example.service.PrewarmedVideoHeadCache
+import com.example.service.PrewarmedVideoHeadEntry
 import com.example.util.AppStrings
 import com.example.util.DetectedGender
 import com.example.util.FaceGenderBlurEngine
@@ -196,6 +208,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
@@ -227,14 +240,20 @@ internal object WebViewRuntimeGuard {
             product.contains("sdk_gphone") ||
             product.contains("emulator")
         if (!isVirtualized) return@lazy true
+        // Strictly require a real DRM GPU render node (/dev/dri/renderD*) on virtualized/containerized
+        // emulators. Software EGL (SwiftShader) without /dev/dri/renderD* causes Chromium WebView to
+        // fail with `Failed to open rendernode` and crash its renderer process (aw_browser_terminator.cc code -1).
         runCatching {
-            val dri = File("/dev/dri")
-            dri.isDirectory && (dri.listFiles()?.any { it.name.startsWith("renderD") } == true)
+            File("/dev/dri/renderD128").exists() ||
+                File("/dev/dri/renderD129").exists() ||
+                (File("/dev/dri").let { dri ->
+                    dri.isDirectory && (dri.listFiles()?.any { it.name.startsWith("renderD") } == true)
+                })
         }.getOrDefault(false)
     }
 
     /**
-     * Strictly requires BOTH a healthy session AND a hardware GPU render node (`/dev/dri/renderD*`)
+     * Strictly requires BOTH a healthy session AND a real hardware GPU render node (`/dev/dri/renderD*`)
      * before instantiating Chromium WebView. Virtualized/cloud emulators lacking a render node
      * crash Chromium's renderer process (`aw_browser_terminator.cc` code -1) even in software layer mode.
      */
@@ -265,6 +284,7 @@ fun PlayerStage(
     videoSummaryState: VideoSummaryState = VideoSummaryState(),
     movieVerificationState: MovieVerificationState = MovieVerificationState(),
     mirrorProbeStatus: com.example.data.MirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+    streamStateFeedback: String = "",
     externalPlayPauseToggleTick: Long = 0L,
     isChannelSubscribed: Boolean = false,
     onToggleSubscribeChannel: (String) -> Unit = {},
@@ -300,9 +320,17 @@ fun PlayerStage(
     onClosePlayer: () -> Unit,
     onUpdateAbLoop: (Int?, Int?) -> Unit,
     onCyclePlaybackSpeed: () -> Unit,
+    thermalGuard: com.example.model.ThermalGuardSnapshot = com.example.model.ThermalGuardSnapshot(),
+    onToggleVideoFillCrop: () -> Unit = {},
+    currentRelayUrl: String = "",
+    onSaveRelayUrl: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showRelaySetupDialog by remember { mutableStateOf(false) }
+    var relayUrlDraft by remember(currentRelayUrl, showRelaySetupDialog) {
+        mutableStateOf(currentRelayUrl)
+    }
     val configuration = LocalConfiguration.current
     val isLandscapeConfig = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isFullBleedVideo = isInPipMode || (isFullscreenLandscape && playbackMode == PlaybackMode.MP4)
@@ -362,6 +390,7 @@ fun PlayerStage(
     var showAbLoopOverlay by remember { mutableStateOf(false) }
     var showSleepTimerOverlay by remember { mutableStateOf(false) }
     var showDubbingPanel by remember { mutableStateOf(false) }
+    var showMoreOptionsMenu by remember(currentMedia.id) { mutableStateOf(false) }
     var playerHudFeedback by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var webReloadNonce by remember(currentMedia.id, currentMedia.source) { mutableIntStateOf(0) }
     var userRequestedSafeWebPlayer by remember(currentMedia.id, currentMedia.source) { mutableStateOf(false) }
@@ -370,6 +399,9 @@ fun PlayerStage(
     }
     var seekCommand by remember(currentMedia.id, currentMedia.source) {
         mutableStateOf<Pair<Long, Int>?>(null)
+    }
+    var vocalFilterActive by remember(safety.islamicMode) {
+        mutableStateOf(safety.islamicMode)
     }
     var sponsorSkippedToast by remember(currentMedia.id, currentMedia.source) {
         mutableStateOf<String?>(null)
@@ -391,9 +423,11 @@ fun PlayerStage(
     }
 
     val latestSafetyState by rememberUpdatedState(safety)
+    val latestThermalGuard by rememberUpdatedState(thermalGuard)
     val latestDirectStreamFailed by rememberUpdatedState(directStreamFailed)
     val latestIsDirectStreamLoading by rememberUpdatedState(isDirectStreamLoading)
     val latestMirrorProbeStatus by rememberUpdatedState(mirrorProbeStatus)
+    val latestStreamStateFeedback by rememberUpdatedState(streamStateFeedback)
     val latestIsInPipMode by rememberUpdatedState(isInPipMode)
     val latestFeatures by rememberUpdatedState(features)
     val latestOnPlaybackProgress by rememberUpdatedState(onPlaybackProgress)
@@ -539,6 +573,10 @@ fun PlayerStage(
 
     val dubSpeaker = remember(context) { VideoDubbingSpeaker(context) }
     val isDubSpeaking by dubSpeaker.isSpeaking.collectAsStateWithLifecycle()
+    val missingDubVoiceLang by dubSpeaker.missingVoiceLanguage.collectAsStateWithLifecycle()
+    LaunchedEffect(autoDubState.language) {
+        dubSpeaker.checkLanguageSupport(autoDubState.language)
+    }
     DisposableEffect(dubSpeaker) {
         onDispose { dubSpeaker.shutdown() }
     }
@@ -619,8 +657,12 @@ fun PlayerStage(
     val isAbLoopActive =
         safety.abLoopA != null && safety.abLoopB != null && safety.abLoopB > safety.abLoopA
 
+    var isVideoEndedOverlay by remember(currentMedia.id, currentMedia.source) { mutableStateOf(false) }
     val latestAudioVolumePercent by rememberUpdatedState(audioVolumePercent)
-    val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
+    val latestOnVideoEnded by rememberUpdatedState<() -> Unit> {
+        isVideoEndedOverlay = true
+        onVideoEnded()
+    }
     val latestOnSilentRetryStream by rememberUpdatedState(onSilentRetryStream)
     val latestOnSwitchPlaybackMode by rememberUpdatedState(onSwitchPlaybackMode)
     val latestOnNext by rememberUpdatedState(onNext)
@@ -670,18 +712,18 @@ fun PlayerStage(
                                 }
                                 latestIsDirectStreamLoading -> {
                                     showInitialDirectShield = true
-                                    delay(3800L)
+                                    delay(4500L)
                                     showInitialDirectShield = false
                                 }
                                 latestDirectStreamFailed -> showInitialDirectShield = false
                                 else -> {
-                                    delay(1000L)
+                                    delay(900L)
                                     showInitialDirectShield = false
                                 }
                             }
                         }
                         if (
-                            (showInitialDirectShield || latestIsDirectStreamLoading || !allowWebViewFallback) &&
+                            (showInitialDirectShield || !allowWebViewFallback) &&
                             !userRequestedSafeWebPlayer &&
                             !isVideoPlaying &&
                             embedError == null
@@ -698,14 +740,37 @@ fun PlayerStage(
                                         contentDescription = currentMedia.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
-                                        alpha = if (compactSurface) 0.65f else 0.45f
+                                        alpha = if (compactSurface) 0.65f else 0.42f
                                     )
                                 }
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(if (compactSurface) 18.dp else 30.dp),
-                                    strokeWidth = if (compactSurface) 2.dp else 2.6.dp,
-                                    color = Color(0xFFFF0033)
-                                )
+                                @Suppress("UNUSED_EXPRESSION")
+                                latestStreamStateFeedback
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (compactSurface) 34.dp else 60.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xCC0D0E14))
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                            shape = CircleShape
+                                        )
+                                        .testTag("player_play_btn_loading"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(if (compactSurface) 28.dp else 52.dp),
+                                        strokeWidth = if (compactSurface) 2.dp else 2.8.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = Color.White.copy(alpha = 0.14f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_loading_video_stream),
+                                        tint = Color.White.copy(alpha = 0.88f),
+                                        modifier = Modifier.size(if (compactSurface) 16.dp else 28.dp)
+                                    )
+                                }
                             }
                         } else if (allowWebViewFallback && embedError == null) {
                             if (!isVideoPlaying && currentMedia.thumbnailUrl.isNotBlank()) {
@@ -735,6 +800,11 @@ fun PlayerStage(
                                         embedError = null
                                     }
                                 },
+                                onVideoDimensions = { vw, vh ->
+                                    if (vw > 0 && vh > 0) {
+                                        videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                    }
+                                },
                                 onEnded = latestOnVideoEnded,
                                 onRendererGone = {
                                     userRequestedSafeWebPlayer = false
@@ -757,7 +827,8 @@ fun PlayerStage(
                                         embedError = null
                                     } else if (
                                         code in setOf(-1, 2, 4, 5, 100, 101, 150, 152, 153) &&
-                                        !autoFallbackTriggered
+                                        !autoFallbackTriggered &&
+                                        !latestDirectStreamFailed
                                     ) {
                                         autoFallbackTriggered = true
                                         embedError = null
@@ -782,6 +853,31 @@ fun PlayerStage(
                             com.example.util.UrlSecurity.isValidYouTubeId(currentMedia.id) &&
                             WebViewRuntimeGuard.canSafelyUseWebView()
 
+                        LaunchedEffect(
+                            currentMedia.id,
+                            latestDirectStreamFailed,
+                            latestIsDirectStreamLoading,
+                            directRefreshAttempted,
+                            canFallbackToEmbed,
+                            isVideoPlaying
+                        ) {
+                            if (
+                                currentMedia.source == MediaSource.DIRECT_STREAM &&
+                                directRefreshAttempted &&
+                                latestDirectStreamFailed &&
+                                !latestIsDirectStreamLoading &&
+                                !isVideoPlaying &&
+                                !useEmbedRecoveryFallback
+                            ) {
+                                if (canFallbackToEmbed) {
+                                    useEmbedRecoveryFallback = true
+                                    embedError = null
+                                } else if (embedError == null) {
+                                    embedError = "Direct mirrors are currently busy. Tap Retry or MP3 Audio."
+                                }
+                            }
+                        }
+
                         if (useEmbedRecoveryFallback && canFallbackToEmbed && embedError == null) {
                             YouTubeWebPlayer(
                                 videoId = currentMedia.id,
@@ -801,6 +897,11 @@ fun PlayerStage(
                                         embedError = null
                                     }
                                 },
+                                onVideoDimensions = { vw, vh ->
+                                    if (vw > 0 && vh > 0) {
+                                        videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                    }
+                                },
                                 onEnded = latestOnVideoEnded,
                                 onRendererGone = {
                                     useEmbedRecoveryFallback = false
@@ -814,40 +915,97 @@ fun PlayerStage(
                                 }
                             )
                         } else {
-                            NativeDspMediaPlayer(
-                                media = currentMedia,
-                                safety = latestSafetyState,
-                                audioVolumePercent = latestAudioVolumePercent,
-                                seekCommand = seekCommand,
-                                hideHud = compactSurface || latestIsInPipMode,
-                                externalPlayPauseToggleTick = nativePlayPauseToggleTick,
-                                onTimeUpdate = { sec -> currentPlaybackSec = sec },
-                                onPlayStateChanged = { playing -> isVideoPlaying = playing },
-                                onPreparedChanged = { ready -> isDirectVideoReady = ready },
-                                onVideoSizeChanged = { vw, vh ->
-                                    if (vw > 0 && vh > 0) {
-                                        videoAspectRatio = vw.toFloat() / vh.toFloat()
-                                    }
-                                },
-                                onFaceScanResult = { result -> faceScanResult = result },
-                                onEnded = latestOnVideoEnded,
-                                onError = { errMsg ->
-                                    if (currentMedia.source == MediaSource.DIRECT_STREAM && !directRefreshAttempted) {
-                                        directRefreshAttempted = true
-                                        embedError = null
-                                        latestOnSilentRetryStream(
-                                            currentMedia.copy(
-                                                startPositionMs = currentPlaybackSec * 1000L
+                            val activeDirectUrl = currentMedia.streamUrl.orEmpty()
+                            val useMedia3Engine = currentMedia.source == MediaSource.DIRECT_STREAM &&
+                                activeDirectUrl.startsWith("https://") &&
+                                isMedia3PreferredStream(activeDirectUrl, currentMedia.mimeType)
+                            if (useMedia3Engine) {
+                                Media3StreamPlayer(
+                                    media = currentMedia,
+                                    streamUrl = activeDirectUrl,
+                                    adaptiveAudioUrl = currentMedia.audioUrl?.takeIf {
+                                        it.startsWith("https://") &&
+                                            it != activeDirectUrl &&
+                                            currentMedia.mimeType?.contains("mpegurl", ignoreCase = true) != true
+                                    },
+                                    userAgent = currentMedia.streamUserAgents.firstOrNull().orEmpty(),
+                                    playbackSpeed = latestSafetyState.playbackSpeed,
+                                    volumeFraction = (latestAudioVolumePercent / 100f).coerceIn(0f, 1f),
+                                    vocalFilterEnabled = vocalFilterActive,
+                                    hideHud = compactSurface || latestIsInPipMode,
+                                    fillCrop = latestSafetyState.videoFillCrop,
+                                    startPositionMs = currentMedia.startPositionMs,
+                                    seekCommand = seekCommand,
+                                    externalPlayPauseToggleTick = nativePlayPauseToggleTick,
+                                    enableFaceBlurScan = latestSafetyState.faceBlurMode.needsFaceDetection,
+                                    blurWomenEnabled = latestSafetyState.faceBlurMode.isWomenBlurEnabled,
+                                    blurMenEnabled = latestSafetyState.faceBlurMode.isMenBlurEnabled,
+                                    faceScanIntervalMs = latestThermalGuard.recommendedFaceScanIntervalMs,
+                                    onFaceScanResult = { result -> faceScanResult = result },
+                                    onTimeUpdate = { sec -> currentPlaybackSec = sec },
+                                    onPlayStateChanged = { playing -> isVideoPlaying = playing },
+                                    onPreparedChanged = { ready -> isDirectVideoReady = ready },
+                                    onVideoSizeChanged = { vw, vh ->
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                        }
+                                    },
+                                    onEnded = latestOnVideoEnded,
+                                    onError = { errMsg, posMs ->
+                                        if (!directRefreshAttempted) {
+                                            directRefreshAttempted = true
+                                            embedError = null
+                                            latestOnSilentRetryStream(
+                                                currentMedia.copy(startPositionMs = posMs.coerceAtLeast(currentPlaybackSec * 1000L))
                                             )
-                                        )
-                                    } else if (canFallbackToEmbed) {
-                                        useEmbedRecoveryFallback = true
-                                        embedError = null
-                                    } else {
-                                        embedError = errMsg
+                                        } else if (canFallbackToEmbed) {
+                                            useEmbedRecoveryFallback = true
+                                            embedError = null
+                                        } else {
+                                            embedError = errMsg
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            } else {
+                                NativeDspMediaPlayer(
+                                    media = currentMedia,
+                                    safety = latestSafetyState,
+                                    thermalGuard = latestThermalGuard,
+                                    audioVolumePercent = latestAudioVolumePercent,
+                                    seekCommand = seekCommand,
+                                    hideHud = compactSurface || latestIsInPipMode,
+                                    isStreamLoading = latestIsDirectStreamLoading,
+                                    streamStateFeedback = latestStreamStateFeedback,
+                                    externalPlayPauseToggleTick = nativePlayPauseToggleTick,
+                                    onToggleVideoFillCrop = onToggleVideoFillCrop,
+                                    onTimeUpdate = { sec -> currentPlaybackSec = sec },
+                                    onPlayStateChanged = { playing -> isVideoPlaying = playing },
+                                    onPreparedChanged = { ready -> isDirectVideoReady = ready },
+                                    onVideoSizeChanged = { vw, vh ->
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                        }
+                                    },
+                                    onFaceScanResult = { result -> faceScanResult = result },
+                                    onEnded = latestOnVideoEnded,
+                                    onError = { errMsg ->
+                                        if (currentMedia.source == MediaSource.DIRECT_STREAM && !directRefreshAttempted) {
+                                            directRefreshAttempted = true
+                                            embedError = null
+                                            latestOnSilentRetryStream(
+                                                currentMedia.copy(
+                                                    startPositionMs = currentPlaybackSec * 1000L
+                                                )
+                                            )
+                                        } else if (canFallbackToEmbed) {
+                                            useEmbedRecoveryFallback = true
+                                            embedError = null
+                                        } else {
+                                            embedError = errMsg
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -952,42 +1110,48 @@ fun PlayerStage(
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xAA000000)
+                            IconButton(
+                                onClick = onToggleMiniPlayer,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("mini_player_expand_btn")
                             ) {
-                                IconButton(
-                                    onClick = onToggleMiniPlayer,
+                                Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .testTag("mini_player_expand_btn")
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xAA000000)),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.KeyboardArrowUp,
                                         contentDescription = "Expand floating video player",
                                         tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xAA000000)
+                            IconButton(
+                                onClick = onClosePlayer,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("mini_player_close_btn")
                             ) {
-                                IconButton(
-                                    onClick = onClosePlayer,
+                                Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .testTag("mini_player_close_btn")
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xAA000000)),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
                                         contentDescription = "Close floating video player",
                                         tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
@@ -1026,21 +1190,41 @@ fun PlayerStage(
                         IconButton(
                             onClick = toggleMiniPlayPause,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .testTag("mini_player_play_pause_btn")
                         ) {
-                            Icon(
-                                imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (miniIsPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            if (latestIsDirectStreamLoading) {
+                                Box(
+                                    modifier = Modifier.size(26.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = Color.White.copy(alpha = 0.16f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_loading_video_stream),
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (miniIsPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
 
                         IconButton(
                             onClick = onNext,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .testTag("mini_player_next_btn")
                         ) {
                             Icon(
@@ -1117,7 +1301,7 @@ fun PlayerStage(
                             overflow = TextOverflow.Ellipsis
                         )
                         val st = when {
-                            backgroundPlayback.isPreparing -> "Connecting MP3…"
+                            backgroundPlayback.isPreparing -> "MP3 Audio • Tap to open"
                             backgroundPlayback.isPlaying -> "MP3 Playing • Tap to open"
                             else -> "MP3 Paused • Tap to open"
                         }
@@ -1130,23 +1314,46 @@ fun PlayerStage(
                         )
                     }
 
+                    val isAudioPlayLoading = backgroundPlayback.isPreparing || latestIsDirectStreamLoading
                     IconButton(
                         onClick = toggleMiniPlayPause,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("mini_player_play_pause_btn")
                     ) {
-                        Icon(
-                            imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (miniIsPlaying) "Pause" else "Play",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                        if (isAudioPlayLoading) {
+                            Box(
+                                modifier = Modifier.size(26.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_loading_video_stream),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = if (miniIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (miniIsPlaying) R.string.cd_pause else R.string.cd_play
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
                     IconButton(
                         onClick = onNext,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(48.dp)
                             .testTag("mini_player_next_btn")
                     ) {
                         Icon(
@@ -1159,7 +1366,7 @@ fun PlayerStage(
                     IconButton(
                         onClick = onClosePlayer,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(48.dp)
                             .testTag("mini_player_close_btn")
                     ) {
                         Icon(
@@ -1199,6 +1406,11 @@ fun PlayerStage(
         tonalElevation = 0.dp
     ) {
         Column(modifier = if (isFullBleedVideo) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            val bounds = com.example.util.PlayerLayoutUtils.computeExpandedBounds(
+                viewportWidthDp = configuration.screenWidthDp.toFloat(),
+                viewportHeightDp = configuration.screenHeightDp.toFloat(),
+                isWideScreen = configuration.screenWidthDp >= 720
+            )
             Box(
                 modifier = if (isFullBleedVideo) {
                     Modifier.fillMaxSize().background(Color.Black)
@@ -1210,9 +1422,12 @@ fun PlayerStage(
                 } else {
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
+                        .heightIn(max = bounds.maxVideoHeightDp.dp)
+                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                        .clipToBounds()
                         .background(Color.Black)
-                }
+                },
+                contentAlignment = Alignment.Center
             ) {
                 if (playbackMode == PlaybackMode.MP3) {
                     var webAudioPlaying by remember(currentMedia.id, playbackMode) {
@@ -1385,6 +1600,7 @@ fun PlayerStage(
                                     onTimeUpdate = { sec -> webAudioPosSec = sec },
                                     onPlayStateChanged = { playing -> webAudioPlaying = playing },
                                     onEnded = onVideoEnded,
+                                    onRendererGone = { webAudioEmbedError = true },
                                     onError = { _ -> webAudioEmbedError = true }
                                 )
                             }
@@ -1466,7 +1682,7 @@ fun PlayerStage(
                                             backgroundPlayback.error != null ->
                                                 backgroundPlayback.error
                                             backgroundPlayback.isPreparing ->
-                                                "Connecting background MP3 audio…"
+                                                "Playing in background (safe to lock screen)"
                                             backgroundPlayback.isPlaying ->
                                                 "Playing in background (safe to lock screen)"
                                             else ->
@@ -1771,23 +1987,22 @@ fun PlayerStage(
                             ) {
                                 val cw = size.width
                                 val ch = size.height
-                                val containerRatio = if (ch > 0f) cw / ch else (16f / 9f)
                                 val vidW: Float
                                 val vidH: Float
                                 val vidX: Float
                                 val vidY: Float
                                 if (videoAspectRatio > 0.01f) {
-                                    if (videoAspectRatio > containerRatio) {
-                                        vidW = cw
-                                        vidH = cw / videoAspectRatio
-                                        vidX = 0f
-                                        vidY = (ch - vidH) * 0.5f
-                                    } else {
-                                        vidH = ch
-                                        vidW = ch * videoAspectRatio
-                                        vidX = (cw - vidW) * 0.5f
-                                        vidY = 0f
-                                    }
+                                    val transform = com.example.util.PlayerLayoutUtils.computeTextureViewportScale(
+                                        containerWidth = cw,
+                                        containerHeight = ch,
+                                        videoWidth = (videoAspectRatio * 1000f).toInt().coerceAtLeast(1),
+                                        videoHeight = 1000,
+                                        fillCrop = safety.videoFillCrop
+                                    )
+                                    vidW = transform.contentWidth.coerceAtLeast(1f)
+                                    vidH = transform.contentHeight.coerceAtLeast(1f)
+                                    vidX = (cw - vidW) * 0.5f
+                                    vidY = (ch - vidH) * 0.5f
                                 } else {
                                     vidW = cw
                                     vidH = ch
@@ -1872,6 +2087,8 @@ fun PlayerStage(
                     if (!isInPipMode) {
                         val badgeLabel = when {
                             safety.faceBlurMode == FaceBlurMode.FULL_BLUR -> "Full Blur ON"
+                            currentMedia.source == MediaSource.YOUTUBE && latestIsDirectStreamLoading ->
+                                "AI ${safety.faceBlurMode.label} • Loading direct scan…"
                             currentMedia.source == MediaSource.YOUTUBE && directStreamFailed ->
                                 "AI ${safety.faceBlurMode.label} • Direct scan failed (Tap to retry)"
                             currentMedia.source == MediaSource.YOUTUBE ->
@@ -2183,6 +2400,74 @@ fun PlayerStage(
                     }
                 }
 
+                // YouTube-style End-of-Video Overlay: Next, Replay, or Minimize to Browse/Search
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isInPipMode && isVideoEndedOverlay && !isVideoPlaying && embedError == null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .testTag("player_ended_overlay")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xD80A0C12)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Text(
+                                text = "Video Finished",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = {
+                                        isVideoEndedOverlay = false
+                                        latestOnNext()
+                                    },
+                                    modifier = Modifier.testTag("player_ended_next_btn")
+                                ) {
+                                    Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Next Video")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        isVideoEndedOverlay = false
+                                        seekCommand = System.nanoTime() to 0
+                                        webPauseCommand = System.nanoTime() to false
+                                        nativePlayPauseToggleTick = System.nanoTime()
+                                    },
+                                    modifier = Modifier.testTag("player_ended_replay_btn")
+                                ) {
+                                    Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Replay", color = Color.White)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        isVideoEndedOverlay = false
+                                        onToggleMiniPlayer()
+                                    },
+                                    modifier = Modifier.testTag("player_ended_browse_btn")
+                                ) {
+                                    Text("Browse", color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !isInPipMode && showAbLoopOverlay && embedError == null,
                     modifier = Modifier
@@ -2228,7 +2513,7 @@ fun PlayerStage(
                     )
                 }
 
-                if (embedError != null) {
+                if (embedError != null && !latestIsDirectStreamLoading) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2246,12 +2531,17 @@ fun PlayerStage(
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(24.dp)
                             )
+                            val errorHeadline = if (!WebViewRuntimeGuard.canSafelyUseWebView()) {
+                                "YouTube blocked direct stream on this cloud/emulator IP. Use a phone, set a Cloudflare Edge relay, or tap Open."
+                            } else {
+                                "Unable to load this video right now."
+                            }
                             Text(
-                                text = "Unable to load this video right now.",
+                                text = errorHeadline,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                             FlowRow(
@@ -2279,7 +2569,7 @@ fun PlayerStage(
                                             containerColor = MaterialTheme.colorScheme.primary
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 38.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("retry_direct_stream_btn")
                                     ) {
                                         Icon(
@@ -2303,7 +2593,7 @@ fun PlayerStage(
                                     },
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("error_next_video_btn")
                                 ) {
                                     Icon(
@@ -2330,7 +2620,7 @@ fun PlayerStage(
                                         },
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         modifier = Modifier
-                                            .heightIn(min = 38.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("error_mp3_mode_btn")
                                     ) {
                                         Icon(
@@ -2345,9 +2635,99 @@ fun PlayerStage(
                                         )
                                     }
                                 }
+                                if (com.example.util.UrlSecurity.isValidYouTubeId(currentMedia.id)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                val watchUri = Uri.parse("https://m.youtube.com/watch?v=${currentMedia.id}")
+                                                val intent = Intent(Intent.ACTION_VIEW, watchUri).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(intent)
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("error_open_external_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Open",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                                if (!WebViewRuntimeGuard.canSafelyUseWebView() && onSaveRelayUrl != null) {
+                                    OutlinedButton(
+                                        onClick = { showRelaySetupDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("error_set_relay_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Cloud,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Relay",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+                if (showRelaySetupDialog && onSaveRelayUrl != null) {
+                    AlertDialog(
+                        onDismissRequest = { showRelaySetupDialog = false },
+                        title = { Text("Cloudflare Edge Relay") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Paste your deployed Cloudflare Worker URL (https://...workers.dev) to stream MP4 directly from cloud/emulator networks.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = relayUrlDraft,
+                                    onValueChange = { relayUrlDraft = it },
+                                    singleLine = true,
+                                    placeholder = { Text("https://trick-a4if-edge.yourname.workers.dev") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("quick_relay_url_input")
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showRelaySetupDialog = false
+                                    embedError = null
+                                    hasIframeError = false
+                                    onSaveRelayUrl(relayUrlDraft.trim())
+                                },
+                                modifier = Modifier.testTag("quick_relay_save_btn")
+                            ) {
+                                Text("Save & Retry")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRelaySetupDialog = false }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
 
@@ -2509,11 +2889,9 @@ fun PlayerStage(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IconButton(
                             onClick = onToggleMiniPlayer,
@@ -2531,121 +2909,7 @@ fun PlayerStage(
                             )
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFF16161D),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                    val nextSpeed = steps.firstOrNull { it > safety.playbackSpeed + 0.01f } ?: steps.first()
-                                    playerHudFeedback = System.nanoTime() to "${nextSpeed}x"
-                                    onCyclePlaybackSpeed()
-                                }
-                                .testTag("player_speed_pill")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "${safety.playbackSpeed}x",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (safety.playbackSpeed != 1.0f) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.White
-                                    },
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { triggerQuickSeek(-10) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF16161D))
-                                .testTag("player_seek_back_10_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Replay10,
-                                contentDescription = stringResource(R.string.cd_seek_back_10),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { triggerQuickSeek(10) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF16161D))
-                                .testTag("player_seek_forward_10_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Forward10,
-                                contentDescription = stringResource(R.string.cd_seek_forward_10),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        val sleepActive = sleepTimerRemainingSec != null || sleepTimerEndOfVideo
-                        IconButton(
-                            onClick = {
-                                showAbLoopOverlay = false
-                                showSleepTimerOverlay = !showSleepTimerOverlay
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (showSleepTimerOverlay || sleepActive) {
-                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.24f)
-                                    } else {
-                                        Color(0xFF16161D)
-                                    }
-                                )
-                                .testTag("player_sleep_timer_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Bedtime,
-                                contentDescription = stringResource(R.string.cd_sleep_timer),
-                                tint = if (showSleepTimerOverlay || sleepActive) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    Color.White
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                showSleepTimerOverlay = false
-                                showAbLoopOverlay = !showAbLoopOverlay
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(if (showAbLoopOverlay || isAbLoopActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color(0xFF16161D))
-                                .testTag("player_ab_loop_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Repeat,
-                                contentDescription = "Toggle A-B Loop overlay",
-                                tint = if (showAbLoopOverlay || isAbLoopActive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    Color.White
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Spacer(modifier = Modifier.weight(1f))
 
                         IconButton(
                             onClick = onNext,
@@ -2661,40 +2925,6 @@ fun PlayerStage(
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
-                        }
-
-                        IconButton(
-                            onClick = onToggleMiniPlayer,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF16161D))
-                                .testTag("player_mini_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
-                                contentDescription = stringResource(R.string.cd_mini_player),
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        if (onEnterSystemPip != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            IconButton(
-                                onClick = onEnterSystemPip,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF16161D))
-                                    .testTag("player_system_pip_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PictureInPictureAlt,
-                                    contentDescription = "System Picture-in-Picture",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
                         }
 
                         if (playbackMode == PlaybackMode.MP4) {
@@ -2717,6 +2947,24 @@ fun PlayerStage(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+
+                        // 3-Dot Menu holding power-user controls (Dubbing, Face Blur, Vocal Filter,
+                        // Speed, Fit/Fill, Sleep Timer, A-B Loop, Sponsor Skip, System PiP, ±10s Seek)
+                        IconButton(
+                            onClick = { showMoreOptionsMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16161D))
+                                .testTag("player_more_options_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More video options",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
@@ -2894,239 +3142,43 @@ fun PlayerStage(
                         }
                     }
 
-                    if (features.faceBlur && playbackMode == PlaybackMode.MP4) {
-                        item(key = "action_women_face_blur") {
-                            val active = safety.faceBlurMode.isWomenBlurEnabled
+                    if (currentMedia.source != MediaSource.OFFLINE_LOCAL) {
+                        item(key = "action_share") {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (active) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onToggleWomenFaceBlur)
-                                    .testTag("player_women_face_blur_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.BlurOn,
-                                        contentDescription = "Toggle auto Women Face Blur",
-                                        tint = if (active) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (active) "Women Blur ON" else "Women Blur",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (active) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
+                                    .clickable {
+                                        val shareUrl = "https://www.youtube.com/watch?v=${currentMedia.id}"
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${currentMedia.title}\n$shareUrl")
                                         }
-                                    )
-                                }
-                            }
-                        }
-
-                        item(key = "action_men_face_blur") {
-                            val active = safety.faceBlurMode.isMenBlurEnabled
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (active) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onToggleMenFaceBlur)
-                                    .testTag("player_men_face_blur_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.BlurOn,
-                                        contentDescription = "Toggle auto Men Face Blur",
-                                        tint = if (active) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (active) "Men Blur ON" else "Men Blur",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (active) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share video"))
+                                            playerHudFeedback = System.nanoTime() to "Sharing link…"
                                         }
-                                    )
-                                }
-                            }
-                        }
-
-                        item(key = "action_face_blur") {
-                            val isBlurOn = safety.faceBlurMode.isFullFrameBlurEnabled
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isBlurOn) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onCycleFaceBlur)
-                                    .testTag("player_face_blur_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.BlurOn,
-                                        contentDescription = "Cycle privacy blur mode",
-                                        tint = if (isBlurOn) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = safety.faceBlurMode.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isBlurOn) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (features.sponsorSkip && playbackMode == PlaybackMode.MP4) {
-                        item(key = "action_sponsor_skip") {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (safety.autoSponsorSkip) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onToggleAutoSponsorSkip)
-                                    .testTag("player_sponsor_skip_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.FastForward,
-                                        contentDescription = "Toggle Auto Sponsor Skip",
-                                        tint = if (safety.autoSponsorSkip) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (safety.autoSponsorSkip) {
-                                            if (sponsorSegments.isNotEmpty()) {
-                                                "Sponsor (${sponsorSegments.size})"
-                                            } else {
-                                                "Sponsor Skip"
-                                            }
-                                        } else {
-                                            "Skip Off"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (safety.autoSponsorSkip) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (features.autoDub && playbackMode == PlaybackMode.MP4) {
-                        item(key = "action_dub_bilingual") {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isDubActive || showDubbingPanel) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showDubbingPanel = !showDubbingPanel }
-                                    .testTag("player_auto_dub_toggle_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    if (autoDubState.isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Filled.RecordVoiceOver,
-                                            contentDescription = null,
-                                            tint = if (isDubActive) {
-                                                MaterialTheme.colorScheme.secondary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                            modifier = Modifier.size(15.dp)
-                                        )
                                     }
+                                    .testTag("player_share_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = "Share video link",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Text(
-                                        text = if (isDubActive) {
-                                            "Dub/CC: ${autoDubState.language.shortLabel}"
-                                        } else {
-                                            "Dub / Bilingual"
-                                        },
+                                        text = "Share",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isDubActive) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -3143,12 +3195,13 @@ fun PlayerStage(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onDownloadMedia(currentMedia, "mp4") }
                                     .testTag("player_download_mp4_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -3156,10 +3209,10 @@ fun PlayerStage(
                                         imageVector = Icons.Filled.Download,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = "Save MP4 (${safety.downloadQuality.label})",
+                                        text = "Download MP4",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -3173,12 +3226,13 @@ fun PlayerStage(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onDownloadMedia(currentMedia, "mp3") }
                                     .testTag("player_download_mp3_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -3186,10 +3240,10 @@ fun PlayerStage(
                                         imageVector = Icons.Filled.Download,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = "Save MP3",
+                                        text = "MP3",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -3198,6 +3252,287 @@ fun PlayerStage(
                             }
                         }
                     }
+
+                    item(key = "action_more_menu") {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isDubActive || safety.faceBlurMode != FaceBlurMode.OFF || vocalFilterActive) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showMoreOptionsMenu = true }
+                                .testTag("player_more_chip_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "More video options",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "More",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showMoreOptionsMenu) {
+                    AlertDialog(
+                        onDismissRequest = { showMoreOptionsMenu = false },
+                        title = {
+                            Text(
+                                text = "Video Options",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (features.autoDub && playbackMode == PlaybackMode.MP4) {
+                                    FilterChip(
+                                        selected = isDubActive || showDubbingPanel,
+                                        onClick = {
+                                            showMoreOptionsMenu = false
+                                            showDubbingPanel = !showDubbingPanel
+                                        },
+                                        label = {
+                                            Text(
+                                                if (isDubActive) "Dubbing: ${autoDubState.language.shortLabel}"
+                                                else "Dubbing"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_auto_dub_toggle_btn")
+                                    )
+                                }
+
+                                if (features.faceBlur && playbackMode == PlaybackMode.MP4) {
+                                    Text(
+                                        text = "Privacy Blur",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = safety.faceBlurMode.isWomenBlurEnabled,
+                                            onClick = onToggleWomenFaceBlur,
+                                            label = { Text("Women Blur") },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_women_face_blur_btn")
+                                        )
+                                        FilterChip(
+                                            selected = safety.faceBlurMode.isMenBlurEnabled,
+                                            onClick = onToggleMenFaceBlur,
+                                            label = { Text("Men Blur") },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_men_face_blur_btn")
+                                        )
+                                        FilterChip(
+                                            selected = safety.faceBlurMode.isFullFrameBlurEnabled,
+                                            onClick = onCycleFaceBlur,
+                                            label = { Text(safety.faceBlurMode.label) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_face_blur_btn")
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Audio & Playback",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = vocalFilterActive,
+                                        onClick = {
+                                            vocalFilterActive = !vocalFilterActive
+                                            playerHudFeedback = System.nanoTime() to (
+                                                if (vocalFilterActive) "Vocal Filter ON" else "Vocal Filter OFF"
+                                            )
+                                        },
+                                        label = { Text(if (vocalFilterActive) "Vocal Filter ON" else "Vocal Filter") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_vocal_filter_btn")
+                                    )
+
+                                    if (features.sponsorSkip && playbackMode == PlaybackMode.MP4) {
+                                        FilterChip(
+                                            selected = safety.autoSponsorSkip,
+                                            onClick = onToggleAutoSponsorSkip,
+                                            label = {
+                                                Text(if (safety.autoSponsorSkip) "Sponsor Skip ON" else "Sponsor Skip")
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_sponsor_skip_btn")
+                                        )
+                                    }
+
+                                    FilterChip(
+                                        selected = safety.playbackSpeed != 1.0f,
+                                        onClick = {
+                                            val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                            val nextSpeed = steps.firstOrNull { it > safety.playbackSpeed + 0.01f } ?: steps.first()
+                                            playerHudFeedback = System.nanoTime() to "${nextSpeed}x"
+                                            onCyclePlaybackSpeed()
+                                        },
+                                        label = { Text("Speed ${safety.playbackSpeed}x") },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_speed_pill")
+                                    )
+
+                                    if (playbackMode == PlaybackMode.MP4) {
+                                        FilterChip(
+                                            selected = safety.videoFillCrop,
+                                            onClick = {
+                                                playerHudFeedback = System.nanoTime() to (if (!safety.videoFillCrop) "Fill Crop" else "Fit Screen")
+                                                onToggleVideoFillCrop()
+                                            },
+                                            label = {
+                                                Text(if (safety.videoFillCrop) "Fill Crop" else "Fit Screen")
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_fit_fill_btn")
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Tools (Tip: Double-tap video sides for ±10s)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val sleepActive = sleepTimerRemainingSec != null || sleepTimerEndOfVideo
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            triggerQuickSeek(-10)
+                                            showMoreOptionsMenu = false
+                                        },
+                                        label = { Text("-10s") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Replay10, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_seek_back_10_btn")
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            triggerQuickSeek(10)
+                                            showMoreOptionsMenu = false
+                                        },
+                                        label = { Text("+10s") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Forward10, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_seek_forward_10_btn")
+                                    )
+                                    FilterChip(
+                                        selected = showSleepTimerOverlay || sleepActive,
+                                        onClick = {
+                                            showMoreOptionsMenu = false
+                                            showAbLoopOverlay = false
+                                            showSleepTimerOverlay = !showSleepTimerOverlay
+                                        },
+                                        label = { Text("Sleep Timer") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_sleep_timer_btn")
+                                    )
+                                    FilterChip(
+                                        selected = showAbLoopOverlay || isAbLoopActive,
+                                        onClick = {
+                                            showMoreOptionsMenu = false
+                                            showSleepTimerOverlay = false
+                                            showAbLoopOverlay = !showAbLoopOverlay
+                                        },
+                                        label = { Text("A-B Loop") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_ab_loop_toggle_btn")
+                                    )
+                                    if (onEnterSystemPip != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                showMoreOptionsMenu = false
+                                                onEnterSystemPip()
+                                            },
+                                            label = { Text("System PiP") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_system_pip_btn")
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = { showMoreOptionsMenu = false },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Done")
+                            }
+                        }
+                    )
                 }
 
                 androidx.compose.animation.AnimatedVisibility(visible = showDubbingPanel) {
@@ -3374,14 +3709,77 @@ fun PlayerStage(
                                 } else if (autoDubState.muteOriginalAudio) {
                                     "Original audio: Auto-Muted • Male/Female AI dubbing active."
                                 } else {
-                                    "Original audio: Ducked to 14% • Select a language for live voice dub + bilingual captions."
+                                    "Original audio: Ducked to 8% • Select a language for live voice dub + bilingual captions."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (!missingDubVoiceLang.isNullOrBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Missing TTS voice pack: $missingDubVoiceLang",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }.onFailure {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("install_tts_voice_pack_btn")
+                                    ) {
+                                        Text("Install Voice", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+
+                // Real 14-feature advanced player utility strip (SponsorBlock, Chapters, A-B Loop,
+                // Speed, Data Saver, Wi-Fi-Only, Islamic Vocal Filter, PIN Lock, Cloud Sync, Cast/Share, Health)
+                AdvancedFeaturesStrip(
+                    media = currentMedia,
+                    currentPlaybackSec = currentPlaybackSec,
+                    safety = safety,
+                    chaptersDescription = if (videoSummaryState.timestamps.isNotEmpty()) {
+                        videoSummaryState.timestamps.joinToString("\n") { "${it.timeLabel} ${it.text}" }
+                    } else {
+                        videoSummaryState.overview
+                    },
+                    onSeekSec = { targetSec ->
+                        if (playbackMode == PlaybackMode.MP3) {
+                            BackgroundAudioController.seekTo(context, targetSec.toLong() * 1000L)
+                        } else {
+                            seekCommand = System.nanoTime() to targetSec
+                        }
+                    },
+                    onUpdateAbLoop = onUpdateAbLoop,
+                    onCycleSpeed = onCyclePlaybackSpeed,
+                    vocalFilterEnabled = vocalFilterActive,
+                    onToggleIslamicVocal = {
+                        vocalFilterActive = !vocalFilterActive
+                        playerHudFeedback = System.nanoTime() to (
+                            if (vocalFilterActive) "Islamic Vocal Filter ON (Media3 Equalizer active)"
+                            else "Islamic Vocal Filter OFF"
+                        )
+                    }
+                )
 
                 // Togglable AI-powered Video Summary accordion below the player
                 VideoSummaryAccordion(
@@ -3821,7 +4219,7 @@ fun FloatingMiniPlayerBar(
     }
 }
 
-private const val YOUTUBE_EMBED_REFERER_ORIGIN = "https://trick-a4if.vercel.app"
+private const val YOUTUBE_EMBED_REFERER_ORIGIN = "https://www.youtube.com"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -3836,10 +4234,18 @@ private fun YouTubeWebPlayer(
     forceSoftwareLayer: Boolean = false,
     onTimeUpdate: (Int) -> Unit,
     onPlayStateChanged: (Boolean) -> Unit,
+    onVideoDimensions: (Int, Int) -> Unit = { _, _ -> },
     onEnded: () -> Unit,
     onRendererGone: () -> Unit = {},
     onError: (Int) -> Unit
 ) {
+    if (!WebViewRuntimeGuard.canSafelyUseWebView()) {
+        val latestOnRendererGoneGuard by rememberUpdatedState(onRendererGone)
+        LaunchedEffect(videoId, reloadNonce) {
+            latestOnRendererGoneGuard()
+        }
+        return
+    }
     val context = LocalContext.current
     val webViewHolder = remember { mutableStateOf<WebView?>(null) }
     val isWebViewDestroyed = remember { AtomicBoolean(false) }
@@ -3852,6 +4258,7 @@ private fun YouTubeWebPlayer(
 
     val latestOnTimeUpdate by rememberUpdatedState(onTimeUpdate)
     val latestOnPlayStateChanged by rememberUpdatedState(onPlayStateChanged)
+    val latestOnVideoDimensions by rememberUpdatedState(onVideoDimensions)
     val latestOnEnded by rememberUpdatedState(onEnded)
     val latestOnRendererGone by rememberUpdatedState(onRendererGone)
     val latestOnError by rememberUpdatedState(onError)
@@ -3884,8 +4291,19 @@ private fun YouTubeWebPlayer(
             videoId = safeVideoId,
             hdClarity = safety.hdClarity,
             playbackSpeed = safety.playbackSpeed,
-            startPositionSec = initialStartSec
+            startPositionSec = initialStartSec,
+            videoFillCrop = safety.videoFillCrop
         )
+    }
+
+    LaunchedEffect(safety.videoFillCrop) {
+        if (isWebViewDestroyed.get()) return@LaunchedEffect
+        runCatching {
+            webViewHolder.value?.evaluateJavascript(
+                "window.__setVideoFitMode && window.__setVideoFitMode(${safety.videoFillCrop});",
+                null
+            )
+        }
     }
 
     LaunchedEffect(safety.playbackSpeed, safety.abLoopA, safety.abLoopB) {
@@ -3944,6 +4362,8 @@ private fun YouTubeWebPlayer(
                 setBackgroundColor(AndroidColor.BLACK)
                 if (forceSoftwareLayer || !WebViewRuntimeGuard.hasHardwareRenderNode) {
                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                } else {
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching {
@@ -4030,12 +4450,14 @@ private fun YouTubeWebPlayer(
                     ): Boolean {
                         val rawUrl = request?.url?.toString()?.lowercase().orEmpty()
                         val host = request?.url?.host?.lowercase().orEmpty()
-                        // Strictly block Google Sign-In and help pages so the app NEVER asks users to sign in.
+                        // Strictly block Google Sign-In, bot captcha, and help pages so the app NEVER asks users to sign in.
                         if (
                             host.contains("accounts.google.com") ||
                             host.contains("support.google.com") ||
                             rawUrl.contains("/signin") ||
-                            rawUrl.contains("servicelogin")
+                            rawUrl.contains("servicelogin") ||
+                            rawUrl.contains("/sorry/") ||
+                            rawUrl.contains("challenge/")
                         ) {
                             post { latestOnError(150) }
                             return true
@@ -4065,9 +4487,17 @@ private fun YouTubeWebPlayer(
                                 abLoopA = latestSafety.abLoopA ?: -1,
                                 abLoopB = latestSafety.abLoopB ?: -1,
                                 volumePercent = latestVolumePercent,
-                                startPositionSec = initialStartSec
+                                startPositionSec = initialStartSec,
+                                videoFillCrop = latestSafety.videoFillCrop
                             )
                             runCatching { view?.evaluateJavascript(js, null) }
+                        } else {
+                            runCatching {
+                                view?.evaluateJavascript(
+                                    "window.__setVideoFitMode && window.__setVideoFitMode(${latestSafety.videoFillCrop});",
+                                    null
+                                )
+                            }
                         }
                     }
 
@@ -4176,6 +4606,13 @@ private fun YouTubeWebPlayer(
                         fun onPlayerError(code: Int) {
                             mainHandler.post { latestOnError(code) }
                         }
+
+                        @JavascriptInterface
+                        fun onVideoDimensions(width: Int, height: Int) {
+                            if (width > 0 && height > 0) {
+                                mainHandler.post { latestOnVideoDimensions(width, height) }
+                            }
+                        }
                     },
                     "VenomAndroidBridge"
                 )
@@ -4234,16 +4671,20 @@ private fun buildCleanMobileWatchOverlayJs(
     abLoopA: Int,
     abLoopB: Int,
     volumePercent: Int,
-    startPositionSec: Int
+    startPositionSec: Int,
+    videoFillCrop: Boolean = false
 ): String {
     val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
     val safeVol = volumePercent.coerceIn(0, 100)
+    val initialFitMode = if (videoFillCrop) "cover" else "contain"
     return """
         (function() {
           if (window.__tricka4ifWatchInjected) return;
           window.__tricka4ifWatchInjected = true;
           var targetSpeed = $safeSpeed, loopA = $abLoopA, loopB = $abLoopB, targetVol = $safeVol;
           var initialStartSec = $startPositionSec, didInitialSeek = false;
+          var fitCover = $videoFillCrop;
+          var reportedW = 0, reportedH = 0;
           var isDisposed = false, hasPlayed = false, loginBlockedTicks = 0;
 
           function injectShieldStyle() {
@@ -4254,13 +4695,33 @@ private fun buildCleanMobileWatchOverlayJs(
               'html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; }',
               'ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer, ytm-watch-below-the-player, ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer, ytm-engagement-panel-section-list-renderer, ytm-mealbar-promo-renderer, tp-yt-paper-dialog, .ytm-autonav-bar, .open-in-app-banner, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-watermark, .ytp-youtube-button, .ytp-chrome-top, .ytm-upsell-dialog-renderer { display: none !important; opacity: 0 !important; pointer-events: none !important; }',
               '#player-container-id, #movie_player, .html5-video-player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; z-index: 2147483647 !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
-              'video.html5-main-video, #movie_player video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; background: #000 !important; }'
+              'video.html5-main-video, #movie_player video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: $initialFitMode !important; background: #000 !important; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
           }
 
           function findVideo() {
             return document.querySelector('#movie_player video') || document.querySelector('video.html5-main-video') || document.querySelector('video');
+          }
+
+          function applyFitModeToVideo(v) {
+            if (!v) return;
+            try {
+              v.style.setProperty('object-fit', fitCover ? 'cover' : 'contain', 'important');
+              v.style.setProperty('width', '100vw', 'important');
+              v.style.setProperty('height', '100vh', 'important');
+            } catch (e) {}
+          }
+
+          function emitVideoDimensions(v) {
+            if (!v || !v.videoWidth || !v.videoHeight) return;
+            if (v.videoWidth !== reportedW || v.videoHeight !== reportedH) {
+              reportedW = v.videoWidth;
+              reportedH = v.videoHeight;
+              if (window.VenomAndroidBridge && window.VenomAndroidBridge.onVideoDimensions) {
+                window.VenomAndroidBridge.onVideoDimensions(reportedW, reportedH);
+              }
+            }
           }
 
           function dismissPopupsAndSkipAds(vid) {
@@ -4299,6 +4760,10 @@ private fun buildCleanMobileWatchOverlayJs(
             var v = findVideo();
             if (v) { try { v.playbackRate = speed; } catch (e) {} }
           };
+          window.__setVideoFitMode = function(fillCrop) {
+            fitCover = !!fillCrop;
+            applyFitModeToVideo(findVideo());
+          };
           window.__setAudioDuck = function(vol) {
             targetVol = vol;
             applyAudioAndSpeed(findVideo(), false);
@@ -4318,8 +4783,14 @@ private fun buildCleanMobileWatchOverlayJs(
             boundVideo = v;
             v.setAttribute('playsinline', '');
             v.setAttribute('webkit-playsinline', '');
+            applyFitModeToVideo(v);
+            emitVideoDimensions(v);
+            v.addEventListener('loadedmetadata', function() { emitVideoDimensions(v); });
+            v.addEventListener('resize', function() { emitVideoDimensions(v); });
             v.addEventListener('playing', function() {
               hasPlayed = true;
+              applyFitModeToVideo(v);
+              emitVideoDimensions(v);
               if (!didInitialSeek && initialStartSec > 1 && isFinite(v.duration) && initialStartSec < v.duration - 1) {
                 didInitialSeek = true;
                 try { v.currentTime = initialStartSec; } catch (e) {}
@@ -4381,9 +4852,14 @@ private fun buildCleanMobileWatchOverlayJs(
               }
             } else {
               var bodyText = (document.body && document.body.innerText || '').toLowerCase();
-              if (bodyText.indexOf('sign in to confirm') !== -1 || bodyText.indexOf('confirm your age') !== -1) {
+              if (
+                bodyText.indexOf('sign in to confirm') !== -1 ||
+                bodyText.indexOf('not a bot') !== -1 ||
+                bodyText.indexOf('confirm your age') !== -1 ||
+                bodyText.indexOf('video unavailable') !== -1
+              ) {
                 loginBlockedTicks++;
-                if (loginBlockedTicks >= 8 && window.VenomAndroidBridge && window.VenomAndroidBridge.onPlayerError) {
+                if (loginBlockedTicks >= 3 && window.VenomAndroidBridge && window.VenomAndroidBridge.onPlayerError) {
                   clearInterval(tickTimer);
                   window.VenomAndroidBridge.onPlayerError(150);
                 }
@@ -4407,11 +4883,13 @@ private fun buildAdShieldedYouTubeHtml(
     videoId: String,
     hdClarity: Boolean,
     playbackSpeed: Float,
-    startPositionSec: Int = 0
+    startPositionSec: Int = 0,
+    videoFillCrop: Boolean = false
 ): String {
     val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
     val startParam = if (startPositionSec > 0) "&start=$startPositionSec" else ""
-    val encodedOrigin = "https%3A%2F%2Ftrick-a4if.vercel.app"
+    val encodedOrigin = "https%3A%2F%2Fwww.youtube.com"
+    val bodyClassAttr = if (videoFillCrop) " class=\"fill-crop\"" else ""
     val iframeSrc =
         "https://www.youtube.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin"
     return """
@@ -4434,10 +4912,15 @@ private fun buildAdShieldedYouTubeHtml(
               border: 0;
               display: block;
               background: #000;
+              transform-origin: center center;
+              transition: transform 0.2s ease-out;
+            }
+            body.fill-crop #yt-embed-frame, body.fill-crop #tricka4if-yt-iframe-host iframe {
+              transform: scale(1.16);
             }
           </style>
         </head>
-        <body>
+        <body$bodyClassAttr>
           <div id="tricka4if-yt-iframe-host">
             <iframe
               id="yt-embed-frame"
@@ -4450,6 +4933,7 @@ private fun buildAdShieldedYouTubeHtml(
           <script>
             var ytPlayer = null;
             var loopA = -1, loopB = -1, targetSpeed = $playbackSpeed, initialStartSec = $startPositionSec;
+            var preferHd = ${if (hdClarity) "true" else "false"};
             var isDisposed = false;
             var hasStartedPlaying = false;
             var pollTimerId = null;
@@ -4489,9 +4973,36 @@ private fun buildAdShieldedYouTubeHtml(
                 }
               } catch (e) { ytPlayer = null; }
             };
+            window.__setVideoFitMode = function(fillCrop) {
+              try {
+                if (document.body) {
+                  if (fillCrop) document.body.classList.add('fill-crop');
+                  else document.body.classList.remove('fill-crop');
+                }
+                if (ytPlayer && typeof ytPlayer.setSize === 'function') {
+                  ytPlayer.setSize(window.innerWidth || 640, window.innerHeight || 360);
+                }
+              } catch (e) {}
+            };
+            window.addEventListener('resize', function() {
+              try {
+                if (ytPlayer && typeof ytPlayer.setSize === 'function') {
+                  ytPlayer.setSize(window.innerWidth || 640, window.innerHeight || 360);
+                }
+              } catch (e) {}
+            });
             window.__setPlaybackParams = function(speed, a, b) {
               targetSpeed = speed; loopA = a; loopB = b;
               try { if (ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(speed); } catch (e) {}
+            };
+            window.__setHdClarity = function(hd) {
+              preferHd = !!hd;
+              if (preferHd && ytPlayer) {
+                try {
+                  if (ytPlayer.setPlaybackQualityRange) ytPlayer.setPlaybackQualityRange('hd720', 'hd1080');
+                  if (ytPlayer.setPlaybackQuality) ytPlayer.setPlaybackQuality('hd1080');
+                } catch (e) {}
+              }
             };
             window.__setAudioDuck = function(vol) {
               try {
@@ -4537,10 +5048,23 @@ private fun buildAdShieldedYouTubeHtml(
             function bindPlayer(frameId, ytHost) {
               try {
                 ytPlayer = new YT.Player(frameId, {
+                  width: '100%',
+                  height: '100%',
                   host: ytHost,
                   events: {
                     onReady: function(e) {
                       try {
+                        if (typeof e.target.setSize === 'function') {
+                          e.target.setSize(window.innerWidth || 640, window.innerHeight || 360);
+                        }
+                        if (preferHd) {
+                          if (typeof e.target.setPlaybackQualityRange === 'function') {
+                            e.target.setPlaybackQualityRange('hd720', 'hd1080');
+                          }
+                          if (typeof e.target.setPlaybackQuality === 'function') {
+                            e.target.setPlaybackQuality('hd1080');
+                          }
+                        }
                         e.target.setPlaybackRate(targetSpeed);
                         if (initialStartSec > 0 && e.target.seekTo) {
                           e.target.seekTo(initialStartSec, true);
@@ -4549,6 +5073,18 @@ private fun buildAdShieldedYouTubeHtml(
                       } catch (err) {}
                     },
                     onStateChange: function(e) {
+                      if (e.data === 1 || e.data === 3) {
+                        if (preferHd) {
+                          try {
+                            if (typeof e.target.setPlaybackQualityRange === 'function') {
+                              e.target.setPlaybackQualityRange('hd720', 'hd1080');
+                            }
+                            if (typeof e.target.setPlaybackQuality === 'function') {
+                              e.target.setPlaybackQuality('hd1080');
+                            }
+                          } catch (err) {}
+                        }
+                      }
                       if (e.data === 1) {
                         hasStartedPlaying = true;
                         if (stallWatchdogId !== null) {
@@ -4605,10 +5141,14 @@ private fun buildAdShieldedYouTubeHtml(
 private fun NativeDspMediaPlayer(
     media: MediaItem,
     safety: SafetySettings,
+    thermalGuard: ThermalGuardSnapshot = ThermalGuardSnapshot(),
     audioVolumePercent: Int,
     seekCommand: Pair<Long, Int>?,
     hideHud: Boolean = false,
+    isStreamLoading: Boolean = false,
+    streamStateFeedback: String = "",
     externalPlayPauseToggleTick: Long = 0L,
+    onToggleVideoFillCrop: () -> Unit = {},
     onTimeUpdate: (Int) -> Unit,
     onPlayStateChanged: (Boolean) -> Unit,
     onPreparedChanged: (Boolean) -> Unit = {},
@@ -4626,6 +5166,7 @@ private fun NativeDspMediaPlayer(
     val latestOnEnded by rememberUpdatedState(onEnded)
     val latestOnError by rememberUpdatedState(onError)
     val latestSafety by rememberUpdatedState(safety)
+    val latestThermalGuard by rememberUpdatedState(thermalGuard)
     val isAudioOnly = media.mimeType?.startsWith("audio/") == true
     var isImmersiveLandscape by remember { mutableStateOf(false) }
 
@@ -4682,6 +5223,7 @@ private fun NativeDspMediaPlayer(
     var noiseSuppressor by remember(media.id, dataSource) { mutableStateOf<NoiseSuppressor?>(null) }
     var isPrepared by remember(media.id, dataSource) { mutableStateOf(false) }
     var isPlaying by remember(media.id, dataSource) { mutableStateOf(false) }
+    var desiredPlayWhenReady by remember(media.id, dataSource) { mutableStateOf(true) }
     var isBuffering by remember(media.id, dataSource) { mutableStateOf(false) }
     var durationMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var positionMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
@@ -4689,6 +5231,8 @@ private fun NativeDspMediaPlayer(
     var isUserScrubbing by remember(media.id, dataSource) { mutableStateOf(false) }
     var seekGuardUntilMs by remember(media.id, dataSource) { mutableLongStateOf(0L) }
     var videoAspectRatio by remember(media.id, dataSource) { mutableFloatStateOf(0f) }
+    var videoWidthPx by remember(media.id, dataSource) { mutableIntStateOf(0) }
+    var videoHeightPx by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var appliedInitialSeek by remember(media.id, dataSource) { mutableStateOf(false) }
     // Preserves playback position seamlessly across mid-video mirror failovers
     var resumePositionMs by remember(media.id) { mutableStateOf(media.startPositionMs.coerceAtLeast(0L)) }
@@ -4716,12 +5260,13 @@ private fun NativeDspMediaPlayer(
     }
 
     fun toggleNativePlayPause() {
+        val nextDesired = !desiredPlayWhenReady
+        desiredPlayWhenReady = nextDesired
         val mp = player ?: return
         if (!isPrepared) return
-        val nextPlaying = !isPlaying
-        isPlaying = nextPlaying
+        isPlaying = nextDesired
         runCatching {
-            if (!nextPlaying) {
+            if (!nextDesired) {
                 mp.pause()
             } else {
                 mp.start()
@@ -4739,7 +5284,8 @@ private fun NativeDspMediaPlayer(
         }
     }
 
-    val faceBlurEngine = remember { FaceGenderBlurEngine() }
+    val appContext = LocalContext.current.applicationContext
+    val faceBlurEngine = remember(appContext) { FaceGenderBlurEngine(appContext) }
     DisposableEffect(faceBlurEngine) {
         onDispose { faceBlurEngine.close() }
     }
@@ -4781,7 +5327,7 @@ private fun NativeDspMediaPlayer(
                     onFaceScanResult(scanResult)
                 }
             }
-            delay(200L)
+            delay(latestThermalGuard.recommendedFaceScanIntervalMs)
         }
     }
 
@@ -4846,12 +5392,16 @@ private fun NativeDspMediaPlayer(
         mutableStateOf<PrebufferedHttpMediaDataSource?>(null)
     }
     val attemptedCandidateIndices = remember(media.id, candidateEntries) { mutableSetOf<Int>() }
+    var candidateRetryNonce by remember(media.id, candidateEntries) { mutableIntStateOf(0) }
+    var completedBatchCount by remember(media.id, candidateEntries) { mutableIntStateOf(0) }
+    var usedPrewarmedHead by remember(media.id, candidateEntries) { mutableStateOf(false) }
 
     fun advanceToNextUntestedCandidate(fallbackError: String) {
         val nextIdx = candidateEntries.indices.firstOrNull { it > candidateIdx && it !in attemptedCandidateIndices }
             ?: candidateEntries.indices.firstOrNull { it !in attemptedCandidateIndices }
-        if (nextIdx != null) {
+        if (nextIdx != null && completedBatchCount < 3) {
             candidateIdx = nextIdx
+            candidateRetryNonce += 1
         } else {
             latestOnError(fallbackError)
         }
@@ -4882,6 +5432,7 @@ private fun NativeDspMediaPlayer(
                     stalledTicks += 1
                     if (stalledTicks >= 34) {
                         stalledTicks = 0
+                        PrewarmedVideoHeadCache.invalidate(media.id)
                         val nextUntested = candidateEntries.indices.firstOrNull { it > candidateIdx && it !in attemptedCandidateIndices }
                             ?: candidateEntries.indices.firstOrNull { it !in attemptedCandidateIndices }
                         if (nextUntested != null) {
@@ -4889,6 +5440,7 @@ private fun NativeDspMediaPlayer(
                             isPrepared = false
                             isPlaying = false
                             candidateIdx = nextUntested
+                            candidateRetryNonce += 1
                             return@LaunchedEffect
                         }
                     }
@@ -4906,17 +5458,18 @@ private fun NativeDspMediaPlayer(
         }
     }
 
-    // Prepare timeout watchdog: never let MediaPlayer.prepareAsync() hang indefinitely on a slow/dead mirror
-    LaunchedEffect(media.id, dataSource, candidateIdx, isPrepared) {
+    // Prepare timeout watchdog: never let MediaPlayer.prepareAsync() hang on a slow/dead mirror
+    LaunchedEffect(media.id, dataSource, candidateIdx, candidateRetryNonce, isPrepared) {
         if (isPrepared || dataSource.isBlank()) return@LaunchedEffect
-        delay(7000L)
+        delay(3600L)
         if (!isPrepared) {
+            PrewarmedVideoHeadCache.invalidate(media.id)
             latestOnPreparedChanged(false)
             advanceToNextUntestedCandidate("Stream timed out. Tap Retry Stream or MP3 Audio.")
         }
     }
 
-    LaunchedEffect(media.id, dataSource, candidateIdx) {
+    LaunchedEffect(media.id, dataSource, candidateIdx, candidateRetryNonce) {
         latestOnPreparedChanged(false)
         if (dataSource.isBlank()) {
             latestOnError("No playable direct stream candidates available.")
@@ -4931,20 +5484,6 @@ private fun NativeDspMediaPlayer(
         var preparedPrebuffered: PrebufferedHttpMediaDataSource? = null
 
         if (isRemoteHttp) {
-            // Parallel race top 3 untested remote candidates on initial load so a dead/403 primary mirror never stalls startup
-            val batchIndices = if (candidateIdx == 0 && candidateEntries.size > 1) {
-                candidateEntries.indices
-                    .filter { it !in attemptedCandidateIndices }
-                    .filter {
-                        val u = candidateEntries[it].first
-                        u.startsWith("http://") || u.startsWith("https://")
-                    }
-                    .take(3)
-            } else {
-                listOf(candidateIdx)
-            }
-            batchIndices.forEach { attemptedCandidateIndices.add(it) }
-
             data class RaceWin(
                 val idx: Int,
                 val url: String,
@@ -4953,88 +5492,168 @@ private fun NativeDspMediaPlayer(
                 val preload: com.example.service.AudioHeadPreloadResult?
             )
 
-            val preloadCap = if (isAudioOnly) 192 * 1024 else AudioStreamPreloader.VIDEO_PRELOAD_BUFFER_BYTES
+            val preloadCap = if (isAudioOnly) 192 * 1024 else 64 * 1024
             fun needsChunkedProxyFor(candidateUrl: String): Boolean = isAudioOnly || (
                 candidateUrl.contains("/api/yt?action=proxy", ignoreCase = true) &&
                     !candidateUrl.contains("workers.dev", ignoreCase = true)
                 )
-            val winner: RaceWin? = withContext(Dispatchers.IO) {
-                if (batchIndices.size <= 1) {
-                    val u = resolvedUrl
-                    val ua = resolvedUa
-                    val isHls = u.contains(".m3u8", ignoreCase = true) || u.contains("mpegurl", ignoreCase = true)
-                    if (isHls) {
-                        val ok = runCatching {
-                            val req = Request.Builder()
-                                .url(u)
-                                .header("User-Agent", ua)
-                                .header("Accept", "*/*")
-                                .build()
-                            preloadHttpClient.newCall(req).execute().use { res ->
-                                if (!res.isSuccessful) return@use false
-                                val snippet = res.body?.string()?.take(256)?.trimStart().orEmpty()
-                                snippet.startsWith("#EXTM3U", ignoreCase = true)
-                            }
-                        }.getOrDefault(false)
-                        if (ok) RaceWin(candidateIdx, u, ua, true, null) else null
-                    } else {
-                        // Direct video streams hand off straight to MediaPlayer — use fast 1KB probe instead of downloading & discarding hundreds of KB!
-                        val probeBytes = if (needsChunkedProxyFor(u)) preloadCap else 1024
-                        val preload = AudioStreamPreloader.preloadHead(
-                            client = preloadHttpClient,
-                            url = u,
-                            userAgent = ua,
-                            preloadBytes = probeBytes,
-                            mediaId = media.id
-                        )
-                        if (preload.ok) RaceWin(candidateIdx, u, ua, false, preload) else null
+
+            // 0ms fast path: consume verified head from background PrewarmedVideoHeadCache only if it matches active candidates
+            var winner: RaceWin? = null
+            if (!isAudioOnly && !usedPrewarmedHead) {
+                val cachedHead = PrewarmedVideoHeadCache.get(media.id)
+                val matchesActiveCandidates = cachedHead != null && (
+                    candidateEntries.isEmpty() || candidateEntries.any { it.first == cachedHead.url }
+                )
+                if (cachedHead != null && matchesActiveCandidates) {
+                    usedPrewarmedHead = true
+                    val matchedIdx = candidateEntries.indexOfFirst { it.first == cachedHead.url }
+                    if (matchedIdx >= 0) {
+                        attemptedCandidateIndices.add(matchedIdx)
                     }
-                } else {
-                    coroutineScope {
-                        val deferredWinner = CompletableDeferred<RaceWin?>()
-                        val remaining = AtomicInteger(batchIndices.size)
-                        val jobs = batchIndices.map { idx ->
-                            launch(Dispatchers.IO) {
-                                val entry = candidateEntries[idx]
-                                val u = entry.first
-                                val ua = entry.second.ifBlank { candidateUserAgent }
-                                val isHls = u.contains(".m3u8", ignoreCase = true) || u.contains("mpegurl", ignoreCase = true)
-                                val hit: RaceWin? = if (isHls) {
-                                    val ok = runCatching {
-                                        val req = Request.Builder()
-                                            .url(u)
-                                            .header("User-Agent", ua)
-                                            .header("Accept", "*/*")
-                                            .build()
-                                        preloadHttpClient.newCall(req).execute().use { res ->
-                                            if (!res.isSuccessful) return@use false
-                                            val snippet = res.body?.string()?.take(256)?.trimStart().orEmpty()
-                                            snippet.startsWith("#EXTM3U", ignoreCase = true)
-                                        }
-                                    }.getOrDefault(false)
-                                    if (ok) RaceWin(idx, u, ua, true, null) else null
+                    winner = RaceWin(
+                        idx = matchedIdx.coerceAtLeast(0),
+                        url = cachedHead.url,
+                        ua = cachedHead.userAgent.ifBlank { candidateUserAgent },
+                        isHls = cachedHead.isHls,
+                        preload = cachedHead.preload
+                    )
+                }
+            }
+
+            if (winner == null) {
+                if (completedBatchCount >= 3) {
+                    latestOnError("Direct video stream unavailable (no login needed). Tap Retry Stream or MP3 Audio.")
+                    return@LaunchedEffect
+                }
+                // Always race up to 4 untested remote candidates in parallel batches so failover never crawls 1-by-1
+                val remainingHttpIndices = candidateEntries.indices
+                    .filter { it !in attemptedCandidateIndices }
+                    .filter {
+                        val u = candidateEntries[it].first
+                        u.startsWith("http://") || u.startsWith("https://")
+                    }
+                val batchIndices = when {
+                    remainingHttpIndices.isEmpty() -> emptyList()
+                    candidateIdx in remainingHttpIndices ->
+                        (listOf(candidateIdx) + remainingHttpIndices.filter { it != candidateIdx }).take(4)
+                    else -> remainingHttpIndices.take(4)
+                }
+                if (batchIndices.isEmpty()) {
+                    latestOnError("Direct video stream unavailable (no login needed). Tap Retry Stream or MP3 Audio.")
+                    return@LaunchedEffect
+                }
+                completedBatchCount += 1
+                batchIndices.forEach { attemptedCandidateIndices.add(it) }
+
+                winner = withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(1800L) {
+                        if (batchIndices.size == 1) {
+                            val idx = batchIndices.first()
+                            val entry = candidateEntries[idx]
+                            val u = entry.first
+                            val ua = entry.second.ifBlank { candidateUserAgent }
+                            val isHls = u.contains(".m3u8", ignoreCase = true) || u.contains("mpegurl", ignoreCase = true)
+                            if (isHls) {
+                                val ok = runCatching {
+                                    val req = Request.Builder()
+                                        .url(u)
+                                        .header("User-Agent", ua)
+                                        .header("Accept", "*/*")
+                                        .build()
+                                    preloadHttpClient.newCall(req).execute().use { res ->
+                                        if (!res.isSuccessful) return@use false
+                                        val snippet = res.body?.string()?.take(256)?.trimStart().orEmpty()
+                                        snippet.startsWith("#EXTM3U", ignoreCase = true)
+                                    }
+                                }.getOrDefault(false)
+                                if (ok) RaceWin(idx, u, ua, true, null) else null
+                            } else {
+                                val probeBytes = if (needsChunkedProxyFor(u)) {
+                                    preloadCap
                                 } else {
-                                    val probeBytes = if (needsChunkedProxyFor(u)) preloadCap else 1024
-                                    val preload = AudioStreamPreloader.preloadHead(
-                                        client = preloadHttpClient,
-                                        url = u,
-                                        userAgent = ua,
-                                        preloadBytes = probeBytes,
-                                        mediaId = media.id
+                                    maxOf(
+                                        AudioStreamPreloader.VIDEO_FAST_PROBE_BYTES,
+                                        AudioStreamPreloader.VIDEO_INSTANT_PROBE_BYTES
                                     )
-                                    if (preload.ok) RaceWin(idx, u, ua, false, preload) else null
                                 }
-                                if (hit != null) {
-                                    deferredWinner.complete(hit)
-                                } else if (remaining.decrementAndGet() <= 0) {
-                                    deferredWinner.complete(null)
+                                val preload = AudioStreamPreloader.preloadHeadCancellable(
+                                    client = preloadHttpClient,
+                                    url = u,
+                                    userAgent = ua,
+                                    preloadBytes = probeBytes,
+                                    mediaId = media.id
+                                )
+                                if (preload.ok) RaceWin(idx, u, ua, false, preload) else null
+                            }
+                        } else {
+                            coroutineScope {
+                                val deferredWinner = CompletableDeferred<RaceWin?>()
+                                val remaining = AtomicInteger(batchIndices.size)
+                                val jobs = batchIndices.map { idx ->
+                                    launch(Dispatchers.IO) {
+                                        val entry = candidateEntries[idx]
+                                        val u = entry.first
+                                        val ua = entry.second.ifBlank { candidateUserAgent }
+                                        val isHls = u.contains(".m3u8", ignoreCase = true) || u.contains("mpegurl", ignoreCase = true)
+                                        val hit: RaceWin? = if (isHls) {
+                                            val ok = runCatching {
+                                                val req = Request.Builder()
+                                                    .url(u)
+                                                    .header("User-Agent", ua)
+                                                    .header("Accept", "*/*")
+                                                    .build()
+                                                preloadHttpClient.newCall(req).execute().use { res ->
+                                                    if (!res.isSuccessful) return@use false
+                                                    val snippet = res.body?.string()?.take(256)?.trimStart().orEmpty()
+                                                    snippet.startsWith("#EXTM3U", ignoreCase = true)
+                                                }
+                                            }.getOrDefault(false)
+                                            if (ok) RaceWin(idx, u, ua, true, null) else null
+                                        } else {
+                                            val probeBytes = if (needsChunkedProxyFor(u)) {
+                                                preloadCap
+                                            } else {
+                                                maxOf(
+                                                    AudioStreamPreloader.VIDEO_FAST_PROBE_BYTES,
+                                                    AudioStreamPreloader.VIDEO_INSTANT_PROBE_BYTES
+                                                )
+                                            }
+                                            val preload = AudioStreamPreloader.preloadHeadCancellable(
+                                                client = preloadHttpClient,
+                                                url = u,
+                                                userAgent = ua,
+                                                preloadBytes = probeBytes,
+                                                mediaId = media.id
+                                            )
+                                            if (preload.ok) RaceWin(idx, u, ua, false, preload) else null
+                                        }
+                                        if (hit != null) {
+                                            deferredWinner.complete(hit)
+                                        } else if (remaining.decrementAndGet() <= 0) {
+                                            deferredWinner.complete(null)
+                                        }
+                                    }
+                                }
+                                try {
+                                    deferredWinner.await()
+                                } finally {
+                                    jobs.forEach { it.cancel() }
                                 }
                             }
                         }
-                        val res = deferredWinner.await()
-                        jobs.forEach { it.cancel() }
-                        res
                     }
+                }
+                if (winner != null && !isAudioOnly) {
+                    PrewarmedVideoHeadCache.put(
+                        PrewarmedVideoHeadEntry(
+                            videoId = media.id,
+                            url = winner.url,
+                            userAgent = winner.ua,
+                            isHls = winner.isHls,
+                            preload = winner.preload
+                        )
+                    )
                 }
             }
 
@@ -5047,21 +5666,20 @@ private fun NativeDspMediaPlayer(
             resolvedUrl = winner.url
             resolvedUa = winner.ua
             val preload = winner.preload
-            // Use custom Range DataSource ONLY for audio-only or Vercel serverless proxies (4.5MB response cap).
-            // For direct YouTube CDN, Cloudflare Edge, Piped, Invidious, and Cobalt video URLs, hand the verified
-            // URL straight to Android's native MediaPlayer HTTP ring-buffer for continuous, stutter-free playback!
+            // Serve ALL Range-capable pre-buffered HTTP MP4/audio streams through our RAM-backed OkHttp
+            // PrebufferedHttpMediaDataSource so MediaPlayer.prepareAsync() reads ftyp/moov at 0ms from RAM,
+            // streams sliding 1.5MB read-ahead windows in background, and avoids Stagefright HTTP (1/-1004) errors.
             val needsChunkedProxyDataSource = isAudioOnly || (
                 resolvedUrl.contains("/api/yt?action=proxy", ignoreCase = true) &&
                     !resolvedUrl.contains("workers.dev", ignoreCase = true)
                 )
-            if (
-                needsChunkedProxyDataSource &&
-                !winner.isHls &&
+            val canUsePrebufferedMp4 = !winner.isHls &&
                 preload != null &&
                 preload.headBytes.isNotEmpty() &&
                 preload.totalSize > 0L &&
-                preload.supportsRanges
-            ) {
+                preload.supportsRanges &&
+                (needsChunkedProxyDataSource || preload.headBytes.size >= 32 * 1024)
+            if (canUsePrebufferedMp4) {
                 preparedPrebuffered = PrebufferedHttpMediaDataSource(
                     client = preloadHttpClient,
                     url = resolvedUrl,
@@ -5107,6 +5725,8 @@ private fun NativeDspMediaPlayer(
             }
             setOnVideoSizeChangedListener { _, vw, vh ->
                 if (vw > 0 && vh > 0) {
+                    videoWidthPx = vw
+                    videoHeightPx = vh
                     videoAspectRatio = vw.toFloat() / vh.toFloat()
                     latestOnVideoSizeChanged(vw, vh)
                 }
@@ -5160,8 +5780,12 @@ private fun NativeDspMediaPlayer(
                     }
                 }
                 readyPlayer.setScreenOnWhilePlaying(!isAudioOnly)
-                readyPlayer.start()
-                isPlaying = true
+                if (desiredPlayWhenReady) {
+                    readyPlayer.start()
+                    isPlaying = true
+                } else {
+                    isPlaying = false
+                }
             }
             setOnCompletionListener {
                 isPlaying = false
@@ -5172,6 +5796,7 @@ private fun NativeDspMediaPlayer(
                 isPrepared = false
                 isPlaying = false
                 isBuffering = false
+                PrewarmedVideoHeadCache.invalidate(media.id)
                 latestOnPreparedChanged(false)
                 advanceToNextUntestedCandidate(
                     "Stream playback error ($what/$extra). Tap Retry Stream or MP3 Audio."
@@ -5196,6 +5821,7 @@ private fun NativeDspMediaPlayer(
                 }
                 preparedPrebuffered != null -> {
                     mp.setDataSource(preparedPrebuffered)
+                    preparedPrebuffered.startInitialPrefetch()
                 }
                 isRemoteHttp -> {
                     val lowerUrl = resolvedUrl.lowercase()
@@ -5221,6 +5847,7 @@ private fun NativeDspMediaPlayer(
             }
             mp.prepareAsync()
         }.onFailure { err ->
+            PrewarmedVideoHeadCache.invalidate(media.id)
             latestOnPreparedChanged(false)
             runCatching { preparedPrebuffered?.close() }
             if (activePrebufferedSource === preparedPrebuffered) activePrebufferedSource = null
@@ -5230,23 +5857,34 @@ private fun NativeDspMediaPlayer(
         }
     }
 
-    DisposableEffect(media.id, dataSource, candidateIdx) {
+    DisposableEffect(media.id, dataSource, candidateIdx, candidateRetryNonce) {
         onDispose {
             latestOnPreparedChanged(false)
-            runCatching { equalizer?.release() }
-            runCatching { enhancer?.release() }
-            runCatching { noiseSuppressor?.release() }
-            runCatching {
-                player?.setSurface(null)
-                if (player?.isPlaying == true) player?.stop()
-                player?.release()
-            }
-            runCatching { activePrebufferedSource?.close() }
+            val mpToRelease = player
+            val eqToRelease = equalizer
+            val enhToRelease = enhancer
+            val nsToRelease = noiseSuppressor
+            val dsToClose = activePrebufferedSource
             equalizer = null
             enhancer = null
             noiseSuppressor = null
             player = null
             activePrebufferedSource = null
+            // Instant 0ms UI mute & detach on main thread, then release native Stagefright codecs on background IO
+            runCatching {
+                mpToRelease?.setVolume(0f, 0f)
+                mpToRelease?.setSurface(null)
+            }
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                runCatching { dsToClose?.close() }
+                runCatching { eqToRelease?.release() }
+                runCatching { enhToRelease?.release() }
+                runCatching { nsToRelease?.release() }
+                runCatching {
+                    if (mpToRelease?.isPlaying == true) mpToRelease.stop()
+                    mpToRelease?.release()
+                }
+            }
         }
     }
 
@@ -5267,20 +5905,23 @@ private fun NativeDspMediaPlayer(
             )
         } else {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
-                val boxRatio =
-                    if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else (16f / 9f)
-                val vidModifier = if (videoAspectRatio > 0.01f) {
-                    if (videoAspectRatio > boxRatio) {
-                        Modifier.fillMaxWidth().aspectRatio(videoAspectRatio)
-                    } else {
-                        Modifier.fillMaxHeight().aspectRatio(
-                            videoAspectRatio,
-                            matchHeightConstraintsFirst = true
-                        )
-                    }
+                val transform = com.example.util.PlayerLayoutUtils.computeTextureViewportScale(
+                    containerWidth = maxWidth.value,
+                    containerHeight = maxHeight.value,
+                    videoWidth = videoWidthPx,
+                    videoHeight = videoHeightPx,
+                    fillCrop = safety.videoFillCrop
+                )
+                val vidModifier = if (transform.contentWidth > 0f && transform.contentHeight > 0f) {
+                    Modifier.requiredSize(
+                        width = transform.contentWidth.dp,
+                        height = transform.contentHeight.dp
+                    )
                 } else {
                     Modifier.fillMaxSize()
                 }
@@ -5564,12 +6205,17 @@ private fun NativeDspMediaPlayer(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.36f))
                     .then(
-                        if (!isAudioOnly && isPlaying) {
+                        if (!isAudioOnly && isPrepared) {
                             Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
-                                showHud = false
+                                if (isPlaying) {
+                                    showHud = false
+                                } else {
+                                    toggleNativePlayPause()
+                                    hudInteractionTick += 1
+                                }
                             }
                         } else {
                             Modifier
@@ -5580,7 +6226,11 @@ private fun NativeDspMediaPlayer(
                 @Suppress("UNUSED_EXPRESSION")
                 showQualityMenu
 
-                // Vanced Center Transport Row (Rewind 10s • Play/Pause • Forward 10s)
+                val isPlayButtonInFlight = !isPrepared || isBuffering || isStreamLoading
+                @Suppress("UNUSED_EXPRESSION")
+                streamStateFeedback
+
+                // Vanced Center Transport Row (Rewind 10s • Play/Pause with live spinner • Forward 10s)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
@@ -5608,30 +6258,65 @@ private fun NativeDspMediaPlayer(
                         )
                     }
 
+                    val showPauseIcon = if (isPrepared) {
+                        isPlaying && !isPlayButtonInFlight
+                    } else {
+                        desiredPlayWhenReady && !isPlayButtonInFlight
+                    }
                     IconButton(
                         onClick = {
                             toggleNativePlayPause()
                             hudInteractionTick += 1
                         },
-                        enabled = isPrepared,
+                        enabled = true,
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(58.dp)
                             .clip(CircleShape)
-                            .background(Color(0xAA000000))
+                            .background(Color(0xCC0D0E14))
+                            .border(
+                                width = if (isPlayButtonInFlight) 1.dp else 0.dp,
+                                color = if (isPlayButtonInFlight) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = CircleShape
+                            )
                             .testTag("native_player_play_pause_btn")
                     ) {
-                        Icon(
-                            imageVector = if (isPlaying) {
-                                Icons.Filled.Pause
-                            } else {
-                                Icons.Filled.PlayArrow
-                            },
-                            contentDescription = stringResource(
-                                if (isPlaying) R.string.cd_pause else R.string.cd_play
-                            ),
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isPlayButtonInFlight) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(50.dp),
+                                    strokeWidth = 2.8.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = Color.White.copy(alpha = 0.16f)
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showPauseIcon) {
+                                    Icons.Filled.Pause
+                                } else {
+                                    Icons.Filled.PlayArrow
+                                },
+                                contentDescription = if (isPlayButtonInFlight) {
+                                    stringResource(R.string.cd_loading_video_stream)
+                                } else {
+                                    stringResource(
+                                        if (showPauseIcon) R.string.cd_pause else R.string.cd_play
+                                    )
+                                },
+                                tint = if (isPlayButtonInFlight) {
+                                    Color.White.copy(alpha = 0.88f)
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(if (isPlayButtonInFlight) 26.dp else 34.dp)
+                            )
+                        }
                     }
 
                     IconButton(
@@ -5723,6 +6408,22 @@ private fun NativeDspMediaPlayer(
                     )
 
                     if (!isAudioOnly) {
+                        IconButton(
+                            onClick = onToggleVideoFillCrop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("native_player_fit_fill_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AspectRatio,
+                                contentDescription = stringResource(R.string.cd_toggle_video_fit_fill),
+                                tint = if (safety.videoFillCrop) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.White
+                                }
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val act = context as? Activity ?: return@IconButton

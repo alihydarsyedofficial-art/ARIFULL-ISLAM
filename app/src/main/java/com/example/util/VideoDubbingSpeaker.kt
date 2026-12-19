@@ -24,6 +24,9 @@ class VideoDubbingSpeaker(context: Context) {
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
+    private val _missingVoiceLanguage = MutableStateFlow<String?>(null)
+    val missingVoiceLanguage: StateFlow<String?> = _missingVoiceLanguage.asStateFlow()
+
     private val femaleVoiceHints = listOf(
         "female", "woman", "sfg", "sfb", "tpf", "bng-local", "ind-local", "network",
         "heera", "kalpana", "swara", "tanishaa", "lekha", "samantha", "victoria", "zira", "aria"
@@ -127,7 +130,12 @@ class VideoDubbingSpeaker(context: Context) {
                 val fallbackResult = engine.setLanguage(Locale(language.langCode))
                 if (fallbackResult == TextToSpeech.LANG_MISSING_DATA || fallbackResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                     Log.w(TAG, "TTS voice data missing for $localeVoiceKey, using default locale")
+                    _missingVoiceLanguage.value = "${language.label} (${language.langCode})"
+                } else {
+                    _missingVoiceLanguage.value = null
                 }
+            } else {
+                _missingVoiceLanguage.value = null
             }
             pickGenderVoice(engine, locale, normalizedGender)?.let { chosen ->
                 runCatching { engine.voice = chosen }
@@ -155,10 +163,40 @@ class VideoDubbingSpeaker(context: Context) {
         runCatching { tts?.stop() }
     }
 
+    fun clearMissingVoiceNotice() {
+        _missingVoiceLanguage.value = null
+    }
+
+    fun checkLanguageSupport(language: DubbingLanguage) {
+        val engine = tts ?: return
+        if (!isReady || language == DubbingLanguage.OFF) {
+            _missingVoiceLanguage.value = null
+            return
+        }
+        val locale = if (language.countryCode.isNotBlank()) {
+            Locale(language.langCode, language.countryCode)
+        } else {
+            Locale(language.langCode)
+        }
+        val status = runCatching { engine.isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val fallbackStatus = if (status < TextToSpeech.LANG_AVAILABLE) {
+            runCatching { engine.isLanguageAvailable(Locale(language.langCode)) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        } else {
+            status
+        }
+        _missingVoiceLanguage.value = if (fallbackStatus < TextToSpeech.LANG_AVAILABLE) {
+            "${language.label} (${language.langCode})"
+        } else {
+            null
+        }
+    }
+
     fun shutdown() {
         isReady = false
         activeUtteranceId = null
         _isSpeaking.value = false
+        _missingVoiceLanguage.value = null
         runCatching {
             tts?.setOnUtteranceProgressListener(null)
             tts?.stop()

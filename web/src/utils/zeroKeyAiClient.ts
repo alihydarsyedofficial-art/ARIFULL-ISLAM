@@ -68,6 +68,27 @@ export function getAiRotationCursor(): number {
   return rotationCursor;
 }
 
+export function clearAiProviderCooldowns(): number {
+  const count = routeCooldowns.size;
+  routeCooldowns.clear();
+  return count;
+}
+
+export function getAiCooldownSnapshot(): Array<{ routeId: string; remainingSec: number; failures: number }> {
+  const now = Date.now();
+  const out: Array<{ routeId: string; remainingSec: number; failures: number }> = [];
+  routeCooldowns.forEach((state, routeId) => {
+    if (state.cooldownUntilMs > now) {
+      out.push({
+        routeId,
+        remainingSec: Math.ceil((state.cooldownUntilMs - now) / 1000),
+        failures: state.consecutiveFailures,
+      });
+    }
+  });
+  return out;
+}
+
 async function callFirebaseGoogleAi(
   modelId: string,
   systemPrompt: string,

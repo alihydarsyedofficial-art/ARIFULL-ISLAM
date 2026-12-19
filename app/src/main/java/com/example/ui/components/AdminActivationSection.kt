@@ -1,0 +1,582 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.firebase.ActivationCodeRecord
+import com.example.firebase.ActivationCodeRules
+import com.example.firebase.ActivationRepository
+import com.example.firebase.AdminControllerRepository
+import com.example.firebase.TamperAlertRecord
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatLicenseDate(ms: Long): String {
+    if (ms <= 0L) return "Starts on 1st use"
+    return runCatching {
+        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(ms))
+    }.getOrDefault("Unknown")
+}
+
+/**
+ * Admin Studio tab for creating/managing Firebase activation codes (max devices, duration days)
+ * and monitoring tamper/reverse-engineering alerts with 1-tap permanent Device + IP banning.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdminActivationSection(
+    isMasterAdminSignedIn: Boolean,
+    activationRepo: ActivationRepository,
+    adminRepo: AdminControllerRepository,
+    onStatusMessage: (String) -> Unit,
+    onBanListChanged: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    var codes by remember { mutableStateOf<List<ActivationCodeRecord>>(emptyList()) }
+    var alerts by remember { mutableStateOf<List<TamperAlertRecord>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+
+    var labelInput by remember { mutableStateOf("") }
+    var maxDevicesInput by remember { mutableStateOf("1") }
+    var durationDaysInput by remember { mutableStateOf("30") }
+    var customCodeInput by remember { mutableStateOf("") }
+    var startImmediately by remember { mutableStateOf(false) }
+
+    fun refreshAll() {
+        if (!isMasterAdminSignedIn) return
+        isLoading = true
+        scope.launch {
+            val codesRes = activationRepo.listActivationCodes(80)
+            val alertsRes = activationRepo.fetchTamperAlerts(50)
+            codesRes.onSuccess { codes = it }
+                .onFailure { onStatusMessage(it.message ?: "Could not load activation codes.") }
+            alertsRes.onSuccess { alerts = it }
+                .onFailure { onStatusMessage(it.message ?: "Could not load tamper alerts.") }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(isMasterAdminSignedIn) {
+        if (isMasterAdminSignedIn) refreshAll()
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (!isMasterAdminSignedIn) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Sign in with the verified Firebase Master Admin Google account to create activation codes or view tamper alerts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            return@Column
+        }
+
+        // --- Create New Activation Code Card ---
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "Create Activation Code",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedTextField(
+                    value = labelInput,
+                    onValueChange = { labelInput = it.take(100) },
+                    label = { Text("Customer / Label") },
+                    placeholder = { Text("e.g. Rahim VIP License") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_code_label_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = maxDevicesInput,
+                        onValueChange = { maxDevicesInput = it.filter(Char::isDigit).take(3) },
+                        label = { Text("Max Devices") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_code_max_devices_input")
+                    )
+                    OutlinedTextField(
+                        value = durationDaysInput,
+                        onValueChange = { durationDaysInput = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Valid Days") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_code_days_input")
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(1, 2, 3, 5, 10).forEach { count ->
+                        FilterChip(
+                            selected = maxDevicesInput == count.toString(),
+                            onClick = { maxDevicesInput = count.toString() },
+                            label = { Text("$count dev") }
+                        )
+                    }
+                    listOf(7, 30, 90, 365).forEach { days ->
+                        FilterChip(
+                            selected = durationDaysInput == days.toString(),
+                            onClick = { durationDaysInput = days.toString() },
+                            label = { Text("${days}d") }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = customCodeInput,
+                    onValueChange = { customCodeInput = ActivationCodeRules.normalizeCode(it).take(32) },
+                    label = { Text("Custom Code (blank = auto generate)") },
+                    placeholder = { Text("TRK-ABCD-1234") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { customCodeInput = ActivationCodeRules.generateCode() },
+                            modifier = Modifier.testTag("admin_code_generate_random_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Generate random code")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_code_custom_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Start expiry countdown immediately",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = startImmediately,
+                        onCheckedChange = { startImmediately = it }
+                    )
+                }
+
+                Button(
+                    enabled = !isLoading,
+                    onClick = {
+                        val maxDev = (maxDevicesInput.toIntOrNull() ?: 1).coerceIn(1, 100)
+                        val days = (durationDaysInput.toIntOrNull() ?: 30).coerceIn(1, 3650)
+                        isLoading = true
+                        scope.launch {
+                            val res = activationRepo.createActivationCode(
+                                label = labelInput,
+                                maxDevices = maxDev,
+                                durationDays = days,
+                                customCode = customCodeInput,
+                                startExpiryImmediately = startImmediately
+                            )
+                            isLoading = false
+                            res.onSuccess { created ->
+                                clipboard.setText(AnnotatedString(created.code))
+                                onStatusMessage("Created & copied code: ${created.code} ($maxDev device(s), ${days}d)")
+                                labelInput = ""
+                                customCodeInput = ""
+                                refreshAll()
+                            }.onFailure { err ->
+                                onStatusMessage(err.message ?: "Failed to create activation code.")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("admin_code_create_btn")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Generate & Save Activation Code", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // --- Active Codes List ---
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Activation Codes (${codes.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedButton(
+                enabled = !isLoading,
+                onClick = { refreshAll() },
+                modifier = Modifier.testTag("admin_codes_refresh_btn")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Refresh", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        if (codes.isEmpty()) {
+            Text(
+                text = "No activation codes created yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            codes.forEach { rec ->
+                val isExpired = ActivationCodeRules.isExpired(rec.expiresAtMs, System.currentTimeMillis())
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_code_row_${rec.code}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rec.code,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (rec.active && !isExpired) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = rec.label.ifBlank { "License" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(rec.code))
+                                    onStatusMessage("Copied ${rec.code}")
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy activation code")
+                            }
+                            Switch(
+                                checked = rec.active,
+                                onCheckedChange = { newActive ->
+                                    scope.launch {
+                                        activationRepo.toggleActivationCode(rec.code, newActive)
+                                            .onSuccess {
+                                                onStatusMessage("${rec.code} ${if (newActive) "enabled" else "disabled"}.")
+                                                refreshAll()
+                                            }
+                                            .onFailure { onStatusMessage(it.message ?: "Failed to update code.") }
+                                    }
+                                }
+                            )
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        activationRepo.deleteActivationCode(rec.code)
+                                            .onSuccess {
+                                                onStatusMessage("Deleted ${rec.code}.")
+                                                refreshAll()
+                                            }
+                                            .onFailure { onStatusMessage(it.message ?: "Failed to delete code.") }
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.DeleteOutline,
+                                    contentDescription = "Delete activation code",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Devices, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Devices: ${rec.usedDeviceCount}/${rec.maxDevices}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "• ${rec.durationDays}d • Exp: ${if (isExpired) "EXPIRED" else formatLicenseDate(rec.expiresAtMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isExpired) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (rec.lastNickname.isNotBlank()) {
+                            Text(
+                                text = "Last user nickname: ${rec.lastNickname}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (rec.deviceHashes.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rec.deviceHashes.forEachIndexed { idx, devHash ->
+                                    val summaryParts = rec.deviceSummaries.getOrNull(idx)
+                                        ?.split("|")
+                                        ?.map { it.trim() }
+                                        .orEmpty()
+                                    val hint = when {
+                                        summaryParts.size >= 4 -> "${summaryParts[0]} • ${summaryParts[1].take(14)}"
+                                        summaryParts.isNotEmpty() && summaryParts[0].isNotBlank() -> summaryParts[0].take(18)
+                                        else -> devHash.take(10)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                activationRepo.revokeDeviceFromCode(rec.code, devHash)
+                                                    .onSuccess {
+                                                        onStatusMessage("Removed device $hint from ${rec.code}.")
+                                                        refreshAll()
+                                                    }
+                                                    .onFailure { onStatusMessage(it.message ?: "Could not remove device.") }
+                                            }
+                                        },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Revoke: ${hint.take(24)}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        // --- Tamper & Reverse-Engineering Alerts ---
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Text(
+                text = "Tamper / Modding Alerts (${alerts.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (alerts.isEmpty()) {
+            Text(
+                text = "No tamper or reverse-engineering alerts reported.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            alerts.forEach { alert ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .testTag("admin_tamper_alert_${alert.alertId}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = alert.reason,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        activationRepo.deleteTamperAlert(alert.alertId)
+                                            .onSuccess { refreshAll() }
+                                            .onFailure { onStatusMessage(it.message ?: "Could not delete alert.") }
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.DeleteOutline, contentDescription = "Dismiss tamper alert")
+                            }
+                        }
+                        Text(
+                            text = "${alert.deviceInfo.ifBlank { "Android device" }} • v${alert.appVersion}",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            text = "IP: ${alert.ipAddress} • Device ID: ${alert.deviceId.take(18)} • ${formatLicenseDate(alert.reportedAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (alert.detail.isNotBlank()) {
+                            Text(
+                                text = alert.detail,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    var blockedAny = false
+                                    if (alert.deviceId.isNotBlank()) {
+                                        adminRepo.banClient(
+                                            banType = "DEVICE",
+                                            targetValue = alert.deviceId,
+                                            reason = "Permanent block: ${alert.reason}",
+                                            deviceInfo = alert.deviceInfo
+                                        ).onSuccess { blockedAny = true }
+                                    }
+                                    if (alert.ipAddress.isNotBlank() && !alert.ipAddress.equals("unknown", ignoreCase = true)) {
+                                        adminRepo.banClient(
+                                            banType = "IP",
+                                            targetValue = alert.ipAddress,
+                                            reason = "Permanent IP block: ${alert.reason}",
+                                            deviceInfo = alert.deviceInfo
+                                        ).onSuccess { blockedAny = true }
+                                    }
+                                    if (blockedAny) {
+                                        onBanListChanged()
+                                        onStatusMessage("Permanently blocked device & IP (${alert.ipAddress}) until unblocked.")
+                                    } else {
+                                        onStatusMessage("Could not write ban entry. Verify Admin login.")
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_tamper_block_btn_${alert.alertId}")
+                        ) {
+                            Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Block Device + IP Permanently", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

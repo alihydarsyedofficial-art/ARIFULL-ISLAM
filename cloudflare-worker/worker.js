@@ -84,8 +84,11 @@ const UA_PROFILES = {
   ios: 'com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
   kids: 'com.google.android.apps.youtube.kids/10.10.2 (Linux; U; Android 14) gzip',
   tv: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+  tv_embedded: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
   web_safari:
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',
+  web_embedded:
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
   browser:
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
 };
@@ -126,6 +129,7 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
     if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
     if (STATIC_ALLOWED_ORIGIN_HOSTS.has(host)) return origin;
     if (host.startsWith('trick-a4if') && host.endsWith('.vercel.app')) return origin;
+    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return origin;
     if (host.endsWith('.run.app')) return origin;
     if (extraSet.has(host)) return origin;
   } catch {
@@ -196,18 +200,184 @@ function inferNormalizedAudioMime(targetUrl, upstreamContentType) {
   return ct.split(';')[0].trim() || 'application/octet-stream';
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500, externalSignal = null) {
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
-async function postEdgeInnerTubePlayer(videoId, spec, timeoutMs = 2800) {
-  const isNative = ['ANDROID_VR', 'ANDROID', 'IOS', 'ANDROID_TESTSUITE', 'ANDROID_CREATOR'].includes(spec.clientName);
+function isTrustedYouTubeCookieDomain(rawDomain) {
+  const cleaned = String(rawDomain || '').trim().replace(/^#HttpOnly_/i, '').toLowerCase();
+  if (!cleaned) return false;
+  const host = cleaned.startsWith('.') ? cleaned.slice(1) : cleaned;
+  return (
+    host === 'youtube.com' ||
+    host === 'www.youtube.com' ||
+    host === 'm.youtube.com' ||
+    host === 'music.youtube.com'
+  );
+}
+
+function decodeCookieBase64IfNeeded(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(trimmed.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
+function parseYouTubeCookieInput(rawInput, nowSec = Math.floor(Date.now() / 1000)) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) {
+    return {
+      cookieHeader: '',
+      cookies: {},
+      hasAuthCookies: false,
+      hasExpiredAuth: false,
+      cookieCount: 0,
+    };
+  }
+  const cookies = {};
+  let hasExpiredAuth = false;
+  const validNameRe = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  const authKeySet = new Set(['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID', 'LOGIN_INFO', 'SID']);
+  const lines = raw.split(/\r?\n/);
+  const looksLikeNetscape =
+    raw.startsWith('# Netscape') || lines.some((l) => !l.trim().startsWith('#') && l.split('\t').length >= 7);
+
+  if (looksLikeNetscape) {
+    for (const rawLine of lines) {
+      let line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('#HttpOnly_')) {
+        line = line.slice('#HttpOnly_'.length);
+      } else if (line.startsWith('#')) {
+        continue;
+      }
+      const parts = line.split('\t');
+      if (parts.length < 7) continue;
+      if (!isTrustedYouTubeCookieDomain(parts[0])) continue;
+      const exp = Number.parseInt(parts[4], 10);
+      const name = String(parts[5] || '').trim();
+      const val = String(parts[6] || '').replace(/[\r\n\t;]/g, '').trim();
+      if (!validNameRe.test(name) || !val) continue;
+      if (Number.isFinite(exp) && exp > 0 && exp < nowSec) {
+        if (authKeySet.has(name)) hasExpiredAuth = true;
+        continue;
+      }
+      cookies[name] = val;
+    }
+  } else {
+    const flattened = raw.replace(/^cookie:\s*/i, '').replace(/[\r\n]+/g, '; ');
+    for (const pair of flattened.split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) continue;
+      const name = pair.slice(0, idx).trim();
+      const val = pair.slice(idx + 1).replace(/[\r\n\t;]/g, '').trim();
+      if (!validNameRe.test(name) || !val) continue;
+      cookies[name] = val;
+    }
+  }
+
+  const count = Object.keys(cookies).length;
+  if (count === 0) {
+    return {
+      cookieHeader: '',
+      cookies: {},
+      hasAuthCookies: false,
+      hasExpiredAuth,
+      cookieCount: 0,
+    };
+  }
+  if (!cookies.SOCS) cookies.SOCS = 'CAI';
+  const cookieHeader = Object.entries(cookies)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+  const hasAuthCookies = Boolean(
+    (cookies.SAPISID || cookies['__Secure-1PAPISID'] || cookies['__Secure-3PAPISID']) &&
+      (cookies.SID || cookies['__Secure-1PSID'] || cookies['__Secure-3PSID'] || cookies.LOGIN_INFO),
+  );
+  return { cookieHeader, cookies, hasAuthCookies, hasExpiredAuth, cookieCount: count };
+}
+
+function resolveEdgeYouTubeCookies(env = {}) {
+  const raw =
+    env?.YOUTUBE_COOKIES_TXT ||
+    (env?.YOUTUBE_COOKIE_B64 ? decodeCookieBase64IfNeeded(env.YOUTUBE_COOKIE_B64) : '') ||
+    env?.YOUTUBE_COOKIE ||
+    env?.YT_COOKIE ||
+    '';
+  return parseYouTubeCookieInput(raw);
+}
+
+async function sha1HexEdge(input) {
+  const data = new TextEncoder().encode(String(input));
+  const digest = await crypto.subtle.digest('SHA-1', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function buildEdgeSapisidHashAuthHeader(
+  cookies,
+  origin = 'https://www.youtube.com',
+  nowSec = Math.floor(Date.now() / 1000),
+) {
+  if (!cookies || typeof cookies !== 'object') return '';
+  const parts = [];
+  const entries = [
+    ['SAPISIDHASH', cookies.SAPISID || cookies['__Secure-3PAPISID'] || ''],
+    ['SAPISID1PHASH', cookies['__Secure-1PAPISID'] || ''],
+    ['SAPISID3PHASH', cookies['__Secure-3PAPISID'] || ''],
+  ];
+  for (const [scheme, secret] of entries) {
+    if (!secret) continue;
+    try {
+      const hash = await sha1HexEdge(`${nowSec} ${secret} ${origin}`);
+      parts.push(`${scheme} ${nowSec}_${hash}`);
+    } catch {
+      // skip if Web Crypto unavailable
+    }
+  }
+  return parts.join(' ');
+}
+
+const NATIVE_EDGE_INNERTUBE_CLIENTS = new Set([
+  'ANDROID_VR',
+  'ANDROID',
+  'IOS',
+  'ANDROID_TESTSUITE',
+  'ANDROID_CREATOR',
+]);
+
+async function postEdgeInnerTubePlayer(
+  videoId,
+  spec,
+  timeoutMs = 2800,
+  externalSignal = null,
+  parsedCookies = null,
+) {
+  const isNative = NATIVE_EDGE_INNERTUBE_CLIENTS.has(spec.clientName);
   const clientObj = {
     clientName: spec.clientName,
     clientVersion: spec.clientVersion,
@@ -227,10 +397,22 @@ async function postEdgeInnerTubePlayer(videoId, spec, timeoutMs = 2800) {
     'X-YouTube-Client-Name': spec.clientId,
     'X-YouTube-Client-Version': spec.clientVersion,
   };
+  // Strictly send Web Cookie / SAPISIDHASH ONLY to Web/Embed/TV clients — never to native mobile clients
   if (!isNative) {
     headers.Origin = 'https://www.youtube.com';
     headers.Referer = 'https://www.youtube.com/';
-    headers.Cookie = 'SOCS=CAI; CONSENT=YES+cb';
+    headers.Cookie = parsedCookies?.cookieHeader || 'SOCS=CAI; CONSENT=YES+cb';
+    if (parsedCookies?.hasAuthCookies) {
+      const authHeader = await buildEdgeSapisidHashAuthHeader(
+        parsedCookies.cookies,
+        'https://www.youtube.com',
+      );
+      if (authHeader) {
+        headers.Authorization = authHeader;
+        headers['X-Origin'] = 'https://www.youtube.com';
+        headers['X-Goog-AuthUser'] = '0';
+      }
+    }
   }
   const cpnAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   let cpn = '';
@@ -258,6 +440,7 @@ async function postEdgeInnerTubePlayer(videoId, spec, timeoutMs = 2800) {
         body: JSON.stringify(reqPayload),
       },
       timeoutMs,
+      externalSignal,
     );
     if (!res.ok) return null;
     return await res.json();
@@ -308,10 +491,11 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     if (typeof url !== 'string' || !url.startsWith('https://') || seen.has(url)) return;
     seen.add(url);
     const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const isHls = cleanMime.includes('mpegurl') || url.toLowerCase().includes('.m3u8');
     const h = Number(heightPx) || 0;
     const item = {
       url,
-      proxyUrl: buildProxyPath(url, uaKey),
+      proxyUrl: isHls ? '' : buildProxyPath(url, uaKey),
       mimeType: cleanMime || (isAudio ? 'audio/mp4' : 'video/mp4'),
       heightPx: h,
       bitrate: Number(bitrate) || 0,
@@ -322,11 +506,35 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     else videoCandidates.push(item);
   };
 
+  const adaptiveVideoCandidates = [];
+  const adaptiveVideoSeen = new Set();
+  const cipheredFormats = [];
+  let requiresCipherCount = 0;
+  let cipherSolvedCount = 0;
+  let dashManifestUrl = '';
+
   const ingestStreamingData = (sd, uaKey) => {
     if (!sd || typeof sd !== 'object') return;
+    if (!dashManifestUrl && typeof sd.dashManifestUrl === 'string' && sd.dashManifestUrl.startsWith('https://')) {
+      dashManifestUrl = sd.dashManifestUrl;
+    }
     const formats = Array.isArray(sd.formats) ? [...sd.formats] : [];
     formats.sort((a, b) => (Number(b?.height) || 0) - (Number(a?.height) || 0));
     for (const f of formats) {
+      if (!f?.url && (f?.signatureCipher || f?.cipher)) {
+        requiresCipherCount += 1;
+        cipheredFormats.push({
+          rawCipher: String(f.signatureCipher || f.cipher),
+          mimeType: String(f.mimeType || 'video/mp4'),
+          height: Number(f.height) || 0,
+          qualityLabel: String(f.qualityLabel || ''),
+          uaKey,
+          bitrate: Number(f.bitrate || f.averageBitrate || 0),
+          fps: Number(f.fps) || 30,
+          isAdaptive: false,
+        });
+        continue;
+      }
       if (f?.url && String(f.mimeType || '').startsWith('video/')) {
         add(f.url, f.mimeType, false, f.height, f.qualityLabel, uaKey, f.bitrate || f.averageBitrate || 0);
       }
@@ -335,6 +543,41 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     adaptive.sort(
       (a, b) => (Number(b?.bitrate || b?.averageBitrate) || 0) - (Number(a?.bitrate || a?.averageBitrate) || 0),
     );
+    for (const f of adaptive) {
+      if (!f?.url && (f?.signatureCipher || f?.cipher)) {
+        requiresCipherCount += 1;
+        cipheredFormats.push({
+          rawCipher: String(f.signatureCipher || f.cipher),
+          mimeType: String(f.mimeType || ''),
+          height: Number(f.height) || 0,
+          qualityLabel: String(f.qualityLabel || f.audioQuality || ''),
+          uaKey,
+          bitrate: Number(f.bitrate || f.averageBitrate || 0),
+          fps: Number(f.fps) || 30,
+          isAdaptive: true,
+        });
+        continue;
+      }
+      const mimeStr = String(f?.mimeType || '');
+      if (f?.url && mimeStr.startsWith('video/')) {
+        const cleanMime = mimeStr.split(';')[0].trim().toLowerCase();
+        const h = Number(f.height) || 0;
+        if (h >= 360 && !adaptiveVideoSeen.has(f.url)) {
+          adaptiveVideoSeen.add(f.url);
+          adaptiveVideoCandidates.push({
+            url: f.url,
+            proxyUrl: buildProxyPath(f.url, uaKey),
+            mimeType: cleanMime || 'video/mp4',
+            codecs: mimeStr.includes('codecs=') ? mimeStr.split('codecs=')[1].replace(/["']/g, '').trim() : '',
+            heightPx: h,
+            bitrate: Number(f.bitrate || f.averageBitrate || 0),
+            fps: Number(f.fps) || 30,
+            qualityLabel: f.qualityLabel || `${h}p HD`,
+            uaKey,
+          });
+        }
+      }
+    }
     for (const f of adaptive) {
       if (f?.url && String(f.mimeType || '').startsWith('audio/mp4')) {
         add(f.url, f.mimeType, true, 0, f.audioQuality || 'M4A', uaKey, f.bitrate || f.averageBitrate || 0);
@@ -353,7 +596,7 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
   const hasProgressiveVideo = () =>
     videoCandidates.some((c) => !String(c.mimeType || '').includes('mpegurl'));
 
-  // Layer 1 + Layer 2: Race active 2026 InnerTube clients (ANDROID_VR, IOS, ANDROID, TVHTML5, WEB Safari) in parallel from Cloudflare Edge
+  // Layer 1 + Layer 2: Race active 2026 InnerTube Tier 1 + Tier 2 Embed/TestSuite unblockers from Cloudflare Edge
   const edgeInnerTubeSpecs = [
     {
       clientName: 'ANDROID_VR',
@@ -388,6 +631,30 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
       extraClientFields: { osName: 'Android', osVersion: '14', androidSdkVersion: 34 },
     },
     {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientId: '85',
+      clientVersion: '2.0',
+      userAgent: UA_PROFILES.tv_embedded,
+      uaKey: 'tv_embedded',
+      extraClientFields: { clientScreen: 'EMBED' },
+    },
+    {
+      clientName: 'WEB_EMBEDDED_PLAYER',
+      clientId: '56',
+      clientVersion: '1.20260401.01.00',
+      userAgent: UA_PROFILES.web_embedded,
+      uaKey: 'web_embedded',
+      extraClientFields: { clientScreen: 'EMBED' },
+    },
+    {
+      clientName: 'ANDROID_TESTSUITE',
+      clientId: '30',
+      clientVersion: '1.9',
+      userAgent: UA_PROFILES.android,
+      uaKey: 'android',
+      extraClientFields: { osName: 'Android', osVersion: '14', androidSdkVersion: 34 },
+    },
+    {
       clientName: 'TVHTML5',
       clientId: '7',
       clientVersion: '7.20250923.13.00',
@@ -405,24 +672,79 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     },
   ];
 
-  const tier1Results = await Promise.allSettled(
-    edgeInnerTubeSpecs.map(async (spec) => ({
-      uaKey: spec.uaKey,
-      data: await postEdgeInnerTubePlayer(videoId, spec, 3400),
-    })),
-  );
-  for (const r of tier1Results) {
-    if (r.status === 'fulfilled' && r.value?.data?.streamingData) {
-      ingestStreamingData(r.value.data.streamingData, r.value.uaKey);
-    }
-  }
+  // Early-exit parallel race helper: resolves immediately (+ 240ms quality grace) once progressive video + audio arrive
+  const raceWithEarlyExit = (tasks, isSatisfied, graceMs = 240, maxWaitMs = 3400, onFinish = null) =>
+    new Promise((resolve) => {
+      if (!tasks.length) return resolve();
+      let done = false;
+      let remaining = tasks.length;
+      let graceTimer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        clearTimeout(hardTimer);
+        if (typeof onFinish === 'function') {
+          try {
+            onFinish();
+          } catch {
+            // ignore
+          }
+        }
+        resolve();
+      };
+      const hardTimer = setTimeout(finish, maxWaitMs);
+      for (const task of tasks) {
+        Promise.resolve(task)
+          .catch(() => null)
+          .finally(() => {
+            remaining -= 1;
+            if (!done && isSatisfied() && !graceTimer) {
+              graceTimer = setTimeout(finish, graceMs);
+            }
+            if (remaining <= 0) finish();
+          });
+      }
+    });
 
-  // Layer 3 & Layer 4: Piped + Invidious parallel race directly from Cloudflare Edge if progressive video or audio missing
+  let loginRequiredHits = 0;
+  const parsedEdgeCookies = resolveEdgeYouTubeCookies(env);
+  const innerTubeAbort = new AbortController();
+  await raceWithEarlyExit(
+    edgeInnerTubeSpecs.map(async (spec) => {
+      const data = await postEdgeInnerTubePlayer(
+        videoId,
+        spec,
+        3000,
+        innerTubeAbort.signal,
+        parsedEdgeCookies,
+      );
+      const pStatus = String(data?.playabilityStatus?.status || '').toUpperCase();
+      if (pStatus === 'LOGIN_REQUIRED') {
+        loginRequiredHits += 1;
+      }
+      if (data?.streamingData) {
+        ingestStreamingData(data.streamingData, spec.uaKey);
+      }
+    }),
+    () => hasProgressiveVideo() && audioCandidates.length > 0,
+    240,
+    3300,
+    () => innerTubeAbort.abort(),
+  );
+
+  // Layer 3 & Layer 4: Piped + Invidious parallel early-exit race if progressive video or audio missing
   if (!hasProgressiveVideo() || !audioCandidates.length) {
+    const mirrorAbort = new AbortController();
     const mirrorPromises = [
-      ...PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+      ...PIPED_INSTANCES.slice(0, 4).map(async (base) => {
         try {
-          const res = await fetchWithTimeout(`${base}/streams/${videoId}`, { headers: { Accept: 'application/json' } }, 2400);
+          const res = await fetchWithTimeout(
+            `${base}/streams/${videoId}`,
+            { headers: { Accept: 'application/json' } },
+            2400,
+            mirrorAbort.signal,
+          );
           if (!res.ok) return;
           const json = await res.json();
           for (const s of json?.videoStreams || []) {
@@ -445,9 +767,14 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
           // skip failed mirror
         }
       }),
-      ...INVIDIOUS_INSTANCES.slice(0, 3).map(async (base) => {
+      ...INVIDIOUS_INSTANCES.slice(0, 4).map(async (base) => {
         try {
-          const res = await fetchWithTimeout(`${base}/api/v1/videos/${videoId}`, { headers: { Accept: 'application/json' } }, 2400);
+          const res = await fetchWithTimeout(
+            `${base}/api/v1/videos/${videoId}`,
+            { headers: { Accept: 'application/json' } },
+            2400,
+            mirrorAbort.signal,
+          );
           if (!res.ok) return;
           const json = await res.json();
           for (const s of json?.formatStreams || []) {
@@ -468,7 +795,13 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
         }
       }),
     ];
-    await Promise.allSettled(mirrorPromises);
+    await raceWithEarlyExit(
+      mirrorPromises,
+      () => hasProgressiveVideo() && audioCandidates.length > 0,
+      220,
+      2500,
+      () => mirrorAbort.abort(),
+    );
   }
 
   // Layer 5: Vercel Origin API backup if Cloudflare Edge mirrors returned empty
@@ -492,6 +825,46 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     }
   }
 
+  // Zero-eval safe signatureCipher recovery on Cloudflare Edge
+  if (cipheredFormats.length > 0 && (!hasProgressiveVideo() || !audioCandidates.length)) {
+    try {
+      const ops = await fetchCachedEdgeSigOps(videoId);
+      if (ops.length > 0) {
+        for (const cf of cipheredFormats) {
+          const solvedUrl = decipherEdgeCipherUrl(cf.rawCipher, ops);
+          if (!solvedUrl) continue;
+          cipherSolvedCount += 1;
+          const mimeStr = cf.mimeType || '';
+          if (mimeStr.startsWith('video/')) {
+            if (!cf.isAdaptive) {
+              add(solvedUrl, mimeStr, false, cf.height, cf.qualityLabel, cf.uaKey, cf.bitrate);
+            } else if (cf.height >= 360 && !adaptiveVideoSeen.has(solvedUrl)) {
+              adaptiveVideoSeen.add(solvedUrl);
+              const cleanMime = mimeStr.split(';')[0].trim().toLowerCase();
+              adaptiveVideoCandidates.push({
+                url: solvedUrl,
+                proxyUrl: buildProxyPath(solvedUrl, cf.uaKey),
+                mimeType: cleanMime || 'video/mp4',
+                codecs: mimeStr.includes('codecs=')
+                  ? mimeStr.split('codecs=')[1].replace(/["']/g, '').trim()
+                  : '',
+                heightPx: cf.height,
+                bitrate: cf.bitrate,
+                fps: cf.fps || 30,
+                qualityLabel: cf.qualityLabel || `${cf.height}p HD`,
+                uaKey: cf.uaKey,
+              });
+            }
+          } else if (mimeStr.startsWith('audio/')) {
+            add(solvedUrl, mimeStr, true, 0, cf.qualityLabel || 'M4A', cf.uaKey, cf.bitrate);
+          }
+        }
+      }
+    } catch {
+      // Safe fallback
+    }
+  }
+
   videoCandidates.sort((a, b) => {
     const aHls = a.mimeType.includes('mpegurl') ? 1 : 0;
     const bHls = b.mimeType.includes('mpegurl') ? 1 : 0;
@@ -505,14 +878,32 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     return (b.bitrate || 0) - (a.bitrate || 0);
   });
 
+  adaptiveVideoCandidates.sort((a, b) => {
+    const aMp4 = a.mimeType.includes('mp4') ? 0 : 1;
+    const bMp4 = b.mimeType.includes('mp4') ? 0 : 1;
+    const aH264 = a.codecs.includes('avc1') ? 0 : 1;
+    const bH264 = b.codecs.includes('avc1') ? 0 : 1;
+    if (aMp4 !== bMp4) return aMp4 - bMp4;
+    if (aH264 !== bH264) return aH264 - bH264;
+    return (b.heightPx || 0) - (a.heightPx || 0);
+  });
+
   const payload = {
     ok: Boolean(videoCandidates.length || audioCandidates.length),
     edgeExtracted: true,
+    youtubeCookieConfigured: parsedEdgeCookies.cookieCount > 0,
+    youtubeCookieExpired: parsedEdgeCookies.hasExpiredAuth,
+    requiresCipherCount,
+    cipherSolvedCount,
+    dashManifestUrl: dashManifestUrl || null,
+    isLive: Boolean(videoCandidates.some((c) => c.mimeType.includes('mpegurl')) && !hasProgressiveVideo()),
+    botBlocked: Boolean(loginRequiredHits >= 3 && !videoCandidates.length && !audioCandidates.length),
     colo,
     streamUrl: videoCandidates[0]?.url || null,
     audioUrl: audioCandidates[0]?.url || null,
     videoCandidates,
     audioCandidates,
+    adaptiveVideoCandidates: adaptiveVideoCandidates.slice(0, 8),
   };
 
   const response = new Response(JSON.stringify(payload), {
@@ -717,6 +1108,709 @@ async function handleDirectEdgeProxy(request, reqUrl, colo) {
   }
 }
 
+function formatEdgeDuration(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (!s) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function formatEdgeViews(views) {
+  const v = Math.max(0, Number(views) || 0);
+  if (!v) return '';
+  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B views`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, '')}M views`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, '')}K views`;
+  return `${v} views`;
+}
+
+function extractEdgeVideoIdFromUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const match = s.match(/(?:v=|\/shorts\/|\/watch\/|\/vi\/)([a-zA-Z0-9_-]{11})/);
+  if (match) return match[1];
+  return VIDEO_ID_REGEX.test(s) ? s : '';
+}
+
+function normalizePipedEdgeItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const obj of rawItems) {
+    if (!obj || typeof obj !== 'object') continue;
+    const id = extractEdgeVideoIdFromUrl(obj.url || obj.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const durationSec = Math.max(0, Number(obj.duration) || 0);
+    const viewsCount = Math.max(0, Number(obj.views) || 0);
+    const isShort = Boolean(obj.isShort) || (durationSec > 0 && durationSec <= 65 && /#shorts?\b/i.test(String(obj.title || '')));
+    out.push({
+      id,
+      title: String(obj.title || 'Untitled Video'),
+      channel: String(obj.uploaderName || 'YouTube'),
+      thumbnailUrl:
+        typeof obj.thumbnail === 'string' && obj.thumbnail.startsWith('https://')
+          ? obj.thumbnail
+          : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      durationSec,
+      durationText: isShort && !durationSec ? 'SHORTS' : formatEdgeDuration(durationSec),
+      viewsText: formatEdgeViews(viewsCount),
+      viewsCount,
+      uploadedTimestamp: Number(obj.uploaded) > 0 ? Number(obj.uploaded) : 0,
+      source: 'YOUTUBE',
+      isShort,
+      isVerifiedChannel: Boolean(obj.uploaderVerified),
+    });
+  }
+  return out;
+}
+
+function normalizeInvidiousEdgeItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const obj of rawItems) {
+    if (!obj || typeof obj !== 'object') continue;
+    const id = String(obj.videoId || '').trim();
+    if (!VIDEO_ID_REGEX.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const durationSec = Math.max(0, Number(obj.lengthSeconds) || 0);
+    const viewsCount = Math.max(0, Number(obj.viewCount) || 0);
+    out.push({
+      id,
+      title: String(obj.title || 'Untitled Video'),
+      channel: String(obj.author || 'YouTube'),
+      thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      durationSec,
+      durationText: formatEdgeDuration(durationSec),
+      viewsText: formatEdgeViews(viewsCount),
+      viewsCount,
+      uploadedTimestamp: Number(obj.published) > 0 ? Number(obj.published) * 1000 : 0,
+      source: 'YOUTUBE',
+      isShort: false,
+      isVerifiedChannel: Boolean(obj.authorVerified),
+    });
+  }
+  return out;
+}
+
+async function handleEdgeFeedFallback(action, reqUrl, colo) {
+  if (action === 'suggest') {
+    const q = String(reqUrl.searchParams.get('q') || '').trim();
+    if (!q) {
+      return new Response(JSON.stringify({ ok: true, suggestions: [], source: 'cf-edge-suggest' }), {
+        status: 200,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+      });
+    }
+    try {
+      const res = await fetchWithTimeout(
+        `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(q)}`,
+        { headers: { Accept: 'application/json' } },
+        2800,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const suggestions = Array.isArray(data?.[1]) ? data[1].map((s) => String(s)).filter(Boolean).slice(0, 10) : [];
+        return new Response(JSON.stringify({ ok: true, suggestions, source: 'cf-edge-suggest' }), {
+          status: 200,
+          headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+        });
+      }
+    } catch {
+      // fall through
+    }
+    return null;
+  }
+
+  const gl = String(reqUrl.searchParams.get('gl') || 'BD').trim().toUpperCase().slice(0, 2) || 'BD';
+  if (action === 'trending') {
+    for (const base of PIPED_INSTANCES.slice(0, 3)) {
+      try {
+        const res = await fetchWithTimeout(`${base}/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
+        if (!res.ok) continue;
+        const items = normalizePipedEdgeItems(await res.json());
+        if (items.length) {
+          return new Response(
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
+            {
+              status: 200,
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
+            },
+          );
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    for (const base of INVIDIOUS_INSTANCES.slice(0, 3)) {
+      try {
+        const res = await fetchWithTimeout(`${base}/api/v1/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
+        if (!res.ok) continue;
+        const items = normalizeInvidiousEdgeItems(await res.json());
+        if (items.length) {
+          return new Response(
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
+            {
+              status: 200,
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
+            },
+          );
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    return null;
+  }
+
+  if (action === 'search') {
+    const q = String(reqUrl.searchParams.get('q') || '').trim();
+    if (!q) return null;
+    for (const base of PIPED_INSTANCES.slice(0, 3)) {
+      try {
+        const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, { headers: { Accept: 'application/json' } }, 3400);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const items = normalizePipedEdgeItems(json?.items);
+        if (items.length) {
+          return new Response(
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
+            {
+              status: 200,
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
+            },
+          );
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    for (const base of INVIDIOUS_INSTANCES.slice(0, 3)) {
+      try {
+        const res = await fetchWithTimeout(`${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video`, { headers: { Accept: 'application/json' } }, 3400);
+        if (!res.ok) continue;
+        const items = normalizeInvidiousEdgeItems(await res.json());
+        if (items.length) {
+          return new Response(
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
+            {
+              status: 200,
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
+            },
+          );
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    return null;
+  }
+
+  if (action === 'related') {
+    const v = String(reqUrl.searchParams.get('v') || '').trim();
+    if (!VIDEO_ID_REGEX.test(v)) return null;
+    for (const base of PIPED_INSTANCES.slice(0, 3)) {
+      try {
+        const res = await fetchWithTimeout(`${base}/streams/${v}`, { headers: { Accept: 'application/json' } }, 3000);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const items = normalizePipedEdgeItems(json?.relatedStreams);
+        if (items.length) {
+          return new Response(
+            JSON.stringify({ ok: true, items, continuation: '', source: 'cf-edge-piped', colo }),
+            {
+              status: 200,
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=60, s-maxage=120',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
+            },
+          );
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    return null;
+  }
+
+  if (action === 'health') {
+    const withProbe = reqUrl.searchParams.get('probe') === '1';
+    const pipedTargets = PIPED_INSTANCES.slice(0, 3);
+    const invidiousTargets = INVIDIOUS_INSTANCES.slice(0, 3);
+    const endpoints = [];
+
+    if (withProbe) {
+      const probeUrls = [
+        ...pipedTargets.map((base) => ({ key: base.replace(/^https:\/\//, ''), kind: 'piped', probeUrl: `${base}/trending?region=US` })),
+        ...invidiousTargets.map((base) => ({ key: base.replace(/^https:\/\//, ''), kind: 'invidious', probeUrl: `${base}/api/v1/trending?region=US` })),
+      ];
+      const settled = await Promise.all(
+        probeUrls.map(async (entry) => {
+          const t0 = Date.now();
+          try {
+            const r = await fetchWithTimeout(entry.probeUrl, { method: 'HEAD' }, 2600);
+            const ms = Math.max(1, Date.now() - t0);
+            const ok = r.ok || r.status === 405;
+            return {
+              key: entry.key,
+              kind: entry.kind,
+              okCount: ok ? 1 : 0,
+              failCount: ok ? 0 : 1,
+              avgLatencyMs: ms,
+              coolingDown: !ok,
+              cooldownRemainingSec: ok ? 0 : 30,
+              lastError: ok ? '' : `HTTP ${r.status}`,
+            };
+          } catch (err) {
+            const ms = Math.max(1, Date.now() - t0);
+            return {
+              key: entry.key,
+              kind: entry.kind,
+              okCount: 0,
+              failCount: 1,
+              avgLatencyMs: ms,
+              coolingDown: true,
+              cooldownRemainingSec: 30,
+              lastError: err instanceof Error ? err.message : 'Unreachable',
+            };
+          }
+        }),
+      );
+      endpoints.push(...settled);
+    } else {
+      pipedTargets.forEach((base) =>
+        endpoints.push({
+          key: base.replace(/^https:\/\//, ''),
+          kind: 'piped',
+          okCount: 1,
+          failCount: 0,
+          avgLatencyMs: 0,
+          coolingDown: false,
+          cooldownRemainingSec: 0,
+          lastError: '',
+        }),
+      );
+      invidiousTargets.forEach((base) =>
+        endpoints.push({
+          key: base.replace(/^https:\/\//, ''),
+          kind: 'invidious',
+          okCount: 1,
+          failCount: 0,
+          avgLatencyMs: 0,
+          coolingDown: false,
+          cooldownRemainingSec: 0,
+          lastError: '',
+        }),
+      );
+    }
+
+    const healthyCount = endpoints.filter((e) => !e.coolingDown).length;
+    const coolingCount = endpoints.length - healthyCount;
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        source: 'cf-edge-health',
+        edge: 'cloudflare',
+        version: '2.2',
+        colo,
+        ts: Date.now(),
+        totals: {
+          piped: PIPED_INSTANCES.length,
+          invidious: INVIDIOUS_INSTANCES.length,
+          cobalt: 0,
+          trackedEndpoints: endpoints.length,
+          healthyEndpoints: healthyCount,
+          coolingDownEndpoints: coolingCount,
+          youtubeDataApiConfigured: false,
+          streamCacheEntries: 0,
+          feedCacheEntries: 0,
+        },
+        endpoints,
+      }),
+      {
+        status: 200,
+        headers: corsHeaders({
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Edge-Colo': colo,
+          'X-Worker-Version': '2.2',
+          'X-Edge-Cache': 'CF-EDGE-HEALTH',
+        }),
+      },
+    );
+  }
+
+  return null;
+}
+
+async function handleDirectEdgeCaptions(request, reqUrl, colo) {
+  const videoId = String(reqUrl.searchParams.get('v') || '').trim();
+  if (!VIDEO_ID_REGEX.test(videoId)) {
+    return new Response(JSON.stringify({ ok: false, cues: [], error: 'Invalid video ID.' }), {
+      status: 400,
+      headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+    });
+  }
+
+  const captionSpec = {
+    clientName: 'ANDROID',
+    clientVersion: '20.10.38',
+    clientId: '3',
+    userAgent: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+    extraClientFields: { osName: 'Android', osVersion: '14', androidSdkVersion: 34 },
+  };
+  const playerJson = await postEdgeInnerTubePlayer(videoId, captionSpec, 3500);
+  const tracks = playerJson?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+  if (!Array.isArray(tracks) || tracks.length === 0) {
+    return new Response(
+      JSON.stringify({ ok: true, videoId, isSyncedCaptions: false, noCaptions: true, cues: [], lang: '' }),
+      {
+        status: 200,
+        headers: corsHeaders({
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=180',
+          'X-Edge-Colo': colo,
+          'X-Edge-Cache': 'CF-EDGE-CAPTIONS',
+        }),
+      },
+    );
+  }
+
+  const chosen =
+    tracks.find((t) => /^en(-|$)/i.test(String(t?.languageCode || ''))) ||
+    tracks.find((t) => t?.kind !== 'asr') ||
+    tracks[0];
+  const baseUrl = String(chosen?.baseUrl || '').trim();
+  if (!baseUrl.startsWith('https://')) {
+    return new Response(
+      JSON.stringify({ ok: true, videoId, isSyncedCaptions: false, noCaptions: true, cues: [], lang: '' }),
+      {
+        status: 200,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      },
+    );
+  }
+
+  const jsonUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}fmt=json3`;
+  const cues = [];
+  try {
+    const capRes = await fetchWithTimeout(jsonUrl, { method: 'GET' }, 3500);
+    if (capRes.ok) {
+      const data = await capRes.json();
+      const events = Array.isArray(data?.events) ? data.events : [];
+      for (const ev of events) {
+        if (!Array.isArray(ev?.segs)) continue;
+        const text = ev.segs
+          .map((s) => String(s?.utf8 || ''))
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!text) continue;
+        const startSec = Math.max(0, (Number(ev.tStartMs) || 0) / 1000);
+        const durSec = Math.max(1, (Number(ev.dDurationMs) || 3000) / 1000);
+        cues.push({ startSec, endSec: startSec + durSec, text });
+        if (cues.length >= 240) break;
+      }
+    }
+  } catch {
+    // fall through with empty cues
+  }
+
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      videoId,
+      isSyncedCaptions: cues.length > 0,
+      noCaptions: cues.length === 0,
+      lang: String(chosen?.languageCode || ''),
+      cues,
+    }),
+    {
+      status: 200,
+      headers: corsHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+        'X-Edge-Colo': colo,
+        'X-Edge-Cache': 'CF-EDGE-CAPTIONS',
+      }),
+    },
+  );
+}
+
+async function translateEdgeBatchWithAi(lines, targetLang, env) {
+  const prompt = [
+    `Translate each numbered caption line strictly into language code "${targetLang}".`,
+    'Preserve line count and return ONLY a JSON array of translated strings (no markdown, no explanations).',
+    JSON.stringify(lines),
+  ].join('\n');
+
+  const geminiKey = String(env?.GEMINI_API_KEY || '').trim();
+  if (geminiKey) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+          }),
+        },
+        8000,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length === lines.length) {
+          return { provider: 'gemini', lines: parsed.map((v) => String(v || '').trim()) };
+        }
+      }
+    } catch {
+      // fall through to Groq / MyMemory
+    }
+  }
+
+  const groqKey = String(env?.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model: 'llama-3.1-8b-instant',
+            temperature: 0.2,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        },
+        8000,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const raw = String(data?.choices?.[0]?.message?.content || '')
+          .replace(/^```(?:json)?/i, '')
+          .replace(/```$/, '')
+          .trim();
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length === lines.length) {
+          return { provider: 'groq', lines: parsed.map((v) => String(v || '').trim()) };
+        }
+      }
+    } catch {
+      // fall through to MyMemory
+    }
+  }
+  return null;
+}
+
+async function translateEdgeLineMyMemory(text, targetLang, sourceLang = 'en') {
+  const clean = String(text || '').trim().slice(0, 480);
+  if (!clean) return '';
+  const src = /^[a-z]{2}(-[A-Z]{2})?$/i.test(sourceLang) && sourceLang.toLowerCase() !== targetLang.toLowerCase()
+    ? sourceLang
+    : 'en';
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=${encodeURIComponent(`${src}|${targetLang}`)}`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 4500);
+    if (!res.ok) return '';
+    const data = await res.json();
+    const translated = String(data?.responseData?.translatedText || '').trim();
+    if (!translated || /MYMEMORY WARNING/i.test(translated)) return '';
+    return translated;
+  } catch {
+    return '';
+  }
+}
+
+async function handleDirectEdgeTranslate(request, env, colo) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    body = {};
+  }
+  const targetLang =
+    String(body?.targetLang || 'bn')
+      .replace(/[^a-zA-Z-]/g, '')
+      .slice(0, 8)
+      .toLowerCase() || 'bn';
+  const sourceLang =
+    String(body?.sourceLang || 'en')
+      .replace(/[^a-zA-Z-]/g, '')
+      .slice(0, 8)
+      .toLowerCase() || 'en';
+  const rawCues = Array.isArray(body?.cues) ? body.cues.slice(0, 240) : [];
+  if (rawCues.length === 0) {
+    return new Response(
+      JSON.stringify({ isSyncedCaptions: false, noCaptions: true, cues: [], provider: 'none', translatedCount: 0, totalCues: 0 }),
+      {
+        status: 200,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      },
+    );
+  }
+
+  const dubbedCues = [];
+  const usedProviders = new Set();
+  let translatedCount = 0;
+
+  if (sourceLang === targetLang) {
+    rawCues.forEach((cue) => {
+      const text = String(cue?.text || '').trim();
+      dubbedCues.push({
+        startSec: Math.max(0, Number(cue?.startSec) || 0),
+        endSec: Math.max(1, Number(cue?.endSec) || 4),
+        dubbedText: text,
+        originalText: text,
+      });
+      if (text) translatedCount += 1;
+    });
+    return new Response(
+      JSON.stringify({
+        isSyncedCaptions: true,
+        translationFailed: false,
+        cues: dubbedCues,
+        provider: 'native',
+        sourceLang,
+        targetLang,
+        translatedCount,
+        totalCues: rawCues.length,
+      }),
+      {
+        status: 200,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      },
+    );
+  }
+
+  const batchSize = 20;
+  for (let i = 0; i < rawCues.length; i += batchSize) {
+    const slice = rawCues.slice(i, i + batchSize);
+    const originals = slice.map((c) => String(c?.text || '').replace(/\s+/g, ' ').trim());
+    const aiHit = await translateEdgeBatchWithAi(originals, targetLang, env);
+    if (aiHit) {
+      usedProviders.add(aiHit.provider);
+      slice.forEach((cue, idx) => {
+        const orig = originals[idx];
+        const tr = aiHit.lines[idx] || '';
+        if (tr && tr.toLowerCase() !== orig.toLowerCase()) translatedCount += 1;
+        dubbedCues.push({
+          startSec: Math.max(0, Number(cue?.startSec) || 0),
+          endSec: Math.max(1, Number(cue?.endSec) || 4),
+          dubbedText: tr || orig,
+          originalText: orig,
+        });
+      });
+      continue;
+    }
+
+    const results = new Array(slice.length);
+    for (let j = 0; j < slice.length; j += 4) {
+      const group = slice.slice(j, j + 4);
+      await Promise.all(
+        group.map(async (_cue, offset) => {
+          const idx = j + offset;
+          const orig = originals[idx];
+          if (!orig) {
+            results[idx] = '';
+            return;
+          }
+          const tr = await translateEdgeLineMyMemory(orig, targetLang, sourceLang);
+          if (tr) usedProviders.add('mymemory');
+          if (tr && tr.toLowerCase() !== orig.toLowerCase()) {
+            translatedCount += 1;
+            results[idx] = tr;
+          } else {
+            results[idx] = tr || orig;
+          }
+        }),
+      );
+    }
+    slice.forEach((cue, idx) => {
+      const orig = originals[idx];
+      dubbedCues.push({
+        startSec: Math.max(0, Number(cue?.startSec) || 0),
+        endSec: Math.max(1, Number(cue?.endSec) || 4),
+        dubbedText: results[idx] || orig,
+        originalText: orig,
+      });
+    });
+  }
+
+  if (translatedCount === 0) {
+    return new Response(
+      JSON.stringify({
+        isSyncedCaptions: false,
+        translationFailed: true,
+        error: 'Translation providers rate-limited. Set GEMINI_API_KEY or GROQ_API_KEY in Cloudflare Worker Secrets.',
+        cues: [],
+        provider: 'none',
+        sourceLang,
+        targetLang,
+        translatedCount: 0,
+        totalCues: rawCues.length,
+      }),
+      {
+        status: 503,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      },
+    );
+  }
+
+  return new Response(
+    JSON.stringify({
+      isSyncedCaptions: true,
+      translationFailed: false,
+      cues: dubbedCues,
+      provider: usedProviders.size ? Array.from(usedProviders).join('+') : 'mymemory',
+      sourceLang,
+      targetLang,
+      translatedCount,
+      totalCues: rawCues.length,
+    }),
+    {
+      status: 200,
+      headers: corsHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Edge-Colo': colo,
+        'X-Edge-Cache': 'CF-EDGE-TRANSLATE',
+      }),
+    },
+  );
+}
+
 async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
   const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
   const action = String(reqUrl.searchParams.get('action') || '').trim().toLowerCase();
@@ -730,6 +1824,14 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
   // Extract direct streams right on Cloudflare Edge so signed googlevideo URLs match CF Edge IP!
   if (reqUrl.pathname === '/api/yt' && action === 'streams') {
     return handleDirectEdgeStreams(request, reqUrl, env, ctx, colo);
+  }
+
+  // Native Cloudflare Edge captions & translation so standalone Cloudflare deployments need zero Vercel origin!
+  if (reqUrl.pathname === '/api/yt' && action === 'captions') {
+    return handleDirectEdgeCaptions(request, reqUrl, colo);
+  }
+  if (reqUrl.pathname === '/api/yt' && action === 'translate' && request.method === 'POST') {
+    return handleDirectEdgeTranslate(request, env, colo);
   }
 
   const upstreamUrl = `${originBase}${reqUrl.pathname}${reqUrl.search}`;
@@ -759,16 +1861,47 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
     if (v) forwardHeaders.set(h, v);
   });
 
-  const upstreamRes = await fetchWithTimeout(
-    upstreamUrl,
-    {
-      method: request.method,
-      headers: forwardHeaders,
-      body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-      redirect: 'follow',
-    },
-    12000,
-  );
+  let upstreamRes = null;
+  try {
+    upstreamRes = await fetchWithTimeout(
+      upstreamUrl,
+      {
+        method: request.method,
+        headers: forwardHeaders,
+        body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+        redirect: 'follow',
+      },
+      12000,
+    );
+  } catch {
+    upstreamRes = null;
+  }
+
+  if (
+    (!upstreamRes || !upstreamRes.ok) &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    reqUrl.pathname === '/api/yt' &&
+    ['trending', 'search', 'suggest', 'related', 'health'].includes(action)
+  ) {
+    const edgeFallback = await handleEdgeFeedFallback(action, reqUrl, colo);
+    if (edgeFallback) {
+      if (canEdgeCache && action !== 'health' && ctx && typeof ctx.waitUntil === 'function') {
+        const cacheKey = new Request(reqUrl.toString(), { method: 'GET' });
+        ctx.waitUntil(caches.default.put(cacheKey, edgeFallback.clone()));
+      }
+      return edgeFallback;
+    }
+  }
+
+  if (!upstreamRes) {
+    return new Response(
+      JSON.stringify({ ok: false, error: 'Origin relay unavailable and edge fallback missed', colo }),
+      {
+        status: 502,
+        headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }),
+      },
+    );
+  }
 
   const outHeaders = new Headers(upstreamRes.headers);
   Object.entries(corsHeaders()).forEach(([k, v]) => outHeaders.set(k, v));
@@ -827,16 +1960,218 @@ const worker = {
       });
     }
 
+    const hasAssetsBinding = Boolean(env?.ASSETS && typeof env.ASSETS.fetch === 'function');
+    const wantsHealthJson =
+      reqUrl.pathname === '/health' ||
+      reqUrl.searchParams.get('format') === 'json' ||
+      reqUrl.searchParams.get('health') === '1';
+
+    if (reqUrl.pathname === '/api/yt' && reqUrl.searchParams.get('action') === 'integrity_verify') {
+      let body = {};
+      if (request.method === 'POST') {
+        try {
+          body = await request.json();
+        } catch {
+          body = {};
+        }
+      }
+      const platform = String(body.platform || 'android').trim().toLowerCase().slice(0, 24);
+      const pkg = String(body.pkg || '').trim().slice(0, 140);
+      const certSha = String(body.certSha256 || '').trim().toLowerCase().slice(0, 128);
+      const reason = String(body.reason || '').trim().slice(0, 160);
+      const moddingDetected = Boolean(body.moddingDetected);
+      const hookDetected = Boolean(body.hookDetected);
+      const debuggerAttached = Boolean(body.debuggerAttached);
+      const procMapAnomaly = Boolean(body.procMapAnomaly);
+      const debugBuild = Boolean(body.debugBuild);
+      const useAiRiskCheck = Boolean(body.useAiRiskCheck);
+
+      const allowedPkg = String(env?.ALLOWED_ANDROID_PKG || 'com.aistudio.tricka4iftube.xqkvnz').trim();
+      const pinnedCert = String(env?.ALLOWED_CERT_SHA256 || '').trim().toLowerCase();
+
+      const findings = [];
+      let riskScore = 0;
+      if (platform === 'android' && pkg && pkg !== allowedPkg) {
+        findings.push('PKG_MISMATCH');
+        riskScore += 80;
+      }
+      if (platform === 'android' && pinnedCert.length === 64 && certSha && certSha !== pinnedCert) {
+        findings.push('CERT_PIN_MISMATCH');
+        riskScore += 100;
+      }
+      if (moddingDetected) {
+        findings.push('MODDING_TOOL_ENVIRONMENT');
+        riskScore += 75;
+      }
+      if (hookDetected) {
+        findings.push('HOOK_OR_SIGNATURE_KILLER');
+        riskScore += 90;
+      }
+      if (procMapAnomaly) {
+        findings.push('PROC_MAP_OR_FRIDA_ANOMALY');
+        riskScore += 85;
+      }
+      if (debuggerAttached && !debugBuild) {
+        findings.push('DEBUGGER_OR_PTRACE');
+        riskScore += 70;
+      }
+      if (reason && !findings.includes(reason)) {
+        findings.push(reason);
+        riskScore += 50;
+      }
+
+      riskScore = Math.min(100, riskScore);
+      const blocked = !debugBuild && (riskScore >= 70 || findings.some((f) =>
+        ['PKG_MISMATCH', 'CERT_PIN_MISMATCH', 'MODDING_TOOL_ENVIRONMENT', 'HOOK_OR_SIGNATURE_KILLER', 'PROC_MAP_OR_FRIDA_ANOMALY'].includes(f),
+      ));
+      const actionDecision = blocked ? 'CRASH_LOCK' : riskScore >= 30 ? 'MONITOR' : 'ALLOW';
+      const verdict = blocked ? (findings[0] || 'TAMPER_BLOCKED') : actionDecision === 'MONITOR' ? 'ELEVATED_RISK' : 'TRUSTED';
+
+      let aiSummary = '';
+      if (useAiRiskCheck && findings.length > 0 && env?.GEMINI_API_KEY) {
+        try {
+          const gRes = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(String(env.GEMINI_API_KEY).trim())}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{
+                  parts: [{
+                    text: `Security telemetry: platform=${platform}, score=${riskScore}/100, flags=${findings.join(',')}. Write 1 concise sentence explaining why this session was ${blocked ? 'blocked' : 'flagged'}.`,
+                  }],
+                }],
+                generationConfig: { maxOutputTokens: 80, temperature: 0.1 },
+              }),
+            },
+            2500,
+          );
+          if (gRes.ok) {
+            const gJson = await gRes.json().catch(() => null);
+            aiSummary = String(gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().slice(0, 240);
+          }
+        } catch {
+          // Deterministic verdict stays authoritative
+        }
+      }
+
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          action: actionDecision,
+          verdict,
+          riskScore,
+          findings,
+          aiSummary: aiSummary || (blocked ? `Blocked due to ${verdict}.` : 'Integrity check passed.'),
+          engine: aiSummary ? 'cf-edge-ai-integrity-v1' : 'cf-edge-policy-integrity-v1',
+          colo,
+          ts: Date.now(),
+        }),
+        {
+          status: 200,
+          headers: corsHeaders(
+            {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'X-Edge-Colo': colo,
+            },
+            allowedOrigin,
+          ),
+        },
+      );
+    }
+
+    const edgeAction = String(reqUrl.searchParams.get('action') || '').trim().toLowerCase();
+    if (
+      reqUrl.pathname === '/api/yt' &&
+      (edgeAction === 'sponsorblock' || edgeAction === 'sponsors')
+    ) {
+      const videoId = String(
+        reqUrl.searchParams.get('videoId') || reqUrl.searchParams.get('v') || '',
+      ).trim();
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+        return new Response(JSON.stringify({ ok: false, error: 'Invalid video ID.' }), {
+          status: 400,
+          headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
+        });
+      }
+      const cats = encodeURIComponent(
+        JSON.stringify(['sponsor', 'intro', 'outro', 'selfpromo', 'interaction', 'music_offtopic']),
+      );
+      let segments = [];
+      try {
+        const sbRes = await fetchWithTimeout(
+          `https://sponsor.ajay.app/api/skipSegments?videoID=${videoId}&categories=${cats}`,
+          { headers: { Accept: 'application/json' } },
+          4000,
+        );
+        if (sbRes.ok) {
+          const raw = await sbRes.json();
+          if (Array.isArray(raw)) segments = raw;
+        }
+      } catch {
+        // SponsorBlock unavailable or 404 -> empty list
+      }
+      return new Response(JSON.stringify({ ok: true, segments, colo }), {
+        status: 200,
+        headers: corsHeaders(
+          {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=900, s-maxage=900',
+            'X-Edge-Colo': colo,
+          },
+          allowedOrigin,
+        ),
+      });
+    }
+
+    if (reqUrl.pathname === '/api/yt' || reqUrl.pathname.startsWith('/api/download')) {
+      const relayed = await handleOriginApiRelay(request, reqUrl, env, ctx, colo);
+      return applyAllowedOriginHeader(relayed, allowedOrigin);
+    }
+
+    // Serve hosted Web App & static assets when deployed with Cloudflare Static Assets binding
+    if (hasAssetsBinding && !wantsHealthJson) {
+      const acceptHeader = String(request.headers?.get('Accept') || '').toLowerCase();
+      const explicitlyRequestsJsonOnly =
+        reqUrl.pathname === '/' &&
+        acceptHeader.includes('application/json') &&
+        !acceptHeader.includes('text/html');
+      if (!explicitlyRequestsJsonOnly) {
+        const assetRes = await env.ASSETS.fetch(request);
+        if (assetRes.status !== 404) {
+          return assetRes;
+        }
+        const lastSegment = reqUrl.pathname.split('/').pop() || '';
+        const isNavigationReq =
+          (request.method === 'GET' || request.method === 'HEAD') &&
+          !lastSegment.includes('.');
+        if (isNavigationReq) {
+          const spaIndexReq = new Request(new URL('/index.html', reqUrl.origin).toString(), request);
+          const spaRes = await env.ASSETS.fetch(spaIndexReq);
+          if (spaRes.ok) return spaRes;
+        }
+        return assetRes;
+      }
+    }
+
     if (reqUrl.pathname === '/' || reqUrl.pathname === '/health') {
       const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
+      const cookieState = resolveEdgeYouTubeCookies(env);
       const payload = {
         ok: true,
         service: 'TRICK A4IF TUBE Cloudflare Edge Relay',
-        version: '2.1',
+        version: '2.2',
         engine: '5-layer-edge',
         edge: 'cloudflare',
         directStreams: true,
-        capabilities: ['streams', 'proxy', 'feeds', 'edge-cache'],
+        youtubeCookieConfigured: cookieState.cookieCount > 0,
+        youtubeCookieAuthReady: cookieState.hasAuthCookies,
+        youtubeCookieExpired: cookieState.hasExpiredAuth,
+        staticAssetsHosted: hasAssetsBinding,
+        capabilities: hasAssetsBinding
+          ? ['streams', 'proxy', 'feeds', 'edge-cache', 'static-assets']
+          : ['streams', 'proxy', 'feeds', 'edge-cache'],
         origin: originBase,
         colo,
         ts: Date.now(),
@@ -849,16 +2184,11 @@ const worker = {
             'Cache-Control': 'no-store',
             'X-Edge-Cache': 'EDGE-HEALTH',
             'X-Edge-Colo': colo,
-            'X-Worker-Version': '2.1',
+            'X-Worker-Version': '2.2',
           },
           allowedOrigin,
         ),
       });
-    }
-
-    if (reqUrl.pathname === '/api/yt' || reqUrl.pathname.startsWith('/api/download')) {
-      const relayed = await handleOriginApiRelay(request, reqUrl, env, ctx, colo);
-      return applyAllowedOriginHeader(relayed, allowedOrigin);
     }
 
     return new Response(JSON.stringify({ ok: false, error: 'Route not enabled on edge relay' }), {
@@ -874,8 +2204,128 @@ const worker = {
     isAllowedUpstreamMediaUrl,
     inferNormalizedAudioMime,
     resolveAllowedCorsOrigin,
+    parseYouTubeCookieInput,
+    buildEdgeSapisidHashAuthHeader,
+    extractEdgeSigOpsFromJs,
+    applyEdgeSigOps,
+    decipherEdgeCipherUrl,
   },
 };
 
+const _edgeSigOpsCache = { playerUrl: '', ops: [], fetchedAt: 0 };
+const EDGE_SIG_CACHE_TTL_MS = 60 * 60 * 1000;
+
+function extractEdgeSigOpsFromJs(js) {
+  if (!js || typeof js !== 'string') return [];
+  const fnMatch = js.match(
+    /(?:[a-zA-Z0-9$]+=function\(a\)|function\s+[a-zA-Z0-9$]+\(a\))\s*\{\s*a=a\.split\(""\);([\s\S]*?)return\s+a\.join\(""\)/,
+  );
+  if (!fnMatch) return [];
+  const body = fnMatch[1];
+  const callRegex = /([a-zA-Z0-9$]+)(?:\.([a-zA-Z0-9$]+)|\[["']([a-zA-Z0-9$]+)["']\])\(a(?:,(\d+))?\)/g;
+  const calls = [];
+  let m;
+  while ((m = callRegex.exec(body)) !== null) {
+    calls.push({ helper: m[1], method: m[2] || m[3], arg: m[4] !== undefined ? Number(m[4]) : 0 });
+  }
+  if (!calls.length) return [];
+  const helperName = calls[0].helper;
+  const escaped = helperName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const helperMatch = js.match(new RegExp(`var\\s+${escaped}\\s*=\\s*\\{([\\s\\S]*?)\\}\\s*;`));
+  if (!helperMatch) return [];
+  const methodTypes = {};
+  const methodRegex = /([a-zA-Z0-9$]+)\s*:\s*function\s*\([^)]*\)\s*\{([^}]*)\}/g;
+  while ((m = methodRegex.exec(helperMatch[1])) !== null) {
+    const mb = m[2];
+    if (mb.includes('reverse(')) methodTypes[m[1]] = 'reverse';
+    else if (mb.includes('splice(')) methodTypes[m[1]] = 'splice';
+    else if (mb.includes('a[0]') && mb.includes('length')) methodTypes[m[1]] = 'swap';
+  }
+  const ops = [];
+  for (const c of calls) {
+    if (c.helper !== helperName) continue;
+    const type = methodTypes[c.method];
+    if (type === 'reverse') ops.push({ type: 'reverse' });
+    else if (type === 'splice') ops.push({ type: 'splice', index: c.arg });
+    else if (type === 'swap') ops.push({ type: 'swap', index: c.arg });
+  }
+  return ops;
+}
+
+function applyEdgeSigOps(sig, ops) {
+  if (!sig || !Array.isArray(ops) || !ops.length) return sig;
+  const chars = sig.split('');
+  for (const op of ops) {
+    if (op.type === 'reverse') {
+      chars.reverse();
+    } else if (op.type === 'splice') {
+      chars.splice(0, Math.max(0, Math.min(chars.length, op.index || 0)));
+    } else if (op.type === 'swap' && chars.length > 0) {
+      const idx = ((op.index % chars.length) + chars.length) % chars.length;
+      const tmp = chars[0];
+      chars[0] = chars[idx];
+      chars[idx] = tmp;
+    }
+  }
+  return chars.join('');
+}
+
+function decipherEdgeCipherUrl(rawCipher, ops) {
+  if (!rawCipher || !Array.isArray(ops) || !ops.length) return null;
+  const params = new URLSearchParams(String(rawCipher));
+  const baseUrl = (params.get('url') || '').trim();
+  const s = (params.get('s') || '').trim();
+  const sp = (params.get('sp') || 'signature').trim() || 'signature';
+  if (!baseUrl.startsWith('https://') || !s) return null;
+  const solved = applyEdgeSigOps(s, ops);
+  if (!solved) return null;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}${encodeURIComponent(sp)}=${encodeURIComponent(solved)}`;
+}
+
+async function fetchCachedEdgeSigOps(videoId) {
+  const now = Date.now();
+  if (_edgeSigOpsCache.ops.length > 0 && now - _edgeSigOpsCache.fetchedAt < EDGE_SIG_CACHE_TTL_MS) {
+    return _edgeSigOpsCache.ops;
+  }
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+  const watchRes = await fetchWithTimeout(
+    `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+    { headers: { 'User-Agent': ua } },
+    4000,
+  );
+  if (!watchRes.ok) return [];
+  const html = await watchRes.text();
+  const relMatch =
+    html.match(/\/s\/player\/[a-zA-Z0-9_-]+\/player_ias\.vflset\/[a-zA-Z_]+\/base\.js/)?.[0] ||
+    html.match(/"jsUrl"\s*:\s*"([^"]*base\.js)"/)?.[1]?.replace(/\\\//g, '/');
+  if (!relMatch) return [];
+  const jsUrl = relMatch.startsWith('http') ? relMatch : `https://www.youtube.com${relMatch}`;
+  if (jsUrl === _edgeSigOpsCache.playerUrl && _edgeSigOpsCache.ops.length > 0) {
+    _edgeSigOpsCache.fetchedAt = now;
+    return _edgeSigOpsCache.ops;
+  }
+  const jsRes = await fetchWithTimeout(jsUrl, { headers: { 'User-Agent': ua } }, 4000);
+  if (!jsRes.ok) return [];
+  const js = await jsRes.text();
+  const ops = extractEdgeSigOpsFromJs(js);
+  if (ops.length > 0) {
+    _edgeSigOpsCache.playerUrl = jsUrl;
+    _edgeSigOpsCache.ops = ops;
+    _edgeSigOpsCache.fetchedAt = now;
+  }
+  return ops;
+}
+
 export default worker;
-export { isAllowedUpstreamMediaUrl, inferNormalizedAudioMime, resolveAllowedCorsOrigin };
+export {
+  isAllowedUpstreamMediaUrl,
+  inferNormalizedAudioMime,
+  resolveAllowedCorsOrigin,
+  parseYouTubeCookieInput,
+  buildEdgeSapisidHashAuthHeader,
+  extractEdgeSigOpsFromJs,
+  applyEdgeSigOps,
+  decipherEdgeCipherUrl,
+};

@@ -620,26 +620,10 @@ class GeminiAiService {
         if (targetLanguage == DubbingLanguage.OFF) return false to emptyList()
 
         val hasCaptions = captions.isNotEmpty()
-        val limitedCaptions = captions.take(55)
-        val prompt = if (hasCaptions) {
-            buildString {
-                append("You are an expert professional movie and video voice-dubbing translator.\n")
-                append("Translate the following timed video subtitles into natural, conversational spoken ")
-                append(targetLanguage.label)
-                append(" suitable for real-time voice-over dubbing.\n")
-                append("Keep each line concise so a voice actor can speak it within the startSec..endSec window.\n")
-                append("Identify speakerGender as 'male' or 'female' for each cue based on dialogue context.\n")
-                append("Preserve exact startSec and endSec values for every item.\n")
-                append("Video Title: ").append(videoTitle).append("\n\n")
-                append("Subtitles:\n")
-                limitedCaptions.forEachIndexed { idx, cue ->
-                    append("${idx + 1}. [${cue.startSec}s - ${cue.endSec}s] ${cue.text}\n")
-                }
-            }
-        } else {
+        if (!hasCaptions) {
             val safeDuration = durationSec.coerceIn(30L, 600L).toInt()
             val segmentCount = (safeDuration / 18).coerceIn(4, 12)
-            buildString {
+            val prompt = buildString {
                 append("You are an engaging video narrator creating an Auto Video Dubbing voice-over script in ")
                 append(targetLanguage.label).append(".\n")
                 append("This video has no embedded subtitle track, so create ")
@@ -652,48 +636,100 @@ class GeminiAiService {
                 append("Video Title: ").append(videoTitle).append("\n")
                 append("Channel: ").append(channelName).append("\n")
             }
-        }
-
-        val response = withTimeout(60_000L) {
-            dubbingModel.generateContent(prompt)
-        }
-        val rawJson = response.text?.trim().orEmpty()
-        if (rawJson.isEmpty()) {
-            throw IllegalStateException("Auto dubbing engine returned an empty response.")
-        }
-
-        val root = JSONObject(rawJson)
-        val cuesArr = root.optJSONArray("cues")
-            ?: throw IllegalStateException("No dubbed cues were returned.")
-        val parsed = mutableListOf<DubbedCue>()
-        for (i in 0 until cuesArr.length()) {
-            val item = cuesArr.optJSONObject(i) ?: continue
-            val start = item.optInt("startSec", i * 8).coerceAtLeast(0)
-            val end = item.optInt("endSec", start + 7).coerceAtLeast(start + 2)
-            val text = item.optString("dubbedText").trim()
-            val rawGender = item.optString("speakerGender").trim().lowercase()
-            val speakerGender = when {
-                rawGender.contains("female") || rawGender.contains("woman") -> "female"
-                rawGender.contains("male") || rawGender.contains("man") -> "male"
-                else -> if (i % 2 == 1) "female" else "male"
+            val response = withTimeout(60_000L) {
+                dubbingModel.generateContent(prompt)
             }
-            if (text.isNotEmpty()) {
-                val orig = if (hasCaptions && i < limitedCaptions.size) limitedCaptions[i].text else ""
-                parsed.add(
-                    DubbedCue(
-                        startSec = start,
-                        endSec = end,
-                        dubbedText = text,
-                        originalText = orig,
-                        speakerGender = speakerGender
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isEmpty()) {
+                throw IllegalStateException("Auto dubbing engine returned an empty response.")
+            }
+            val root = JSONObject(rawJson)
+            val cuesArr = root.optJSONArray("cues")
+                ?: throw IllegalStateException("No dubbed cues were returned.")
+            val parsed = mutableListOf<DubbedCue>()
+            for (i in 0 until cuesArr.length()) {
+                val item = cuesArr.optJSONObject(i) ?: continue
+                val start = item.optInt("startSec", i * 8).coerceAtLeast(0)
+                val end = item.optInt("endSec", start + 7).coerceAtLeast(start + 2)
+                val text = item.optString("dubbedText").trim()
+                val rawGender = item.optString("speakerGender").trim().lowercase()
+                val speakerGender = when {
+                    rawGender.contains("female") || rawGender.contains("woman") -> "female"
+                    rawGender.contains("male") || rawGender.contains("man") -> "male"
+                    else -> if (i % 2 == 1) "female" else "male"
+                }
+                if (text.isNotEmpty()) {
+                    parsed.add(
+                        DubbedCue(
+                            startSec = start,
+                            endSec = end,
+                            dubbedText = text,
+                            originalText = "",
+                            speakerGender = speakerGender
+                        )
                     )
-                )
+                }
+            }
+            if (parsed.isEmpty()) {
+                throw IllegalStateException("Could not generate dubbed cues for this video.")
+            }
+            return false to parsed.sortedBy { it.startSec }
+        }
+
+        val limitedCaptions = captions.take(120)
+        val parsed = mutableListOf<DubbedCue>()
+        val batches = limitedCaptions.chunked(40)
+        for (batch in batches) {
+            val prompt = buildString {
+                append("You are an expert professional movie and video voice-dubbing translator.\n")
+                append("Translate the following timed video subtitles into natural, conversational spoken ")
+                append(targetLanguage.label)
+                append(" suitable for real-time voice-over dubbing.\n")
+                append("Keep each line concise so a voice actor can speak it within the startSec..endSec window.\n")
+                append("Identify speakerGender as 'male' or 'female' for each cue based on dialogue context.\n")
+                append("Preserve exact startSec and endSec values for every item.\n")
+                append("Video Title: ").append(videoTitle).append("\n\n")
+                append("Subtitles:\n")
+                batch.forEachIndexed { idx, cue ->
+                    append("${idx + 1}. [${cue.startSec}s - ${cue.endSec}s] ${cue.text}\n")
+                }
+            }
+            val response = withTimeout(45_000L) {
+                dubbingModel.generateContent(prompt)
+            }
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isEmpty()) continue
+            val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: continue
+            val cuesArr = root.optJSONArray("cues") ?: continue
+            for (i in 0 until cuesArr.length()) {
+                val item = cuesArr.optJSONObject(i) ?: continue
+                val fallbackCue = batch.getOrNull(i)
+                val start = item.optInt("startSec", fallbackCue?.startSec ?: (i * 8)).coerceAtLeast(0)
+                val end = item.optInt("endSec", fallbackCue?.endSec ?: (start + 7)).coerceAtLeast(start + 2)
+                val text = item.optString("dubbedText").trim()
+                val rawGender = item.optString("speakerGender").trim().lowercase()
+                val speakerGender = when {
+                    rawGender.contains("female") || rawGender.contains("woman") -> "female"
+                    rawGender.contains("male") || rawGender.contains("man") -> "male"
+                    else -> if (i % 2 == 1) "female" else "male"
+                }
+                if (text.isNotEmpty()) {
+                    parsed.add(
+                        DubbedCue(
+                            startSec = start,
+                            endSec = end,
+                            dubbedText = text,
+                            originalText = fallbackCue?.text.orEmpty(),
+                            speakerGender = speakerGender
+                        )
+                    )
+                }
             }
         }
         if (parsed.isEmpty()) {
             throw IllegalStateException("Could not generate dubbed cues for this video.")
         }
-        return hasCaptions to parsed.sortedBy { it.startSec }
+        return true to parsed.sortedBy { it.startSec }
     }
 
     @OptIn(PublicPreviewAPI::class)

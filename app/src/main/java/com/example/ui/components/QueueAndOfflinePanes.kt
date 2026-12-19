@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -40,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -92,6 +95,9 @@ fun UpNextQueuePane(
     onAddHistoryToPlaylist: (MediaItem) -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
+    loadingMediaId: String? = null,
+    streamStateFeedback: String = "",
+    prebufferedVideoIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -151,6 +157,8 @@ fun UpNextQueuePane(
             }
         } else {
             itemsIndexed(queue, key = { idx, item -> "q_${item.id}_$idx" }) { index, item ->
+                val isItemLoading = loadingMediaId == item.id
+                val isItemPrebuffered = item.id in prebufferedVideoIds
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -164,11 +172,32 @@ fun UpNextQueuePane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "${index + 1}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        if (isItemLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .testTag("queue_item_loading_${item.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_loading_video_stream),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title,
@@ -176,6 +205,8 @@ fun UpNextQueuePane(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            @Suppress("UNUSED_EXPRESSION")
+                            streamStateFeedback
                             Text(
                                 text = "${item.channel}${if (item.durationText.isNotBlank()) " • ${item.durationText}" else ""}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -246,6 +277,8 @@ fun UpNextQueuePane(
         } else {
             items(watchHistory, key = { "h_${it.mediaId}" }) { entry ->
                 val media = remember(entry) { entry.toMediaItem() }
+                val isHistoryLoading = loadingMediaId == entry.mediaId
+                val isHistoryPrebuffered = entry.mediaId in prebufferedVideoIds
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -260,12 +293,35 @@ fun UpNextQueuePane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (isHistoryLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .testTag("history_item_loading_${entry.mediaId}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_loading_video_stream),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                if (isHistoryPrebuffered) Icons.Filled.Bolt else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (isHistoryPrebuffered) R.string.cd_prebuffered_instant else R.string.cd_play
+                                ),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = entry.title,
@@ -431,7 +487,7 @@ fun OfflineLibraryPane(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .height(40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("offline_toggle_select_mode_btn")
                     ) {
                         Icon(

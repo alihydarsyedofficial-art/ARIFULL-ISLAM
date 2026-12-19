@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,9 +78,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -97,6 +106,8 @@ import com.example.model.SafetySettings
 import com.example.model.SponsorSegment
 import com.example.model.VideoSummaryState
 import com.example.util.ZoneCatalog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 
@@ -154,6 +165,8 @@ fun VideoFeedGrid(
     autoDubState: AutoDubState,
     videoSummaryState: VideoSummaryState = VideoSummaryState(),
     mirrorProbeStatus: com.example.data.MirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+    streamStateFeedback: String = "",
+    prebufferedVideoIds: Set<String> = emptySet(),
     offlineMediaIds: Set<String> = emptySet(),
     onSwitchPlaybackMode: (PlaybackMode, Long) -> Unit = { _, _ -> },
     onToggleBgPlayPause: () -> Unit = {},
@@ -181,6 +194,8 @@ fun VideoFeedGrid(
     onAddToQueue: (MediaItem) -> Unit,
     onAddToPlaylist: (MediaItem) -> Unit,
     onDownloadMedia: (MediaItem, String) -> Unit,
+    onDownloadToGallery: (MediaItem, String) -> Unit = onDownloadMedia,
+    unlistedDirectItem: MediaItem? = null,
     onNext: () -> Unit,
     onVideoEnded: () -> Unit = onNext,
     onRetryDirectStream: (MediaItem) -> Unit,
@@ -204,6 +219,7 @@ fun VideoFeedGrid(
     bottomExtraPaddingDp: androidx.compose.ui.unit.Dp = 0.dp,
     scrollToTopNonce: Int = 0,
     onScrollAwayFromPlayerChanged: (Boolean) -> Unit = {},
+    onVisibleItemsChanged: (List<MediaItem>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val features = controllerConfig.features
@@ -241,9 +257,12 @@ fun VideoFeedGrid(
             }
     }
 
+    var suppressAutoFloatUntilMs by remember { mutableStateOf(0L) }
+
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) {
-            runCatching { gridState.animateScrollToItem(0) }
+            suppressAutoFloatUntilMs = android.os.SystemClock.elapsedRealtime() + 750L
+            runCatching { gridState.scrollToItem(0) }
         }
     }
 
@@ -252,12 +271,44 @@ fun VideoFeedGrid(
             onScrollAwayFromPlayerChanged(false)
             return@LaunchedEffect
         }
+        suppressAutoFloatUntilMs = android.os.SystemClock.elapsedRealtime() + 450L
         snapshotFlow {
-            gridState.firstVisibleItemIndex >= 1 || gridState.firstVisibleItemScrollOffset > 180
+            val pastFirst = gridState.firstVisibleItemIndex >= 1 || gridState.firstVisibleItemScrollOffset > 96
+            pastFirst to gridState.isScrollInProgress
         }
             .distinctUntilChanged()
-            .collect { scrolledAway ->
-                onScrollAwayFromPlayerChanged(scrolledAway)
+            .collect { (scrolledAway, isUserScrolling) ->
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (scrolledAway) {
+                    if (isUserScrolling && nowMs >= suppressAutoFloatUntilMs) {
+                        onScrollAwayFromPlayerChanged(true)
+                    }
+                } else {
+                    onScrollAwayFromPlayerChanged(false)
+                }
+            }
+    }
+
+    val feedById = remember(distinctFeed) { distinctFeed.associateBy { it.id } }
+    LaunchedEffect(gridState, feedById) {
+        if (feedById.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo
+                .mapNotNull { info ->
+                    val rawKey = info.key as? String ?: return@mapNotNull null
+                    rawKey.removePrefix("short_grid_")
+                }
+                .filter { it in feedById }
+                .take(4)
+        }
+            .distinctUntilChanged()
+            .collectLatest { visibleIds ->
+                if (visibleIds.isEmpty()) return@collectLatest
+                delay(420L)
+                val visibleMedia = visibleIds.mapNotNull { feedById[it] }
+                if (visibleMedia.isNotEmpty()) {
+                    onVisibleItemsChanged(visibleMedia)
+                }
             }
     }
 
@@ -269,16 +320,7 @@ fun VideoFeedGrid(
             Spacer(modifier = Modifier.height(topContentSpacerDp))
         }
 
-        // Authentic YouTube Category Chip Bar pinned cleanly at top
-        if (features.zones) {
-            YouTubeCategoryChipBar(
-                activeZoneId = activeZoneId,
-                isSearchActive = isSearchActive,
-                isLoading = isLoading,
-                onSelectZone = onSelectZone,
-                onRefreshFeed = onRefreshFeed
-            )
-        }
+        // Categories live inside the Control Panel drawer to avoid duplicate headers on the main Explore feed.
 
         // Live Sleep Timer indicator banner while browsing the feed
         if (sleepTimerRemainingSec != null && sleepTimerRemainingSec > 0) {
@@ -308,38 +350,6 @@ fun VideoFeedGrid(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
-        }
-
-        // Dedicated New Movies & Natok info strip explaining auto-shifted latest uploads + AI verification
-        if (!isSearchActive && activeZoneId == "new_movies") {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag("new_movies_auto_shift_banner")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Latest Movies & Natok • Auto-shifted newest uploads with AI Real/Fake Title Check & Viewer Comments",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -396,6 +406,12 @@ fun VideoFeedGrid(
                 isWideGrid -> GridCells.Adaptive(minSize = 276.dp)
                 else -> GridCells.Fixed(1)
             }
+            val showSkeletonShimmer = isLoading || (distinctFeed.isNotEmpty() && isLoadingMore)
+            val sharedShimmerProgress = if (showSkeletonShimmer) {
+                rememberSharedFeedShimmerProgress()
+            } else {
+                0f
+            }
 
             LazyVerticalGrid(
                 state = gridState,
@@ -412,23 +428,18 @@ fun VideoFeedGrid(
                     .fillMaxSize()
                     .testTag("explore_video_grid")
             ) {
-                // Compact search/topic status strip only when actively searching or topic-locked
-                if ((isSearchActive && searchQuery.isNotBlank()) || customTopicLock.isNotBlank()) {
+                // Show Topic Lock context strip only when topic-locked (search title already shown cleanly by MainActivity when needed)
+                if (customTopicLock.isNotBlank()) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "search_context_bar") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val label = if (isSearchActive && searchQuery.isNotBlank()) {
-                                "Results for \"$searchQuery\""
-                            } else {
-                                "Topic Lock: $customTopicLock"
-                            }
                             Text(
-                                text = label,
+                                text = "Topic Lock: $customTopicLock",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -444,25 +455,103 @@ fun VideoFeedGrid(
                     }
                 }
 
-                if (isLoading && distinctFeed.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "loading_state") {
-                        Box(
+                if (isSearchActive && unlistedDirectItem != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "unlisted_video_direct_card") {
+                        UnlistedVideoDirectCard(
+                            item = unlistedDirectItem,
+                            canPlayMp4 = features.mp4Mode,
+                            canPlayMp3 = features.mp3Mode,
+                            canDownload = features.downloads,
+                            onPlayMp4 = { onPlayMedia(unlistedDirectItem) },
+                            onPlayMp3 = { onPlayMp3(unlistedDirectItem) },
+                            onSaveGalleryMp4 = { onDownloadToGallery(unlistedDirectItem, "mp4") },
+                            onSaveGalleryMp3 = { onDownloadToGallery(unlistedDirectItem, "mp3") }
+                        )
+                    }
+                }
+
+                if (isLoading && distinctFeed.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "refreshing_zone_shimmer_strip") {
+                        var stripWidthPx by remember { mutableStateOf(0f) }
+                        val stripBrush = rememberFeedShimmerBrush(
+                            shimmerProgress = sharedShimmerProgress,
+                            containerWidthPx = stripWidthPx
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(260.dp),
-                            contentAlignment = Alignment.Center
+                                .onSizeChanged { if (it.width > 0) stripWidthPx = it.width.toFloat() }
+                                .testTag("feed_refresh_shimmer_strip")
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(stripBrush)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp)
                             ) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                                 Text(
-                                    text = "Loading fresh YouTube feed…",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = "Updating zone streams & pre-warming playback…",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (isLoading && distinctFeed.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "loading_skeleton_header") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("feed_skeleton_loading_header")
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Fetching fresh streams & pre-warming playback…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    val skeletonSlots = listOf(0, 1, 2, 3, 4, 5)
+                    items(skeletonSlots, key = { idx -> "feed_skeleton_card_$idx" }) { idx ->
+                        if (isShortsOnlyMode) {
+                            ShortSkeletonCard(
+                                shimmerProgress = sharedShimmerProgress,
+                                phaseOffset = idx * 0.12f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("video_skeleton_card_$idx")
+                            )
+                        } else {
+                            VideoFeedSkeletonCard(
+                                shimmerProgress = sharedShimmerProgress,
+                                phaseOffset = idx * 0.12f,
+                                isWideGrid = isWideGrid,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("video_skeleton_card_$idx")
+                            )
                         }
                     }
                 } else if (distinctFeed.isEmpty()) {
@@ -505,6 +594,8 @@ fun VideoFeedGrid(
                             isPriorityChannel = item.channel.lowercase() in prioritySet,
                             isSubscribedChannel = item.channel.lowercase() in subscribedSet,
                             isAvailableOffline = item.id in offlineMediaIds,
+                            isLoadingStream = currentMedia?.id == item.id && isDirectStreamLoading,
+                            isPrebuffered = item.id in prebufferedVideoIds,
                             onPlay = { onPlayMedia(item) },
                             onPlayMp3 = { onPlayMp3(item) },
                             onAddToQueue = { onAddToQueue(item) },
@@ -533,8 +624,11 @@ fun VideoFeedGrid(
                             isPriorityChannel = item.channel.lowercase() in prioritySet,
                             isSubscribedChannel = item.channel.lowercase() in subscribedSet,
                             isAvailableOffline = item.id in offlineMediaIds,
+                            isLoadingStream = currentMedia?.id == item.id && isDirectStreamLoading,
+                            streamStateFeedback = if (currentMedia?.id == item.id) streamStateFeedback else "",
+                            isPrebuffered = item.id in prebufferedVideoIds,
                             verificationState = cardVerifications[item.id],
-                            showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            showQuickVerifyChip = activeZoneId == "movie_zone" || ZoneCatalog.isLatestMovieOrNatok(item),
                             isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
                             onReportFake = { onReportFakeMovie(item) },
@@ -558,6 +652,8 @@ fun VideoFeedGrid(
                                 prioritySet = prioritySet,
                                 subscribedSet = subscribedSet,
                                 offlineMediaIds = offlineMediaIds,
+                                loadingMediaId = if (isDirectStreamLoading) currentMedia?.id else null,
+                                prebufferedVideoIds = prebufferedVideoIds,
                                 onViewAllShorts = { onSelectZone("shorts") },
                                 onPlay = onPlayMedia,
                                 onPlayMp3 = onPlayMp3,
@@ -579,8 +675,11 @@ fun VideoFeedGrid(
                             isPriorityChannel = item.channel.lowercase() in prioritySet,
                             isSubscribedChannel = item.channel.lowercase() in subscribedSet,
                             isAvailableOffline = item.id in offlineMediaIds,
+                            isLoadingStream = currentMedia?.id == item.id && isDirectStreamLoading,
+                            streamStateFeedback = if (currentMedia?.id == item.id) streamStateFeedback else "",
+                            isPrebuffered = item.id in prebufferedVideoIds,
                             verificationState = cardVerifications[item.id],
-                            showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            showQuickVerifyChip = activeZoneId == "movie_zone" || ZoneCatalog.isLatestMovieOrNatok(item),
                             isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
                             onReportFake = { onReportFakeMovie(item) },
@@ -604,6 +703,8 @@ fun VideoFeedGrid(
                                 prioritySet = prioritySet,
                                 subscribedSet = subscribedSet,
                                 offlineMediaIds = offlineMediaIds,
+                                loadingMediaId = if (isDirectStreamLoading) currentMedia?.id else null,
+                                prebufferedVideoIds = prebufferedVideoIds,
                                 onViewAllShorts = { onSelectZone("shorts") },
                                 onPlay = onPlayMedia,
                                 onPlayMp3 = onPlayMp3,
@@ -625,8 +726,11 @@ fun VideoFeedGrid(
                             isPriorityChannel = item.channel.lowercase() in prioritySet,
                             isSubscribedChannel = item.channel.lowercase() in subscribedSet,
                             isAvailableOffline = item.id in offlineMediaIds,
+                            isLoadingStream = currentMedia?.id == item.id && isDirectStreamLoading,
+                            streamStateFeedback = if (currentMedia?.id == item.id) streamStateFeedback else "",
+                            isPrebuffered = item.id in prebufferedVideoIds,
                             verificationState = cardVerifications[item.id],
-                            showQuickVerifyChip = activeZoneId == "new_movies" || ZoneCatalog.isLatestMovieOrNatok(item),
+                            showQuickVerifyChip = activeZoneId == "movie_zone" || ZoneCatalog.isLatestMovieOrNatok(item),
                             isReportedFake = item.id in reportedFakeVideoIds,
                             onVerifyMovie = { onVerifyMovieCard(item) },
                             onReportFake = { onReportFakeMovie(item) },
@@ -643,12 +747,36 @@ fun VideoFeedGrid(
                     }
                 }
 
+                if (distinctFeed.isNotEmpty() && isLoadingMore) {
+                    val moreSlots = if (isWideGrid || isShortsOnlyMode) listOf(0, 1, 2) else listOf(0, 1)
+                    items(moreSlots, key = { idx -> "feed_more_skeleton_$idx" }) { idx ->
+                        if (isShortsOnlyMode) {
+                            ShortSkeletonCard(
+                                shimmerProgress = sharedShimmerProgress,
+                                phaseOffset = idx * 0.16f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("video_more_skeleton_card_$idx")
+                            )
+                        } else {
+                            VideoFeedSkeletonCard(
+                                shimmerProgress = sharedShimmerProgress,
+                                phaseOffset = idx * 0.16f,
+                                isWideGrid = isWideGrid,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("video_more_skeleton_card_$idx")
+                            )
+                        }
+                    }
+                }
+
                 if (distinctFeed.isNotEmpty() && (isLoadingMore || hasMore)) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "infinite_feed_footer") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 14.dp),
+                                .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isLoadingMore) {
@@ -657,12 +785,12 @@ fun VideoFeedGrid(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.2.dp,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = "Loading more YouTube videos…",
+                                        text = "Fetching more streams…",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -681,6 +809,177 @@ fun VideoFeedGrid(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberSharedFeedShimmerProgress(): Float {
+    val transition = rememberInfiniteTransition(label = "feed_skeleton_shimmer")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_sweep"
+    )
+    return progress
+}
+
+@Composable
+private fun rememberFeedShimmerBrush(
+    shimmerProgress: Float,
+    containerWidthPx: Float,
+    phaseOffset: Float = 0f
+): Brush {
+    val safeWidth = containerWidthPx.coerceAtLeast(320f)
+    val bandWidth = (safeWidth * 0.42f).coerceIn(160f, 520f)
+    val shifted = (shimmerProgress + phaseOffset) % 1f
+    val startX = -bandWidth + shifted * (safeWidth + bandWidth * 2f)
+    val baseColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val highlightColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    return Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset(startX, 0f),
+        end = Offset(startX + bandWidth, bandWidth * 0.65f)
+    )
+}
+
+@Composable
+private fun VideoFeedSkeletonCard(
+    shimmerProgress: Float,
+    phaseOffset: Float,
+    isWideGrid: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var cardWidthPx by remember { mutableStateOf(0f) }
+    val shimmerBrush = rememberFeedShimmerBrush(
+        shimmerProgress = shimmerProgress,
+        containerWidthPx = cardWidthPx,
+        phaseOffset = phaseOffset
+    )
+    Column(
+        modifier = modifier.onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() },
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(if (isWideGrid) 14.dp else 12.dp))
+                .background(shimmerBrush)
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                    shape = RoundedCornerShape(if (isWideGrid) 14.dp else 12.dp)
+                )
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .width(44.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(shimmerBrush)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(shimmerBrush)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.66f)
+                        .height(13.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(shimmerBrush)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.46f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 18.dp, height = 24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(shimmerBrush)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShortSkeletonCard(
+    shimmerProgress: Float,
+    phaseOffset: Float,
+    modifier: Modifier = Modifier
+) {
+    var cardWidthPx by remember { mutableStateOf(0f) }
+    val shimmerBrush = rememberFeedShimmerBrush(
+        shimmerProgress = shimmerProgress,
+        containerWidthPx = cardWidthPx,
+        phaseOffset = phaseOffset
+    )
+    Box(
+        modifier = modifier
+            .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() }
+            .aspectRatio(9f / 16f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(shimmerBrush)
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(14.dp)
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.86f)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.54f)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f))
+            )
         }
     }
 }
@@ -779,6 +1078,8 @@ private fun YouTubeShortsShelf(
     prioritySet: Set<String>,
     subscribedSet: Set<String> = emptySet(),
     offlineMediaIds: Set<String>,
+    loadingMediaId: String? = null,
+    prebufferedVideoIds: Set<String> = emptySet(),
     onViewAllShorts: () -> Unit,
     onPlay: (MediaItem) -> Unit,
     onPlayMp3: (MediaItem) -> Unit,
@@ -851,6 +1152,8 @@ private fun YouTubeShortsShelf(
                     isPriorityChannel = shortItem.channel.lowercase() in prioritySet,
                     isSubscribedChannel = shortItem.channel.lowercase() in subscribedSet,
                     isAvailableOffline = shortItem.id in offlineMediaIds,
+                    isLoadingStream = loadingMediaId == shortItem.id,
+                    isPrebuffered = shortItem.id in prebufferedVideoIds,
                     onPlay = { onPlay(shortItem) },
                     onPlayMp3 = { onPlayMp3(shortItem) },
                     onAddToQueue = { onAddToQueue(shortItem) },
@@ -876,6 +1179,8 @@ private fun YouTubeShortCard(
     isPriorityChannel: Boolean,
     isSubscribedChannel: Boolean = false,
     isAvailableOffline: Boolean,
+    isLoadingStream: Boolean = false,
+    isPrebuffered: Boolean = false,
     onPlay: () -> Unit,
     onPlayMp3: () -> Unit,
     onAddToQueue: () -> Unit,
@@ -903,6 +1208,70 @@ private fun YouTubeShortCard(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+
+        if (isLoadingStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC0D0E14))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), CircleShape)
+                        .testTag("card_play_loading_${item.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(40.dp),
+                        strokeWidth = 2.4.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.White.copy(alpha = 0.16f)
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = stringResource(R.string.cd_loading_video_stream),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        } else if (isPrebuffered) {
+            Surface(
+                color = Color(0xCC0B0C12),
+                shape = RoundedCornerShape(6.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .testTag("prebuffered_badge_${item.id}")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = stringResource(R.string.cd_prebuffered_instant),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.stream_instant_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
 
         // Subtle scrim strictly at the bottom text band so thumbnail center stays 100% clean
         Box(
@@ -1013,6 +1382,9 @@ private fun YouTubeVideoFeedCard(
     isPriorityChannel: Boolean,
     isSubscribedChannel: Boolean = false,
     isAvailableOffline: Boolean = false,
+    isLoadingStream: Boolean = false,
+    streamStateFeedback: String = "",
+    isPrebuffered: Boolean = false,
     verificationState: MovieVerificationState? = null,
     showQuickVerifyChip: Boolean = false,
     isReportedFake: Boolean = false,
@@ -1054,6 +1426,76 @@ private fun YouTubeVideoFeedCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (isLoadingStream) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.48f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC0D0E14))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                shape = CircleShape
+                            )
+                            .testTag("card_play_loading_${item.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(46.dp),
+                            strokeWidth = 2.6.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.White.copy(alpha = 0.16f)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_loading_video_stream),
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    @Suppress("UNUSED_EXPRESSION")
+                    streamStateFeedback
+                }
+            } else if (isPrebuffered) {
+                Surface(
+                    color = Color(0xCC0B0C12),
+                    shape = RoundedCornerShape(6.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .testTag("prebuffered_badge_${item.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bolt,
+                            contentDescription = stringResource(R.string.cd_prebuffered_instant),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.stream_instant_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
 
             if (isAvailableOffline) {
                 Surface(
@@ -1633,3 +2075,163 @@ private fun VideoActionDropdownMenu(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnlistedVideoDirectCard(
+    item: MediaItem,
+    canPlayMp4: Boolean,
+    canPlayMp3: Boolean,
+    canDownload: Boolean,
+    onPlayMp4: () -> Unit,
+    onPlayMp3: () -> Unit,
+    onSaveGalleryMp4: () -> Unit,
+    onSaveGalleryMp3: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.2.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .testTag("unlisted_video_direct_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(104.dp)
+                        .height(60.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = item.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${item.id}/hqdefault.jpg" },
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = "UNLISTED / DIRECT VIDEO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOf(item.channel, item.durationText.takeIf { it.isNotBlank() && it != "0:00" })
+                            .filterNotNull()
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (canPlayMp4) {
+                    Button(
+                        onClick = onPlayMp4,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("unlisted_play_mp4_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Play MP4",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play MP4", maxLines = 1)
+                    }
+                }
+                if (canPlayMp3) {
+                    OutlinedButton(
+                        onClick = onPlayMp3,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("unlisted_play_mp3_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = "Play MP3",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play MP3", maxLines = 1)
+                    }
+                }
+                if (canDownload) {
+                    OutlinedButton(
+                        onClick = onSaveGalleryMp4,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("unlisted_gallery_mp4_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = "Save MP4 to Gallery",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery MP4", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onSaveGalleryMp3,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("unlisted_gallery_mp3_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = "Save MP3 Audio",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery MP3", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+

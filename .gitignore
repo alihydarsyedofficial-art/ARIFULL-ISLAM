@@ -18,7 +18,9 @@ local.properties
 debug.keystore
 *-debug.log
 .vercel
+node_modules/
 web/node_modules/
+cloudflare-worker/node_modules/
 web/dist/
 web/release/
 .aistudio/

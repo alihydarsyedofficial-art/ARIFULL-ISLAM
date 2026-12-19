@@ -876,6 +876,7 @@ class BackgroundAudioService : Service() {
                 }
                 prebufferedDataSource != null -> {
                     mp.setDataSource(prebufferedDataSource)
+                    prebufferedDataSource.startInitialPrefetch()
                 }
                 else -> {
                     val headers = HashMap<String, String>()

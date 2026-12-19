@@ -43,6 +43,9 @@ const UA_AND_SCRIPT_TOKENS = [
   'lsposed',
   'frida-gadget',
   'frida-agent',
+  'gum-js-loop',
+  'reqable',
+  'httpcanary',
   'mt_hook',
   'np_hook',
 ];
@@ -159,3 +162,40 @@ export function purgeSensitiveAppState(): void {
     // ignore
   }
 }
+
+export interface BackendIntegrityVerdict {
+  ok: boolean;
+  action: 'ALLOW' | 'MONITOR' | 'CRASH_LOCK';
+  riskScore: number;
+  verdict: string;
+  aiSummary?: string;
+}
+
+/**
+ * Verifies detected client tampering signals with the backend AI-assisted integrity API.
+ */
+export async function verifyIntegrityWithBackend(
+  apiBase: string,
+  check: TamperCheckResult,
+): Promise<BackendIntegrityVerdict | null> {
+  const base = String(apiBase || '').trim().replace(/\/+$/, '');
+  if (!base.startsWith('https://')) return null;
+  try {
+    const res = await fetch(`${base}/api/yt?action=integrity_verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'web',
+        reason: check.signature || '',
+        hookDetected: Boolean(check.tampered),
+        moddingDetected: Boolean(check.tampered),
+        useAiRiskCheck: Boolean(check.tampered),
+      }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as BackendIntegrityVerdict;
+  } catch {
+    return null;
+  }
+}
+

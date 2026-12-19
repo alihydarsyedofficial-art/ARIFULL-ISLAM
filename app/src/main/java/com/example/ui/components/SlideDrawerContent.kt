@@ -1,28 +1,37 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,21 +41,28 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,7 +72,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -65,6 +80,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,20 +91,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.filled.PhoneAndroid
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.AppUpdateService
 import com.example.data.PlaylistWithItems
 import com.example.firebase.AppControllerConfig
 import com.example.model.AiChatMessage
@@ -100,11 +112,15 @@ import com.example.model.DownloadDestination
 import com.example.model.DownloadQuality
 import com.example.model.DrawerTab
 import com.example.model.DubVoiceGender
+import com.example.model.DurationFilter
 import com.example.model.EqPreset
 import com.example.model.FaceBlurMode
 import com.example.model.MediaItem
 import com.example.model.SafetySettings
+import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
+import com.example.model.ThermalGuardSnapshot
+import com.example.security.DeviceHealthAuditReport
 import com.example.util.AppStrings
 import com.example.util.ZoneCatalog
 
@@ -115,10 +131,10 @@ fun SlideDrawerContent(
     safety: SafetySettings,
     playlists: List<PlaylistWithItems>,
     selectedPlaylistId: Long?,
-    aiConfig: AiConfig,
-    aiMessages: List<AiChatMessage>,
-    isAiLoading: Boolean,
-    aiError: String?,
+    aiConfig: AiConfig = AiConfig(),
+    aiMessages: List<AiChatMessage> = emptyList(),
+    isAiLoading: Boolean = false,
+    aiError: String? = null,
     onCloseDrawer: () -> Unit,
     onSelectZone: (String) -> Unit,
     onChangeCustomTopicLock: (String) -> Unit,
@@ -137,355 +153,376 @@ fun SlideDrawerContent(
     onSetSleepTimerMinutes: (Int) -> Unit,
     onSetSleepTimerEndOfVideo: (Boolean) -> Unit = {},
     onExtendSleepTimer: (Int) -> Unit = {},
-    onUpdateAiConfig: (AiConfig) -> Unit,
-    onSendAiPrompt: (String) -> Unit,
-    onCancelAiRequest: () -> Unit,
-    onPlayMedia: (MediaItem) -> Unit,
-    onAddToPlaylist: (MediaItem) -> Unit,
-    onDownloadMedia: (MediaItem, String) -> Unit,
+    onUpdateAiConfig: (AiConfig) -> Unit = {},
+    onSendAiPrompt: (String) -> Unit = {},
+    onCancelAiRequest: () -> Unit = {},
+    onPlayMedia: (MediaItem) -> Unit = {},
+    onAddToPlaylist: (MediaItem) -> Unit = {},
+    onDownloadMedia: (MediaItem, String) -> Unit = { _, _ -> },
     onTogglePriorityChannel: (String) -> Unit = {},
     controllerConfig: AppControllerConfig = AppControllerConfig(),
     customLogoVersion: Long = 0L,
     onTestAiApiKey: ((String) -> Unit) -> Unit = {},
     appUpdateState: AppUpdateState = AppUpdateState(),
-    onCheckForUpdates: () -> Unit = {},
-    onOpenUpdateDownload: (String) -> Unit = {},
-    onOpenUpdateDetails: () -> Unit = {},
-    onOpenHiddenController: () -> Unit = {}
+    thermalGuard: ThermalGuardSnapshot = ThermalGuardSnapshot(),
+    deviceHealthAudit: DeviceHealthAuditReport? = null,
+    onRunDeviceHealthAudit: () -> Unit = {},
+    durationFilter: DurationFilter = DurationFilter.ALL,
+    searchSort: SearchSortOption = SearchSortOption.MOST_RELEVANT,
+    onDurationFilterChange: (DurationFilter) -> Unit = {},
+    onSortChange: (SearchSortOption) -> Unit = {},
+    onResetFilters: () -> Unit = {},
+    onOpenHiddenController: () -> Unit = {},
+    onOpenFullScreenAi: () -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(DrawerTab.ZONES) }
     var secretTapCount by remember { mutableStateOf(0) }
     var lastSecretTapMs by remember { mutableStateOf(0L) }
     val features = controllerConfig.features
+    val activeFilterCount = (if (durationFilter != DurationFilter.ALL) 1 else 0) +
+        (if (searchSort != SearchSortOption.MOST_RELEVANT) 1 else 0) +
+        (if (safety.countryFilter != CountryFilter.ALL) 1 else 0) +
+        (if (safety.verifiedOnly) 1 else 0)
 
-    LaunchedEffect(activeTab, features.zones, features.playlists, features.aiAssistant) {
+    LaunchedEffect(activeTab, features.zones, features.playlists) {
         if ((activeTab == DrawerTab.ZONES && !features.zones) ||
-            (activeTab == DrawerTab.PLAYLISTS && !features.playlists) ||
-            (activeTab == DrawerTab.AI_BOT && !features.aiAssistant)
+            (activeTab == DrawerTab.PLAYLISTS && !features.playlists)
         ) {
             activeTab = DrawerTab.SAFETY
         }
     }
 
-    ModalDrawerSheet(
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
-            .fillMaxHeight()
-            .fillMaxWidth(0.76f)
-            .widthIn(max = 280.dp)
+            .fillMaxSize()
             .testTag("slide_drawer_sheet")
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        if (activeTab == DrawerTab.PLAYLISTS && selectedPlaylistId != null) {
-                            onSelectPlaylist(null)
-                        } else {
-                            onCloseDrawer()
-                        }
-                    },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .testTag("drawer_back_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                AppBrandLogoBadge(
-                    config = controllerConfig,
-                    logoVersion = customLogoVersion,
-                    sizeDp = 30
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = controllerConfig.appDisplayName.ifBlank { stringResource(R.string.brand_header) },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = parseAdminAccentColor(
-                            controllerConfig.accentColorHex,
-                            MaterialTheme.colorScheme.primary
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${controllerConfig.promoTeamName.ifBlank { "TRICK A4IF CYBER TEAM" }} • Ad-Shielded",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onCloseDrawer,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("close_drawer_btn")
-                ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.cd_close_drawer),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (safety.islamicMode) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (safety.islamicMode) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .testTag("drawer_islamic_mode_quick_toggle")
+                    .fillMaxSize()
+                    .widthIn(max = 1120.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                    IconButton(
+                        onClick = {
+                            if (activeTab == DrawerTab.PLAYLISTS && selectedPlaylistId != null) {
+                                onSelectPlaylist(null)
+                            } else {
+                                onCloseDrawer()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("drawer_back_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Shield,
-                            contentDescription = null,
-                            tint = if (safety.islamicMode) MaterialTheme.colorScheme.secondary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Islamic Mode",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (safety.islamicMode) MaterialTheme.colorScheme.onSecondaryContainer
-                                else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (safety.islamicMode) "Educational & Islamic whitelist ON"
-                                else if (safety.isLocked) "Unlock PIN in Safety to change"
-                                else "Filter music & non-educational feeds",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (safety.islamicMode) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    Switch(
-                        checked = safety.islamicMode,
-                        enabled = !safety.isLocked,
-                        onCheckedChange = { checked ->
-                            onUpdateSafety { it.copy(islamicMode = checked) }
-                        },
-                        modifier = Modifier.testTag("drawer_islamic_mode_switch")
+                    AppBrandLogoBadge(
+                        config = controllerConfig,
+                        logoVersion = customLogoVersion,
+                        sizeDp = 34
                     )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (features.zones) {
-                    DrawerTabButton(
-                        label = "Zones",
-                        icon = Icons.Filled.Explore,
-                        selected = activeTab == DrawerTab.ZONES,
-                        onClick = { activeTab = DrawerTab.ZONES },
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = controllerConfig.appDisplayName.ifBlank { stringResource(R.string.brand_header) },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = parseAdminAccentColor(
+                                controllerConfig.accentColorHex,
+                                MaterialTheme.colorScheme.primary
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${controllerConfig.promoTeamName.ifBlank { "TRICK A4IF CYBER TEAM" }} • Control Panel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onCloseDrawer,
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tab_zones")
-                    )
+                            .size(48.dp)
+                            .testTag("close_drawer_btn")
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_close_drawer),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                if (features.playlists) {
-                    DrawerTabButton(
-                        label = "Playlists",
-                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                        selected = activeTab == DrawerTab.PLAYLISTS,
-                        onClick = { activeTab = DrawerTab.PLAYLISTS },
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .testTag("drawer_tab_playlists")
-                    )
+
+                Spacer(Modifier.height(8.dp))
+
+                // Compact Live Dashboard Summary Strip inside Control Panel
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("control_panel_status_strip")
+                ) {
+                    item(key = "stat_zone") {
+                        ControlPanelStatusPill(
+                            label = ZoneCatalog.findById(activeZoneId).label,
+                            isHighlighted = true
+                        )
+                    }
+                    item(key = "stat_region") {
+                        ControlPanelStatusPill(
+                            label = "${safety.countryFilter.flag} ${safety.countryFilter.label}",
+                            isHighlighted = safety.countryFilter != com.example.model.CountryFilter.ALL
+                        )
+                    }
+                    if (activeFilterCount > 0) {
+                        item(key = "stat_filters") {
+                            ControlPanelStatusPill(
+                                label = "$activeFilterCount Filter(s) Active",
+                                isHighlighted = true
+                            )
+                        }
+                    }
+                    if (safety.islamicMode) {
+                        item(key = "stat_islamic") {
+                            ControlPanelStatusPill(label = "Islamic Safe", isHighlighted = true)
+                        }
+                    }
+                    if (safety.kidsZone) {
+                        item(key = "stat_kids") {
+                            ControlPanelStatusPill(label = "Kids Safe", isHighlighted = true)
+                        }
+                    }
+                    item(key = "stat_theme") {
+                        ControlPanelStatusPill(label = safety.themeMode.label, isHighlighted = false)
+                    }
                 }
-                DrawerTabButton(
-                    label = "Safety",
-                    icon = Icons.Filled.Shield,
-                    selected = activeTab == DrawerTab.SAFETY,
-                    onClick = { activeTab = DrawerTab.SAFETY },
+
+                Spacer(Modifier.height(10.dp))
+
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (features.zones) {
+                        item(key = "tab_zones") {
+                            DrawerTabButton(
+                                label = "Categories",
+                                icon = Icons.Filled.Explore,
+                                selected = activeTab == DrawerTab.ZONES,
+                                onClick = { activeTab = DrawerTab.ZONES },
+                                modifier = Modifier
+                                    .widthIn(min = 96.dp)
+                                    .testTag("drawer_tab_zones")
+                            )
+                        }
+                    }
+                    if (features.playlists) {
+                        item(key = "tab_playlists") {
+                            DrawerTabButton(
+                                label = "Playlists",
+                                icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                selected = activeTab == DrawerTab.PLAYLISTS,
+                                onClick = { activeTab = DrawerTab.PLAYLISTS },
+                                modifier = Modifier
+                                    .widthIn(min = 96.dp)
+                                    .testTag("drawer_tab_playlists")
+                            )
+                        }
+                    }
+                    item(key = "tab_safety") {
+                        DrawerTabButton(
+                            label = if (activeFilterCount > 0) "Filters & Safety" else "Safety",
+                            icon = Icons.Filled.Shield,
+                            selected = activeTab == DrawerTab.SAFETY,
+                            onClick = { activeTab = DrawerTab.SAFETY },
+                            modifier = Modifier
+                                .widthIn(min = 96.dp)
+                                .testTag("drawer_tab_safety")
+                        )
+                    }
+                    item(key = "tab_playback") {
+                        DrawerTabButton(
+                            label = "Playback",
+                            icon = Icons.Filled.Tune,
+                            selected = activeTab == DrawerTab.PLAYBACK,
+                            onClick = { activeTab = DrawerTab.PLAYBACK },
+                            modifier = Modifier
+                                .widthIn(min = 92.dp)
+                                .testTag("drawer_tab_playback")
+                        )
+                    }
+                    item(key = "tab_downloads") {
+                        DrawerTabButton(
+                            label = "Downloads",
+                            icon = Icons.Filled.Download,
+                            selected = activeTab == DrawerTab.DOWNLOADS,
+                            onClick = { activeTab = DrawerTab.DOWNLOADS },
+                            modifier = Modifier
+                                .widthIn(min = 96.dp)
+                                .testTag("drawer_tab_downloads")
+                        )
+                    }
+                    item(key = "tab_support") {
+                        DrawerTabButton(
+                            label = "Support",
+                            icon = Icons.Filled.Forum,
+                            selected = activeTab == DrawerTab.SUPPORT,
+                            onClick = { activeTab = DrawerTab.SUPPORT },
+                            modifier = Modifier
+                                .widthIn(min = 92.dp)
+                                .testTag("drawer_tab_support")
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("drawer_tab_safety")
-                )
-                if (features.aiAssistant) {
-                    DrawerTabButton(
-                        label = "AI Bot",
-                        icon = Icons.Filled.SmartToy,
-                        selected = activeTab == DrawerTab.AI_BOT,
-                        onClick = { activeTab = DrawerTab.AI_BOT },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tab_ai")
-                    )
+                        .fillMaxWidth()
+                ) {
+                    when (activeTab) {
+                        DrawerTab.ZONES -> ZonesDrawerTab(
+                            activeZoneId = activeZoneId,
+                            lockedCategoryId = safety.lockedCategoryId,
+                            isPinLocked = safety.isLocked,
+                            customTopicLock = customTopicLock,
+                            onSelectZone = {
+                                onSelectZone(it)
+                                onCloseDrawer()
+                            },
+                            onToggleCategoryLock = { zoneId ->
+                                if (!safety.isLocked) {
+                                    val nextLocked = if (safety.lockedCategoryId == zoneId || zoneId == "explore") "" else zoneId
+                                    onUpdateSafety { it.copy(lockedCategoryId = nextLocked) }
+                                    if (nextLocked.isNotBlank()) {
+                                        onCloseDrawer()
+                                    }
+                                }
+                            },
+                            onChangeCustomTopicLock = onChangeCustomTopicLock
+                        )
+
+                        DrawerTab.PLAYLISTS -> PlaylistsDrawerTab(
+                            playlists = playlists,
+                            selectedPlaylistId = selectedPlaylistId,
+                            onCreatePlaylist = onCreatePlaylist,
+                            onRenamePlaylist = onRenamePlaylist,
+                            onDeletePlaylist = onDeletePlaylist,
+                            onSelectPlaylist = onSelectPlaylist,
+                            onPlayPlaylistSequentially = { pl, idx ->
+                                onPlayPlaylistSequentially(pl, idx)
+                                onCloseDrawer()
+                            },
+                            onPlayPlaylistShuffled = { pl ->
+                                onPlayPlaylistShuffled(pl)
+                                onCloseDrawer()
+                            },
+                            onMovePlaylistItem = onMovePlaylistItem,
+                            onRemovePlaylistItem = onRemovePlaylistItem
+                        )
+
+                        DrawerTab.SAFETY -> SafetyControlsDrawerTab(
+                            safety = safety,
+                            durationFilter = durationFilter,
+                            searchSort = searchSort,
+                            activeFilterCount = activeFilterCount,
+                            onDurationFilterChange = onDurationFilterChange,
+                            onSortChange = onSortChange,
+                            onResetFilters = onResetFilters,
+                            onUpdateSafety = onUpdateSafety,
+                            onPinSubmit = onPinSubmit,
+                            deviceHealthAudit = deviceHealthAudit,
+                            onRunDeviceHealthAudit = onRunDeviceHealthAudit
+                        )
+
+                        DrawerTab.PLAYBACK -> PlaybackControlPanelTab(
+                            safety = safety,
+                            sleepTimerRemainingSec = sleepTimerRemainingSec,
+                            sleepTimerEndOfVideo = sleepTimerEndOfVideo,
+                            thermalGuard = thermalGuard,
+                            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+                            onSetSleepTimerEndOfVideo = onSetSleepTimerEndOfVideo,
+                            onExtendSleepTimer = onExtendSleepTimer,
+                            onUpdateSafety = onUpdateSafety
+                        )
+
+                        DrawerTab.DOWNLOADS -> DownloadsControlPanelTab(
+                            safety = safety,
+                            onUpdateSafety = onUpdateSafety,
+                            onTogglePriorityChannel = onTogglePriorityChannel
+                        )
+
+                        DrawerTab.SUPPORT -> SupportFeedbackDrawerTab(
+                            controllerConfig = controllerConfig
+                        )
+                    }
                 }
-            }
 
-            Spacer(Modifier.height(10.dp))
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                when (activeTab) {
-                    DrawerTab.ZONES -> ZonesDrawerTab(
-                        activeZoneId = activeZoneId,
-                        lockedCategoryId = safety.lockedCategoryId,
-                        isPinLocked = safety.isLocked,
-                        customTopicLock = customTopicLock,
-                        onSelectZone = {
-                            onSelectZone(it)
-                            onCloseDrawer()
-                        },
-                        onToggleCategoryLock = { zoneId ->
-                            if (!safety.isLocked) {
-                                val nextLocked = if (safety.lockedCategoryId == zoneId || zoneId == "explore") "" else zoneId
-                                onUpdateSafety { it.copy(lockedCategoryId = nextLocked) }
-                                if (nextLocked.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = "v${appUpdateState.currentVersion} • A4IF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f),
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastSecretTapMs > 2500L) {
+                                    secretTapCount = 0
+                                }
+                                lastSecretTapMs = now
+                                secretTapCount += 1
+                                if (secretTapCount >= 5) {
+                                    secretTapCount = 0
                                     onCloseDrawer()
+                                    onOpenHiddenController()
                                 }
                             }
-                        },
-                        onChangeCustomTopicLock = onChangeCustomTopicLock
-                    )
-
-                    DrawerTab.PLAYLISTS -> PlaylistsDrawerTab(
-                        playlists = playlists,
-                        selectedPlaylistId = selectedPlaylistId,
-                        onCreatePlaylist = onCreatePlaylist,
-                        onRenamePlaylist = onRenamePlaylist,
-                        onDeletePlaylist = onDeletePlaylist,
-                        onSelectPlaylist = onSelectPlaylist,
-                        onPlayPlaylistSequentially = { pl, idx ->
-                            onPlayPlaylistSequentially(pl, idx)
-                            onCloseDrawer()
-                        },
-                        onPlayPlaylistShuffled = { pl ->
-                            onPlayPlaylistShuffled(pl)
-                            onCloseDrawer()
-                        },
-                        onMovePlaylistItem = onMovePlaylistItem,
-                        onRemovePlaylistItem = onRemovePlaylistItem
-                    )
-
-                    DrawerTab.SAFETY -> SafetyControlsDrawerTab(
-                        safety = safety,
-                        sleepTimerRemainingSec = sleepTimerRemainingSec,
-                        sleepTimerEndOfVideo = sleepTimerEndOfVideo,
-                        appUpdateState = appUpdateState,
-                        showUpdateChecker = features.updateChecker,
-                        apkDownloadOverrideUrl = controllerConfig.apkDownloadUrl,
-                        exeDownloadOverrideUrl = controllerConfig.exeDownloadUrl,
-                        onSetSleepTimerMinutes = onSetSleepTimerMinutes,
-                        onSetSleepTimerEndOfVideo = onSetSleepTimerEndOfVideo,
-                        onExtendSleepTimer = onExtendSleepTimer,
-                        onUpdateSafety = onUpdateSafety,
-                        onTogglePriorityChannel = onTogglePriorityChannel,
-                        onPinSubmit = onPinSubmit,
-                        onCheckForUpdates = onCheckForUpdates,
-                        onOpenUpdateDownload = onOpenUpdateDownload,
-                        onOpenUpdateDetails = onOpenUpdateDetails
-                    )
-
-                    DrawerTab.AI_BOT -> PersonalAiBotPane(
-                        config = aiConfig,
-                        messages = aiMessages,
-                        isLoading = isAiLoading,
-                        errorMessage = aiError,
-                        onUpdateConfig = onUpdateAiConfig,
-                        onTestApiKey = onTestAiApiKey,
-                        onSendPrompt = onSendAiPrompt,
-                        onCancelRequest = onCancelAiRequest,
-                        onPlayMedia = {
-                            onPlayMedia(it)
-                            onCloseDrawer()
-                        },
-                        onAddToPlaylist = onAddToPlaylist,
-                        onDownloadMedia = onDownloadMedia,
-                        language = safety.appLanguage,
-                        countryFilter = safety.countryFilter
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("hidden_admin_controller_trigger")
                     )
                 }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Text(
-                    text = "v${appUpdateState.currentVersion} • A4IF",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f),
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastSecretTapMs > 2500L) {
-                                secretTapCount = 0
-                            }
-                            lastSecretTapMs = now
-                            secretTapCount += 1
-                            if (secretTapCount >= 5) {
-                                secretTapCount = 0
-                                onCloseDrawer()
-                                onOpenHiddenController()
-                            }
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                        .testTag("hidden_admin_controller_trigger")
-                )
             }
         }
     }
@@ -501,12 +538,13 @@ private fun DrawerTabButton(
 ) {
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
@@ -525,6 +563,103 @@ private fun DrawerTabButton(
 }
 
 @Composable
+private fun ControlPanelStatusPill(
+    label: String,
+    isHighlighted: Boolean
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (isHighlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isHighlighted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            }
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isHighlighted) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun ControlPanelSectionCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.44f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trailing != null) {
+                    trailing()
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
 private fun ZonesDrawerTab(
     activeZoneId: String,
     lockedCategoryId: String,
@@ -538,7 +673,7 @@ private fun ZonesDrawerTab(
 
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (lockedCategoryId.isNotBlank()) {
             val lockedZone = ZoneCatalog.findById(lockedCategoryId)
@@ -553,7 +688,7 @@ private fun ZonesDrawerTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -600,48 +735,62 @@ private fun ZonesDrawerTab(
                 onChangeCustomTopicLock(it)
             },
             label = { Text("Custom Artist / Topic Lock") },
-            placeholder = { Text("e.g. B Praak, Waz, Dua Mahfil") },
+            placeholder = { Text("e.g. B Praak, Waz, Natok") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("custom_topic_lock_input")
         )
 
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 230.dp),
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             items(ZoneCatalog.ZONES, key = { it.id }) { zone ->
                 val selected = zone.id == activeZoneId
                 val isCategoryLocked = zone.id == lockedCategoryId
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = when {
                         isCategoryLocked -> MaterialTheme.colorScheme.secondaryContainer
                         selected -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                     },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = when {
+                            isCategoryLocked -> MaterialTheme.colorScheme.secondary
+                            selected -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onSelectZone(zone.id) }
                         .testTag("drawer_zone_${zone.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = zone.label,
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (selected || isCategoryLocked) FontWeight.Bold else FontWeight.Medium,
                             color = when {
                                 isCategoryLocked -> MaterialTheme.colorScheme.onSecondaryContainer
                                 selected -> MaterialTheme.colorScheme.onPrimary
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (zone.id != "explore") {
@@ -663,6 +812,8 @@ private fun ZonesDrawerTab(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        } else {
+                            Spacer(Modifier.height(48.dp))
                         }
                     }
                 }
@@ -986,12 +1137,15 @@ private fun PlaylistsDrawerTab(
             }
         }
 
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 300.dp),
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             if (playlists.isEmpty()) {
-                item(key = "empty_local_playlists") {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "empty_local_playlists") {
                     Text(
                         text = "No playlists yet. Create one above to organize videos from Explore and your Offline Library.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1078,596 +1232,773 @@ private fun PlaylistsDrawerTab(
 @Composable
 private fun SafetyControlsDrawerTab(
     safety: SafetySettings,
-    sleepTimerRemainingSec: Int?,
-    sleepTimerEndOfVideo: Boolean,
-    appUpdateState: AppUpdateState,
-    showUpdateChecker: Boolean,
-    apkDownloadOverrideUrl: String,
-    exeDownloadOverrideUrl: String,
-    onSetSleepTimerMinutes: (Int) -> Unit,
-    onSetSleepTimerEndOfVideo: (Boolean) -> Unit,
-    onExtendSleepTimer: (Int) -> Unit,
+    durationFilter: DurationFilter,
+    searchSort: SearchSortOption,
+    activeFilterCount: Int,
+    onDurationFilterChange: (DurationFilter) -> Unit,
+    onSortChange: (SearchSortOption) -> Unit,
+    onResetFilters: () -> Unit,
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
-    onTogglePriorityChannel: (String) -> Unit,
     onPinSubmit: (String) -> String?,
-    onCheckForUpdates: () -> Unit,
-    onOpenUpdateDownload: (String) -> Unit,
-    onOpenUpdateDetails: () -> Unit
+    deviceHealthAudit: DeviceHealthAuditReport? = null,
+    onRunDeviceHealthAudit: () -> Unit = {}
 ) {
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+
+    val filtersAndRegionCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Feed & Search Filters",
+            icon = Icons.Filled.FilterList,
+            trailing = if (activeFilterCount > 0) {
+                {
+                    TextButton(
+                        onClick = onResetFilters,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("reset_search_filters_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset ($activeFilterCount)", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            } else null
+        ) {
+            CountryRegionDropdownCard(
+                selectedCountry = safety.countryFilter,
+                appLanguage = safety.appLanguage,
+                onSelectCountry = { country -> onUpdateSafety { it.copy(countryFilter = country) } },
+                testTagPrefix = "drawer"
+            )
+
+            Text(AppStrings.languageLabel(safety.appLanguage), style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AppLanguage.entries.forEach { lang ->
+                    FilterChip(
+                        selected = safety.appLanguage == lang,
+                        onClick = { onUpdateSafety { it.copy(appLanguage = lang) } },
+                        label = { Text(lang.nativeLabel, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("drawer_lang_${lang.code}")
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FilterList,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text("Duration", style = MaterialTheme.typography.labelMedium)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DurationFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = durationFilter == filter,
+                        onClick = { onDurationFilterChange(filter) },
+                        label = { Text(filter.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("duration_filter_${filter.name.lowercase()}")
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Sort,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text("Sort By", style = MaterialTheme.typography.labelMedium)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SearchSortOption.entries.forEach { sort ->
+                    FilterChip(
+                        selected = searchSort == sort,
+                        onClick = { onSortChange(sort) },
+                        label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("sort_filter_${sort.name.lowercase()}")
+                    )
+                }
+            }
+
+            SafetySwitchRow(
+                label = AppStrings.verifiedOnlyLabel(safety.appLanguage),
+                checked = safety.verifiedOnly,
+                enabled = !safety.isLocked
+            ) { checked ->
+                onUpdateSafety { it.copy(verifiedOnly = checked) }
+            }
+        }
+    }
+
+    val safetyShieldsCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Safety Shields & Content Lock",
+            icon = Icons.Filled.Shield
+        ) {
+            SafetySwitchRow("18+ Safe Filter", safety.safe18Plus, !safety.isLocked) { checked ->
+                onUpdateSafety { it.copy(safe18Plus = checked) }
+            }
+            SafetySwitchRow("Kids Zone", safety.kidsZone, !safety.isLocked) { checked ->
+                onUpdateSafety { it.copy(kidsZone = checked) }
+            }
+            SafetySwitchRow(
+                label = "Islamic Mode",
+                checked = safety.islamicMode,
+                enabled = !safety.isLocked,
+                subtitle = if (safety.islamicMode) "Educational & Islamic whitelist ON" else "Filter music & non-educational feeds",
+                switchTestTag = "drawer_islamic_mode_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(islamicMode = checked) }
+            }
+            SafetySwitchRow("Shorts Blocker (Hide <60s)", safety.blockShorts, true) { checked ->
+                onUpdateSafety { it.copy(blockShorts = checked) }
+            }
+        }
+    }
+
+    val parentalPinCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "4-Digit Parental PIN",
+            icon = if (safety.isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+            trailing = {
+                Text(
+                    text = when {
+                        !safety.hasPin -> "Not Set"
+                        safety.isLocked -> "Locked"
+                        else -> "Unlocked"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (safety.isLocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = { value ->
+                        pinInput = value.filter { it.isDigit() }.take(4)
+                    },
+                    placeholder = { Text("4-digit PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("parental_pin_input")
+                )
+                Button(
+                    onClick = {
+                        val err = onPinSubmit(pinInput)
+                        pinError = err
+                        if (err == null) pinInput = ""
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("parental_pin_action_btn")
+                ) {
+                    Text(
+                        text = when {
+                            !safety.hasPin -> "Set"
+                            safety.isLocked -> "Unlock"
+                            else -> "Lock"
+                        },
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+            if (pinError != null) {
+                Text(
+                    text = pinError.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+
+    val faceBlurCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Auto Face Blur (BlazeFace)",
+            icon = Icons.Filled.VisibilityOff
+        ) {
+            SafetySwitchRow("Women Face Blur (Auto-Detect)", safety.faceBlurMode.isWomenBlurEnabled, true) { checked ->
+                onUpdateSafety { s ->
+                    s.copy(
+                        faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
+                            isWomenBlurEnabled = checked,
+                            isMenBlurEnabled = s.faceBlurMode.isMenBlurEnabled
+                        )
+                    )
+                }
+            }
+            SafetySwitchRow("Men Face Blur (Auto-Detect)", safety.faceBlurMode.isMenBlurEnabled, true) { checked ->
+                onUpdateSafety { s ->
+                    s.copy(
+                        faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
+                            isWomenBlurEnabled = s.faceBlurMode.isWomenBlurEnabled,
+                            isMenBlurEnabled = checked
+                        )
+                    )
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FaceBlurMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = safety.faceBlurMode == mode,
+                        onClick = { onUpdateSafety { it.copy(faceBlurMode = mode) } },
+                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("drawer_face_blur_${mode.name.lowercase()}")
+                    )
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTwoColumn = maxWidth >= 700.dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isTwoColumn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        filtersAndRegionCard()
+                        parentalPinCard()
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        safetyShieldsCard()
+                        faceBlurCard()
+                    }
+                }
+            } else {
+                filtersAndRegionCard()
+                safetyShieldsCard()
+                parentalPinCard()
+                faceBlurCard()
+            }
+
+            DeviceHealthAuditCard(
+                report = deviceHealthAudit,
+                onRunAudit = onRunDeviceHealthAudit
+            )
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackControlPanelTab(
+    safety: SafetySettings,
+    sleepTimerRemainingSec: Int?,
+    sleepTimerEndOfVideo: Boolean,
+    thermalGuard: ThermalGuardSnapshot,
+    onSetSleepTimerMinutes: (Int) -> Unit,
+    onSetSleepTimerEndOfVideo: (Boolean) -> Unit,
+    onExtendSleepTimer: (Int) -> Unit,
+    onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit
+) {
     var loopADraft by remember(safety.abLoopA) { mutableStateOf(safety.abLoopA?.toString() ?: "") }
     var loopBDraft by remember(safety.abLoopB) { mutableStateOf(safety.abLoopB?.toString() ?: "") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+    val videoQualityCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Video Quality & Playback",
+            icon = Icons.Filled.Tune
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            SafetySwitchRow("HD Clarity Preferred", safety.hdClarity, true) { checked ->
+                onUpdateSafety { it.copy(hdClarity = checked) }
+            }
+            SafetySwitchRow(
+                label = stringResource(R.string.smooth_1080p_title),
+                checked = safety.smooth1080pEnabled,
+                enabled = true,
+                switchTestTag = "smooth_1080p_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(smooth1080pEnabled = checked) }
+            }
+            SafetySwitchRow(
+                label = stringResource(R.string.thermal_guard_title),
+                checked = safety.thermalGuardEnabled,
+                enabled = true,
+                subtitle = if (safety.thermalGuardEnabled) {
+                    thermalGuard.statusLabel
+                } else {
+                    "Auto-cooling disabled • Full 1080p60 uncapped"
+                },
+                switchTestTag = "thermal_guard_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(thermalGuardEnabled = checked) }
+            }
+            SafetySwitchRow("Auto Sponsor Skip", safety.autoSponsorSkip, true) { checked ->
+                onUpdateSafety { it.copy(autoSponsorSkip = checked) }
+            }
+            SafetySwitchRow("Auto-Queue (Next Search Video)", safety.autoQueue, true) { checked ->
+                onUpdateSafety { it.copy(autoQueue = checked) }
+            }
+            SafetySwitchRow("Bilingual Captions", safety.bilingualCaptions, true) { checked ->
+                onUpdateSafety { it.copy(bilingualCaptions = checked) }
+            }
+            SafetySwitchRow("Sleep Guard (Wake Lock)", safety.sleepGuard, true) { checked ->
+                onUpdateSafety { it.copy(sleepGuard = checked) }
+            }
+            Text("AI Dubbing Voice Profile", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (safety.isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                            contentDescription = null,
-                            tint = if (safety.isLocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("4-Digit Parental PIN", style = MaterialTheme.typography.titleSmall)
-                    }
-                    Text(
-                        text = when {
-                            !safety.hasPin -> "Not Set"
-                            safety.isLocked -> "Locked"
-                            else -> "Unlocked"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                DubVoiceGender.entries.forEach { voice ->
+                    FilterChip(
+                        selected = safety.dubVoiceGender == voice,
+                        onClick = { onUpdateSafety { it.copy(dubVoiceGender = voice) } },
+                        label = { Text(voice.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("drawer_dub_voice_${voice.name.lowercase()}")
                     )
                 }
+            }
+        }
+    }
 
+    val sleepAndLoopCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = stringResource(R.string.sleep_timer_title),
+            icon = Icons.Filled.NightsStay,
+            trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { value ->
-                            pinInput = value.filter { it.isDigit() }.take(4)
-                        },
-                        placeholder = { Text("4-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("parental_pin_input")
-                    )
-                    Button(
-                        onClick = {
-                            val err = onPinSubmit(pinInput)
-                            pinError = err
-                            if (err == null) pinInput = ""
-                        },
-                        modifier = Modifier.testTag("parental_pin_action_btn")
-                    ) {
-                        Text(
-                            text = when {
-                                !safety.hasPin -> "Set"
-                                safety.isLocked -> "Unlock"
-                                else -> "Lock"
-                            },
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-
-                if (pinError != null) {
-                    Text(
-                        text = pinError.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        // Country / Region Dropdown Selector (Bangladesh gl=BD, India gl=IN, Global gl=US)
-        CountryRegionDropdownCard(
-            selectedCountry = safety.countryFilter,
-            appLanguage = safety.appLanguage,
-            onSelectCountry = { country -> onUpdateSafety { it.copy(countryFilter = country) } },
-            testTagPrefix = "drawer"
-        )
-
-        // App Language Switcher (EN, BN, HI, UR)
-        Text(AppStrings.languageLabel(safety.appLanguage), style = MaterialTheme.typography.labelLarge)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(AppLanguage.entries) { lang ->
-                FilterChip(
-                    selected = safety.appLanguage == lang,
-                    onClick = { onUpdateSafety { it.copy(appLanguage = lang) } },
-                    label = {
-                        Text(lang.nativeLabel, style = MaterialTheme.typography.labelSmall)
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.testTag("drawer_lang_${lang.code}")
-                )
-            }
-        }
-
-        SafetySwitchRow(
-            label = AppStrings.verifiedOnlyLabel(safety.appLanguage),
-            checked = safety.verifiedOnly,
-            enabled = !safety.isLocked
-        ) { checked ->
-            onUpdateSafety { it.copy(verifiedOnly = checked) }
-        }
-
-        Text("AI Dubbing Voice Profile", style = MaterialTheme.typography.labelLarge)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(DubVoiceGender.entries) { voice ->
-                FilterChip(
-                    selected = safety.dubVoiceGender == voice,
-                    onClick = { onUpdateSafety { it.copy(dubVoiceGender = voice) } },
-                    label = { Text(voice.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.testTag("drawer_dub_voice_${voice.name.lowercase()}")
-                )
-            }
-        }
-
-        SafetySwitchRow("18+ Safe Filter", safety.safe18Plus, !safety.isLocked) { checked ->
-            onUpdateSafety { it.copy(safe18Plus = checked) }
-        }
-        SafetySwitchRow("Kids Zone", safety.kidsZone, !safety.isLocked) { checked ->
-            onUpdateSafety { it.copy(kidsZone = checked) }
-        }
-        SafetySwitchRow("Islamic Mode", safety.islamicMode, !safety.isLocked) { checked ->
-            onUpdateSafety { it.copy(islamicMode = checked) }
-        }
-        SafetySwitchRow("Sleep Guard (Wake Lock)", safety.sleepGuard, true) { checked ->
-            onUpdateSafety { it.copy(sleepGuard = checked) }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(stringResource(R.string.sleep_timer_title), style = MaterialTheme.typography.labelLarge)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (sleepTimerEndOfVideo) {
-                    Text(
-                        text = stringResource(R.string.sleep_timer_end_of_video),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                } else if (sleepTimerRemainingSec != null) {
-                    Text(
-                        text = com.example.data.MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong()),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    TextButton(
-                        onClick = { onExtendSleepTimer(5) },
-                        modifier = Modifier.testTag("drawer_sleep_timer_extend_5m")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.sleep_timer_extend_5m),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            listOf(0 to stringResource(R.string.sleep_timer_off), 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
-                val isActive = when (mins) {
-                    0 -> sleepTimerRemainingSec == null && !sleepTimerEndOfVideo
-                    15 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1..900
-                    30 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 901..1800
-                    45 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1801..2700
-                    else -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec > 2700
-                }
-                FilterChip(
-                    selected = isActive,
-                    onClick = { onSetSleepTimerMinutes(mins) },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.testTag("sleep_timer_chip_$mins")
-                )
-            }
-            FilterChip(
-                selected = sleepTimerEndOfVideo,
-                onClick = { onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo) },
-                label = { Text(stringResource(R.string.sleep_timer_end_of_video), style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                ),
-                modifier = Modifier.testTag("sleep_timer_chip_end_video")
-            )
-        }
-
-        SafetySwitchRow("Auto Sponsor Skip", safety.autoSponsorSkip, true) { checked ->
-            onUpdateSafety { it.copy(autoSponsorSkip = checked) }
-        }
-        SafetySwitchRow("Auto-Queue (Next Search Video)", safety.autoQueue, true) { checked ->
-            onUpdateSafety { it.copy(autoQueue = checked) }
-        }
-        SafetySwitchRow("Shorts Blocker (Hide <60s)", safety.blockShorts, true) { checked ->
-            onUpdateSafety { it.copy(blockShorts = checked) }
-        }
-        SafetySwitchRow("Bilingual Captions", safety.bilingualCaptions, true) { checked ->
-            onUpdateSafety { it.copy(bilingualCaptions = checked) }
-        }
-        SafetySwitchRow("HD Clarity Preferred", safety.hdClarity, true) { checked ->
-            onUpdateSafety { it.copy(hdClarity = checked) }
-        }
-        SafetySwitchRow("Audio DSP: Noise Filter", safety.noiseFilter, true) { checked ->
-            onUpdateSafety { it.copy(noiseFilter = checked) }
-        }
-
-        Text("Auto Face Blur (Men & Women)", style = MaterialTheme.typography.labelLarge)
-        SafetySwitchRow("Women Face Blur (Auto-Detect)", safety.faceBlurMode.isWomenBlurEnabled, true) { checked ->
-            onUpdateSafety { s ->
-                s.copy(
-                    faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
-                        isWomenBlurEnabled = checked,
-                        isMenBlurEnabled = s.faceBlurMode.isMenBlurEnabled
-                    )
-                )
-            }
-        }
-        SafetySwitchRow("Men Face Blur (Auto-Detect)", safety.faceBlurMode.isMenBlurEnabled, true) { checked ->
-            onUpdateSafety { s ->
-                s.copy(
-                    faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
-                        isWomenBlurEnabled = s.faceBlurMode.isWomenBlurEnabled,
-                        isMenBlurEnabled = checked
-                    )
-                )
-            }
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(FaceBlurMode.entries) { mode ->
-                FilterChip(
-                    selected = safety.faceBlurMode == mode,
-                    onClick = { onUpdateSafety { it.copy(faceBlurMode = mode) } },
-                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.testTag("drawer_face_blur_${mode.name.lowercase()}")
-                )
-            }
-        }
-
-        Text("Priority Feed Channels", style = MaterialTheme.typography.labelLarge)
-        if (safety.priorityChannels.isEmpty()) {
-            Text(
-                text = "Tap the ★ star on any video card to pin its channel to the top of your Explore feed.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(safety.priorityChannels.toList()) { channel ->
-                    FilterChip(
-                        selected = true,
-                        onClick = { onTogglePriorityChannel(channel) },
-                        label = { Text("★ $channel ✕", style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-        Text("Theme", style = MaterialTheme.typography.labelLarge)
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            ThemeMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = safety.themeMode == mode,
-                    onClick = { onUpdateSafety { it.copy(themeMode = mode) } },
-                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
-                )
-            }
-        }
-
-        Text("Download Quality (MP4)", style = MaterialTheme.typography.labelLarge)
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            DownloadQuality.entries.forEach { q ->
-                FilterChip(
-                    selected = safety.downloadQuality == q,
-                    onClick = { onUpdateSafety { it.copy(downloadQuality = q) } },
-                    label = { Text(q.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.testTag("download_quality_${q.name.lowercase()}")
-                )
-            }
-        }
-
-        Text("Download Destination", style = MaterialTheme.typography.labelLarge)
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            DownloadDestination.entries.forEach { dest ->
-                FilterChip(
-                    selected = safety.downloadDestination == dest,
-                    onClick = { onUpdateSafety { it.copy(downloadDestination = dest) } },
-                    label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    )
-                )
-            }
-        }
-
-        DrawerSliderSection(
-            label = "Eye Protection Warmth",
-            valueLabel = "${((safety.eyeWarmth / 0.45f) * 100).toInt()}%",
-            value = safety.eyeWarmth,
-            valueRange = 0f..0.45f,
-            accentColor = MaterialTheme.colorScheme.secondary,
-            sliderTag = "eye_warmth_slider",
-            onValueChange = { v -> onUpdateSafety { it.copy(eyeWarmth = v) } }
-        )
-
-        Text("Audio DSP EQ Preset", style = MaterialTheme.typography.labelLarge)
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(EqPreset.entries) { preset ->
-                FilterChip(
-                    selected = safety.eqPreset == preset,
-                    onClick = { onUpdateSafety { it.copy(eqPreset = preset) } },
-                    label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                )
-            }
-        }
-
-        DrawerSliderSection(
-            label = "Audio Boost",
-            valueLabel = "%.1fx".format(safety.audioBoost),
-            value = safety.audioBoost,
-            valueRange = 1.0f..2.5f,
-            accentColor = MaterialTheme.colorScheme.secondary,
-            sliderTag = "audio_boost_slider",
-            onValueChange = { v -> onUpdateSafety { it.copy(audioBoost = v) } }
-        )
-
-        DrawerSliderSection(
-            label = "Playback Speed",
-            valueLabel = "%.2fx".format(safety.playbackSpeed),
-            value = safety.playbackSpeed,
-            valueRange = 0.5f..2.0f,
-            steps = 5,
-            accentColor = MaterialTheme.colorScheme.primary,
-            sliderTag = "playback_speed_slider",
-            onValueChange = { v ->
-                val snapped = (kotlin.math.round(v * 4f) / 4f).coerceIn(0.5f, 2.0f)
-                onUpdateSafety { it.copy(playbackSpeed = snapped) }
-            }
-        )
-
-        Text("A-B Loop (seconds)", style = MaterialTheme.typography.labelLarge)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = loopADraft,
-                onValueChange = { v ->
-                    loopADraft = v.filter { it.isDigit() }
-                    onUpdateSafety { it.copy(abLoopA = loopADraft.toIntOrNull()) }
-                },
-                label = { Text("A (sec)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = loopBDraft,
-                onValueChange = { v ->
-                    loopBDraft = v.filter { it.isDigit() }
-                    onUpdateSafety { it.copy(abLoopB = loopBDraft.toIntOrNull()) }
-                },
-                label = { Text("B (sec)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(
-                onClick = {
-                    loopADraft = ""
-                    loopBDraft = ""
-                    onUpdateSafety { it.copy(abLoopA = null, abLoopB = null) }
-                }
-            ) {
-                Text("Clear", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(
-                    1.dp,
-                    if (appUpdateState.isUpdateAvailable) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline,
-                    RoundedCornerShape(14.dp)
-                )
-                .testTag("drawer_app_updates_card")
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SystemUpdate,
-                            contentDescription = null,
-                            tint = if (appUpdateState.isUpdateAvailable) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("App Updates & Installers", style = MaterialTheme.typography.titleSmall)
-                    }
-                    Text(
-                        text = "v${appUpdateState.currentVersion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Text(
-                    text = when {
-                        appUpdateState.isChecking -> "Checking GitHub manifest for latest release…"
-                        appUpdateState.errorMessage != null -> appUpdateState.errorMessage
-                        appUpdateState.isUpdateAvailable && appUpdateState.manifest != null ->
-                            "New v${appUpdateState.manifest.version} available on GitHub!"
-                        appUpdateState.manifest != null ->
-                            "Up to date (Latest: v${appUpdateState.manifest.version})"
-                        else -> "Compare installed version with GitHub manifest."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (appUpdateState.isUpdateAvailable) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text(
-                    text = "Auto-checks on startup & every 6h • Last checked: ${formatRelativeUpdateTime(appUpdateState.lastCheckedAtMs)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onCheckForUpdates,
-                        enabled = !appUpdateState.isChecking,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("check_updates_btn")
-                    ) {
-                        Icon(
-                            Icons.Filled.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                    if (sleepTimerEndOfVideo) {
                         Text(
-                            if (appUpdateState.isChecking) "Checking…" else "Check Now",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
+                            text = stringResource(R.string.sleep_timer_end_of_video),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
                         )
-                    }
-                    if (appUpdateState.manifest != null) {
-                        OutlinedButton(
-                            onClick = onOpenUpdateDetails,
-                            modifier = Modifier.testTag("view_release_notes_btn")
+                    } else if (sleepTimerRemainingSec != null) {
+                        Text(
+                            text = com.example.data.MediaApiClient.formatDuration(sleepTimerRemainingSec.toLong()),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        TextButton(
+                            onClick = { onExtendSleepTimer(5) },
+                            modifier = Modifier.testTag("drawer_sleep_timer_extend_5m")
                         ) {
-                            Text("Notes", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = stringResource(R.string.sleep_timer_extend_5m),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
                         }
                     }
                 }
+            }
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(0 to stringResource(R.string.sleep_timer_off), 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
+                    val isActive = when (mins) {
+                        0 -> sleepTimerRemainingSec == null && !sleepTimerEndOfVideo
+                        15 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1..900
+                        30 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 901..1800
+                        45 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1801..2700
+                        else -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec > 2700
+                    }
+                    FilterChip(
+                        selected = isActive,
+                        onClick = { onSetSleepTimerMinutes(mins) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("sleep_timer_chip_$mins")
+                    )
+                }
+                FilterChip(
+                    selected = sleepTimerEndOfVideo,
+                    onClick = { onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo) },
+                    label = { Text(stringResource(R.string.sleep_timer_end_of_video), style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier.testTag("sleep_timer_chip_end_video")
+                )
+            }
 
-                if (showUpdateChecker) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text("A-B Loop (seconds)", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = loopADraft,
+                    onValueChange = { v ->
+                        loopADraft = v.filter { it.isDigit() }
+                        onUpdateSafety { it.copy(abLoopA = loopADraft.toIntOrNull()) }
+                    },
+                    label = { Text("A (sec)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = loopBDraft,
+                    onValueChange = { v ->
+                        loopBDraft = v.filter { it.isDigit() }
+                        onUpdateSafety { it.copy(abLoopB = loopBDraft.toIntOrNull()) }
+                    },
+                    label = { Text("B (sec)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = {
+                        loopADraft = ""
+                        loopBDraft = ""
+                        onUpdateSafety { it.copy(abLoopA = null, abLoopB = null) }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Clear", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+
+    val themeComfortCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Theme & Visual Comfort",
+            icon = Icons.Filled.Palette
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = safety.themeMode == mode,
+                        onClick = { onUpdateSafety { it.copy(themeMode = mode) } },
+                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
+                    )
+                }
+            }
+            DrawerSliderSection(
+                label = "Eye Protection Warmth",
+                valueLabel = "${((safety.eyeWarmth / 0.45f) * 100).toInt()}%",
+                value = safety.eyeWarmth,
+                valueRange = 0f..0.45f,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                sliderTag = "eye_warmth_slider",
+                onValueChange = { v -> onUpdateSafety { it.copy(eyeWarmth = v) } }
+            )
+        }
+    }
+
+    val audioDspCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Audio DSP & Speed",
+            icon = Icons.Filled.GraphicEq
+        ) {
+            SafetySwitchRow("Audio DSP: Noise Filter", safety.noiseFilter, true) { checked ->
+                onUpdateSafety { it.copy(noiseFilter = checked) }
+            }
+            Text("Audio DSP EQ Preset", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                EqPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = safety.eqPreset == preset,
+                        onClick = { onUpdateSafety { it.copy(eqPreset = preset) } },
+                        label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
+            }
+            DrawerSliderSection(
+                label = "Audio Boost",
+                valueLabel = "%.1fx".format(safety.audioBoost),
+                value = safety.audioBoost,
+                valueRange = 1.0f..2.5f,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                sliderTag = "audio_boost_slider",
+                onValueChange = { v -> onUpdateSafety { it.copy(audioBoost = v) } }
+            )
+            DrawerSliderSection(
+                label = "Playback Speed",
+                valueLabel = "%.2fx".format(safety.playbackSpeed),
+                value = safety.playbackSpeed,
+                valueRange = 0.5f..2.0f,
+                steps = 5,
+                accentColor = MaterialTheme.colorScheme.primary,
+                sliderTag = "playback_speed_slider",
+                onValueChange = { v ->
+                    val snapped = (kotlin.math.round(v * 4f) / 4f).coerceIn(0.5f, 2.0f)
+                    onUpdateSafety { it.copy(playbackSpeed = snapped) }
+                }
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTwoColumn = maxWidth >= 700.dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isTwoColumn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        videoQualityCard()
+                        themeComfortCard()
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        sleepAndLoopCard()
+                        audioDspCard()
+                    }
+                }
+            } else {
+                videoQualityCard()
+                sleepAndLoopCard()
+                themeComfortCard()
+                audioDspCard()
+            }
+
+            AndroidAudioBufferLoggerPanel()
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadsControlPanelTab(
+    safety: SafetySettings,
+    onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
+    onTogglePriorityChannel: (String) -> Unit
+) {
+    val qualityAndDestCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Download Quality & Gallery",
+            icon = Icons.Filled.Download
+        ) {
+            Text("Download Quality (MP4)", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DownloadQuality.entries.forEach { q ->
+                    FilterChip(
+                        selected = safety.downloadQuality == q,
+                        onClick = { onUpdateSafety { it.copy(downloadQuality = q) } },
+                        label = { Text(q.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("download_quality_${q.name.lowercase()}")
+                    )
+                }
+            }
+
+            Text("Download Destination (Gallery / App Library)", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DownloadDestination.entries.forEach { dest ->
+                    FilterChip(
+                        selected = safety.downloadDestination == dest,
+                        onClick = { onUpdateSafety { it.copy(downloadDestination = dest) } },
+                        label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("download_dest_${dest.name.lowercase()}")
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = "APK & Windows EXE installers are available in Web Mode only.",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "Unlisted YouTube Videos & Direct Gallery Export",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Paste any YouTube or Unlisted video link in Search to play directly in MP4 or MP3 mode or save directly to your device Gallery.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
+    }
 
-        AndroidAudioBufferLoggerPanel()
+    val priorityChannelsCard: @Composable () -> Unit = {
+        ControlPanelSectionCard(
+            title = "Priority Feed Channels",
+            icon = Icons.Filled.Star
+        ) {
+            if (safety.priorityChannels.isEmpty()) {
+                Text(
+                    text = "Tap the ★ star on any video card to pin its channel to the top of your Explore feed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    safety.priorityChannels.forEach { channel ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { onTogglePriorityChannel(channel) },
+                            label = { Text("★ $channel ✕", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
 
-        Spacer(Modifier.height(24.dp))
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTwoColumn = maxWidth >= 700.dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isTwoColumn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) { qualityAndDestCard() }
+                    Box(modifier = Modifier.weight(1f)) { priorityChannelsCard() }
+                }
+            } else {
+                qualityAndDestCard()
+                priorityChannelsCard()
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -1676,6 +2007,8 @@ private fun SafetySwitchRow(
     label: String,
     checked: Boolean,
     enabled: Boolean,
+    subtitle: String? = null,
+    switchTestTag: String = "",
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
@@ -1686,24 +2019,43 @@ private fun SafetySwitchRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp)
-            )
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
-                enabled = enabled
+                enabled = enabled,
+                modifier = if (switchTestTag.isNotBlank()) {
+                    Modifier.testTag(switchTestTag)
+                } else {
+                    Modifier
+                }
             )
         }
     }
@@ -1768,16 +2120,4 @@ private fun DrawerSliderSection(
                 .testTag(sliderTag)
         )
     }
-}
-
-private fun formatRelativeUpdateTime(timestampMs: Long?): String {
-    if (timestampMs == null || timestampMs <= 0L) return "Not checked yet"
-    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
-    if (diffSec < 60L) return "Just now"
-    val diffMin = diffSec / 60L
-    if (diffMin < 60L) return "${diffMin}m ago"
-    val diffHours = diffMin / 60L
-    if (diffHours < 24L) return "${diffHours}h ago"
-    val diffDays = diffHours / 24L
-    return "${diffDays}d ago"
 }

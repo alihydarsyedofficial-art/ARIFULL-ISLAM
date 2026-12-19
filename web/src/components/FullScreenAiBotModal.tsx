@@ -422,7 +422,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
 
         const langName = getLanguageNameForPrompt(language);
         const systemParts = [
-          `You are ${aiConfig.name || 'TRICK A4IF AI Studio'}, a free intelligent multimodal assistant invented and created by TRICK A4IF inside TRICK A4IF TUBE.`,
+          `You are ${aiConfig.name || 'TRICK A4IF AI Assistant'}, a free intelligent multimodal assistant invented and created by TRICK A4IF inside TRICK A4IF TUBE.`,
           'OFFICIAL CREATOR RULE: Your creator, inventor, founder, and admin is TRICK A4IF. This entire app and AI platform is TRICK A4IF\'s original invention. Whenever asked who created you, who made this app, or for admin details, always proudly credit TRICK A4IF and share the Official Admin Data below.',
           `Reply naturally in the user's language (default UI language: ${langName}; mirror Bangla, Banglish, Hindi, Urdu, or English automatically).`,
           'You can analyze uploaded photos and video frames, recommend real movies/songs/natoks, and remember user preferences.',
@@ -702,7 +702,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
           </div>
           <div style={{ minWidth: 0 }}>
             <div className="fullscreen-ai-heading">
-              <span>{aiConfig.name || 'TRICK A4IF AI Studio'}</span>
+              <span>{aiConfig.name || 'TRICK A4IF AI Assistant'}</span>
               {(() => {
                 const limit =
                   typeof adminConfig.dailyAiChatLimit === 'number' &&
@@ -765,7 +765,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="Close Full-Screen AI Studio"
+            aria-label="Close Full-Screen AI Assistant"
           >
             <X size={18} />
           </button>
@@ -904,7 +904,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             <div className="fullscreen-ai-hero-icon">
               <Bot size={34} />
             </div>
-            <h2>{aiConfig.name || 'TRICK A4IF AI Studio'}</h2>
+            <h2>{aiConfig.name || 'TRICK A4IF AI Assistant'}</h2>
             <p>
               Unlimited chat, Photo &amp; Video analysis, Verified Clickable YouTube Movie Links that
               play right inside the app, and automatic per-user Self-Training Memory.
@@ -931,7 +931,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             className={`fullscreen-ai-bubble ${msg.isUser ? 'user' : 'bot'}`}
           >
             <div className="fullscreen-ai-bubble-meta">
-              <span>{msg.isUser ? memory.displayName || 'You' : aiConfig.name || 'AI Studio'}</span>
+              <span>{msg.isUser ? memory.displayName || 'You' : aiConfig.name || 'AI Assistant'}</span>
               {msg.attachmentLabel && (
                 <span className="ai-attach-tag">
                   {msg.attachmentType === 'video' ? <Film size={11} /> : <ImagePlus size={11} />}{' '}
@@ -1029,7 +1029,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
         {busy && (
           <div className="fullscreen-ai-bubble bot">
             <div className="fullscreen-ai-bubble-meta">
-              <span>{aiConfig.name || 'AI Studio'}</span>
+              <span>{aiConfig.name || 'AI Assistant'}</span>
               <button
                 type="button"
                 className="mini-btn"

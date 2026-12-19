@@ -353,7 +353,7 @@ test('Electron local proxy CORS, /api/download/proxy routing, preload.js, and we
     (r) => r.source === '/api/download/proxy' && r.destination === '/api/download',
   );
   assert.equal(hasProxyRewrite, true, 'web/vercel.json must rewrite /api/download/proxy to /api/download');
-  assert.equal(fs.existsSync(path.join(repoRoot, 'public', 'assets', 'aistudio')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'public', 'assets', 'aistudio')), false);
 });
 
 test('Electron desktop downloadHandlers match Web/Android probeAndDownloadInstaller and 2MB chunked proxy logic', async () => {
@@ -1032,20 +1032,47 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
   assert.equal(internal.isAllowedUpstreamMediaUrl('https://evil.example.com/payload.mp4'), false);
   assert.equal(internal.isAllowedUpstreamMediaUrl('https://169.254.169.254/latest/meta-data/'), false);
 
-  // /health HEAD probe returns 200 with X-Edge-Colo
+  // /health HEAD & GET probes return 200 with X-Edge-Colo and X-Worker-Version
   const healthReq = new Request('https://tricka4if-edge.workers.dev/health', { method: 'HEAD' });
   const healthRes = await worker.fetch(healthReq, { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' }, {});
   assert.equal(healthRes.status, 200);
   assert.ok(healthRes.headers.get('X-Edge-Colo'));
+  assert.equal(healthRes.headers.get('X-Worker-Version'), '2.2');
 
-  // Proxy HEAD probe handles upstream 429 and exposes X-Rate-Limited + X-Mirror-Host
+  const getHealthRes = await worker.fetch(
+    new Request('https://tricka4if-edge.workers.dev/health', { method: 'GET' }),
+    { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' },
+    {},
+  );
+  assert.equal(getHealthRes.status, 200);
+  const getHealthJson = await getHealthRes.json();
+  assert.equal(getHealthJson.ok, true);
+  assert.equal(getHealthJson.edge, 'cloudflare');
+  assert.equal(getHealthJson.version, '2.2');
+
+  // /api/yt?action=health falls back cleanly on Edge when origin returns 451 DEPLOYMENT_DISABLED
   const origFetch = global.fetch;
   try {
-    global.fetch = async () =>
-      new Response(null, {
+    global.fetch = async (url) => {
+      if (String(url).includes('trick-a4if.vercel.app')) {
+        return new Response('DEPLOYMENT_DISABLED', { status: 451 });
+      }
+      return new Response(null, {
         status: 429,
         headers: { 'content-type': 'text/plain' },
       });
+    };
+    const apiHealthRes = await worker.fetch(
+      new Request('https://tricka4if-edge.workers.dev/api/yt?action=health', { method: 'GET' }),
+      { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' },
+      {},
+    );
+    assert.equal(apiHealthRes.status, 200);
+    const apiHealthJson = await apiHealthRes.json();
+    assert.equal(apiHealthJson.ok, true);
+    assert.equal(apiHealthJson.source, 'cf-edge-health');
+    assert.ok(Array.isArray(apiHealthJson.endpoints) && apiHealthJson.endpoints.length > 0);
+
     const probeUrl =
       'https://tricka4if-edge.workers.dev/api/yt?action=proxy&url=' +
       encodeURIComponent('https://rr3---sn.googlevideo.com/videoplayback?itag=18') +
@@ -1108,14 +1135,46 @@ test('api/yt.js supports fast HEAD proxy probe with 405->Range fallback, Cloudfl
     const {
       StreamMirrorHealthMonitor,
       sanitizeCloudflareWorkerUrl,
+      testCloudflareEdgeRelay,
     } = await import('../src/utils/cloudflareEdge.ts');
 
     assert.equal(
       sanitizeCloudflareWorkerUrl('https://tricka4if-edge.example.workers.dev/'),
       'https://tricka4if-edge.example.workers.dev',
     );
+    assert.equal(
+      sanitizeCloudflareWorkerUrl('tricka4if-edge.example.workers.dev/'),
+      'https://tricka4if-edge.example.workers.dev',
+    );
     assert.equal(sanitizeCloudflareWorkerUrl('http://localhost:8787'), '');
     assert.equal(sanitizeCloudflareWorkerUrl('https://127.0.0.1/test'), '');
+
+    // testCloudflareEdgeRelay must reject arbitrary HTML 200 responses and accept valid Worker JSON /health
+    global.fetch = async (url) => {
+      if (String(url).includes('html-spa.example.com')) {
+        return new Response('<!doctype html><html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, edge: 'cloudflare', version: '2.2', colo: 'SIN' }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-edge-colo': 'SIN',
+          'x-worker-version': '2.2',
+          'x-edge-cache': 'EDGE-HEALTH',
+        },
+      });
+    };
+    const htmlProbe = await testCloudflareEdgeRelay('https://html-spa.example.com');
+    assert.equal(htmlProbe.ok, false);
+    assert.match(htmlProbe.error, /not a Trick A4if Worker/i);
+
+    const healthyProbe = await testCloudflareEdgeRelay('tricka4if-edge.example.workers.dev');
+    assert.equal(healthyProbe.ok, true);
+    assert.equal(healthyProbe.colo, 'SIN');
+    assert.equal(healthyProbe.version, '2.2');
 
     const monitor = new StreamMirrorHealthMonitor();
     const statusPhases = [];
@@ -1909,8 +1968,8 @@ test('Zero-Key Auto-Discovering AI Kernel rotates across Google, OVHcloud anonym
       path.join(repoRoot, 'web', 'src', 'utils', 'zeroKeyAiClient.ts'),
       'utf8',
     );
-    const drawerSrc = fs.readFileSync(
-      path.join(repoRoot, 'web', 'src', 'components', 'SlideDrawer.tsx'),
+    const fullScreenAiSrc = fs.readFileSync(
+      path.join(repoRoot, 'web', 'src', 'components', 'FullScreenAiBotModal.tsx'),
       'utf8',
     );
     const adminAiSrc = fs.readFileSync(
@@ -1920,7 +1979,9 @@ test('Zero-Key Auto-Discovering AI Kernel rotates across Google, OVHcloud anonym
     assert.ok(zeroKeyClientSrc.includes("from 'firebase/ai'"));
     assert.ok(zeroKeyClientSrc.includes('new GoogleAIBackend()'));
     assert.ok(
-      drawerSrc.includes('askAutoRotatingAi') || drawerSrc.includes('askZeroKeyAutoRotatingAi'),
+      fullScreenAiSrc.includes('askAutoRotatingAi') ||
+        fullScreenAiSrc.includes('askZeroKeyAutoRotatingAi') ||
+        webAppSrc.includes('askAutoRotatingAi'),
     );
     assert.ok(
       adminAiSrc.includes('askAutoRotatingAi') || adminAiSrc.includes('askZeroKeyAutoRotatingAi'),
@@ -2355,8 +2416,950 @@ test('Auto-floating mini-player when scrolling away from active video player has
   assert.ok(webCssSrc.includes('.player-mini-drag-bar'));
 });
 
+test('Root package.json and package-lock.json exist and stay synced for Cloudflare Workers/Pages npm clean-install', () => {
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const rootLock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
 
+  assert.equal(rootPkg.name, rootLock.name);
+  assert.equal(rootPkg.version, rootLock.version);
+  assert.equal(rootLock.lockfileVersion, 3);
+  assert.equal(rootLock.packages[''].name, rootPkg.name);
+  assert.equal(rootLock.packages[''].version, rootPkg.version);
+  assert.ok(typeof rootPkg.scripts.build === 'string' && rootPkg.scripts.build.includes('web'));
+  assert.ok(typeof rootPkg.scripts.deploy === 'string' && rootPkg.scripts.deploy.includes('wrangler deploy'));
+});
 
+test('Fast MP4 stream extraction, parallel batch failover, and advanced background preloading stay synced across Worker, API, Android, and Web', () => {
+  const workerSrc = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'worker.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
+  const prebufSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'service', 'PrebufferedAudioDataSource.kt'),
+    'utf8',
+  );
+  const mediaApiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  const vmSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'viewmodel', 'TubeViewModel.kt'),
+    'utf8',
+  );
+  const stageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const gridSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+  const mainSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
 
+  // 1) Backend early-exit racing + proxyUrl inclusion
+  assert.ok(workerSrc.includes('raceWithEarlyExit'));
+  assert.ok(apiSrc.includes('raceWithEarlyExit'));
+  assert.ok(apiSrc.includes('proxyUrl:'));
 
+  // 2) Android 0ms PrewarmedVideoHeadCache + in-flight deduplication + fixed server-IP-bound ranking
+  assert.ok(prebufSrc.includes('object PrewarmedVideoHeadCache'));
+  assert.ok(prebufSrc.includes('VIDEO_FAST_PROBE_BYTES'));
+  assert.ok(mediaApiSrc.includes('inFlightStreamFetches'));
+  assert.ok(mediaApiSrc.includes('getCachedStreamFor'));
+  assert.ok(mediaApiSrc.includes('prewarmVideoStreamHead'));
+  assert.ok(mediaApiSrc.includes('cloudServerDirectUrls'));
+
+  // 3) Android ViewModel + Grid scroll-based & upcoming background prewarming
+  assert.ok(vmSrc.includes('prefetchVisibleFeedStreams'));
+  assert.ok(vmSrc.includes('prewarmUpcomingVideosAfter'));
+  assert.ok(gridSrc.includes('onVisibleItemsChanged'));
+  assert.ok(mainSrc.includes('prefetchVisibleFeedStreams'));
+
+  // 4) Android PlayerStage 0ms prewarmed cache consumption + parallel 4-way batch failover
+  assert.ok(stageSrc.includes('PrewarmedVideoHeadCache.get(media.id)'));
+  assert.ok(stageSrc.includes('PrewarmedVideoHeadCache.put('));
+  assert.ok(stageSrc.includes('PrewarmedVideoHeadCache.invalidate(media.id)'));
+  assert.ok(stageSrc.includes('completedBatchCount'));
+  assert.ok(stageSrc.includes('.take(4)'));
+
+  // 5) Web cache-first MP4 resolution, 15-min stream cache TTL, upcoming queue prewarmer, and tighter watchdogs
+  assert.ok(webAppSrc.includes('now - cached.at < 900_000'));
+  assert.ok(webAppSrc.includes("resolveStreamsFast(item.id, 7500, false, 'all')"));
+  assert.ok(webAppSrc.includes('Worker 4b: Pre-warm'));
+  assert.ok(webPlayerSrc.includes('4800'));
+});
+
+test('Animated skeleton placeholders and 256KB MP4 RAM pre-buffering have Android <-> Web parity', () => {
+  const androidGridSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+  const prebufSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'service', 'PrebufferedAudioDataSource.kt'),
+    'utf8',
+  );
+  const mediaApiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  const stageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
+  const webCssSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'styles.css'), 'utf8');
+
+  // 1) Android animated shimmer skeleton cards (initial + pagination + Shorts)
+  assert.ok(androidGridSrc.includes('rememberFeedShimmerBrush'));
+  assert.ok(androidGridSrc.includes('VideoFeedSkeletonCard'));
+  assert.ok(androidGridSrc.includes('ShortSkeletonCard'));
+  assert.ok(androidGridSrc.includes('feed_skeleton_loading_header'));
+  assert.ok(androidGridSrc.includes('video_more_skeleton_card_'));
+
+  // 2) Web animated shimmer skeleton grids (initial + pagination + Shorts) + buffering shimmer bar
+  assert.ok(webAppSrc.includes('video-skeleton-card'));
+  assert.ok(webAppSrc.includes('short-skeleton-card'));
+  assert.ok(webAppSrc.includes('video-skeleton-more-wrap'));
+  assert.ok(webCssSrc.includes('@keyframes skeletonShimmerSweep'));
+  assert.ok(webPlayerSrc.includes('player-buffering-shimmer-bar'));
+
+  // 3) True 256KB MP4 RAM pre-buffering + eager first-window prefetch + universal PrebufferedHttpMediaDataSource playback
+  assert.ok(prebufSrc.includes('VIDEO_PREBUFFER_BYTES = 256 * 1024'));
+  assert.ok(prebufSrc.includes('schedulePrefetch(headBytes.size.toLong())'));
+  assert.ok(mediaApiSrc.includes('AudioStreamPreloader.VIDEO_PREBUFFER_BYTES'));
+  assert.ok(stageSrc.includes('canUsePrebufferedMp4'));
+  assert.ok(stageSrc.includes('if (embedError != null && !latestIsDirectStreamLoading)'));
+  assert.ok(webAppSrc.includes('prebufferMp4Head'));
+});
+
+test('Audit regression guards: HLS proxy exclusion, early-exit fetch aborts, cancellable probes, shared prefetch pool, and responsive shimmer', async () => {
+  // 1) Behavioral test on Cloudflare Worker: HLS .m3u8 gets empty proxyUrl, MP4 gets proxyUrl, and slow losing InnerTube fetch aborts on early exit
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const worker = workerMod.default;
+  const origFetch = global.fetch;
+  let abortedLosingFetches = 0;
+  try {
+    let callIdx = 0;
+    global.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/youtubei/v1/player')) {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return new Response(
+            JSON.stringify({
+              playabilityStatus: { status: 'OK' },
+              streamingData: {
+                formats: [
+                  {
+                    url: 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=18',
+                    mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                    height: 360,
+                    qualityLabel: '360p',
+                    bitrate: 650000,
+                  },
+                ],
+                adaptiveFormats: [
+                  {
+                    url: 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=140',
+                    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                    audioQuality: 'AUDIO_QUALITY_MEDIUM',
+                    bitrate: 128000,
+                  },
+                ],
+                hlsManifestUrl: 'https://manifest.googlevideo.com/api/manifest/hls_variant/example/master.m3u8',
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return await new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            abortedLosingFetches += 1;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          if (init?.signal?.aborted) {
+            onAbort();
+          } else {
+            init?.signal?.addEventListener('abort', onAbort, { once: true });
+          }
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const edgeRes = await worker.fetch(
+      new Request('https://tricka4if-edge.workers.dev/api/yt?action=streams&v=dQw4w9WgXcQ&fresh=1', { method: 'GET' }),
+      {},
+      {},
+    );
+    assert.equal(edgeRes.status, 200);
+    const body = await edgeRes.json();
+    const mp4Cand = (body.videoCandidates || []).find((c) => String(c.mimeType).includes('mp4'));
+    const hlsCand = (body.videoCandidates || []).find(
+      (c) => String(c.mimeType).includes('mpegurl') || String(c.url).includes('.m3u8'),
+    );
+    assert.ok(mp4Cand && mp4Cand.proxyUrl.startsWith('/api/yt?action=proxy'), 'MP4 candidate must keep proxyUrl');
+    assert.ok(hlsCand, 'HLS candidate should be present');
+    assert.equal(hlsCand.proxyUrl, '', 'HLS .m3u8 manifest must NOT be wrapped in byte-range proxyUrl');
+    assert.ok(abortedLosingFetches >= 1, 'Losing InnerTube fetches must be aborted when race exits early');
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  // 2) Web TypeScript fallback fix + prebufferMp4Head body drain + PlayerHost mediaRef watchdog fix
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
+  assert.ok(!webAppSrc.includes('healthyHost:'), 'Invalid MirrorProbeStatus field healthyHost must be removed');
+  assert.ok(!webAppSrc.includes('probedCount:'), 'Invalid MirrorProbeStatus field probedCount must be removed');
+  assert.ok(webAppSrc.includes('await res.arrayBuffer()'), 'prebufferMp4Head must drain response body bytes');
+  assert.ok(webPlayerSrc.includes('const mediaRef = useRef(media)'), 'PlayerHost must sync mediaRef for watchdog');
+  assert.ok(
+    webPlayerSrc.includes('[isYouTube, isMp3Mode, directSrc, media.id, directCandidateIdx, directCandidates.length]'),
+    'PlayerHost loadWatchdog effect must depend on media.id rather than full media object',
+  );
+
+  // 3) Backend api/yt.js HLS proxy skip + tierAbort cancellation
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
+  assert.ok(apiSrc.includes("proxyUrl: isHls ? '' : buildProxyPath(url, uaKey)"));
+  assert.ok(apiSrc.includes('() => tierAbort.abort()'));
+
+  // 4) Android audit fixes: cancellable OkHttp preload, shared daemon pool, explicit startInitialPrefetch, IOException rethrow, atomic dedupe, 4KB probe, shared responsive shimmer
+  const prebufSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'service', 'PrebufferedAudioDataSource.kt'),
+    'utf8',
+  );
+  const mediaApiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  const stageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const gridSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+
+  assert.ok(prebufSrc.includes('suspend fun preloadHeadCancellable('));
+  assert.ok(prebufSrc.includes('SHARED_PREFETCH_EXECUTOR'));
+  assert.ok(prebufSrc.includes('fun startInitialPrefetch()'));
+  assert.ok(prebufSrc.includes('throw e'));
+  assert.ok(mediaApiSrc.includes('val existing = inFlightStreamFetches.putIfAbsent(inFlightKey, candidate)'));
+  assert.ok(mediaApiSrc.includes('preloadHeadCancellable('));
+  assert.ok(mediaApiSrc.includes('val isHlsCandidate = DownloadFormatResolver.isHlsCandidate(directUrl, mime)'));
+  assert.ok(stageSrc.includes('matchesActiveCandidates'));
+  assert.ok(stageSrc.includes('AudioStreamPreloader.VIDEO_FAST_PROBE_BYTES'));
+  assert.ok(stageSrc.includes('preparedPrebuffered.startInitialPrefetch()'));
+  assert.ok(gridSrc.includes('rememberSharedFeedShimmerProgress'));
+  assert.ok(gridSrc.includes('feed_refresh_shimmer_strip'));
+  assert.ok(!gridSrc.includes('-320f + shifted * 1240f'));
+});
+
+test('Cloudflare Worker serves full-stack SPA static assets when ASSETS binding exists and trusts .workers.dev/.pages.dev', async () => {
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const worker = workerMod.default;
+  const { resolveAllowedCorsOrigin } = worker._internal;
+
+  assert.equal(resolveAllowedCorsOrigin('https://trick-a4if.example.workers.dev'), 'https://trick-a4if.example.workers.dev');
+  assert.equal(resolveAllowedCorsOrigin('https://trick-a4if.pages.dev'), 'https://trick-a4if.pages.dev');
+
+  const assetsMock = {
+    async fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === '/' || u.pathname === '/index.html') {
+        return new Response('<!doctype html><html><body>TRICK A4IF TUBE</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    },
+  };
+
+  // Root HTML serves bundled web app when ASSETS binding is present
+  const rootHtmlRes = await worker.fetch(
+    new Request('https://trick-a4if.workers.dev/', { headers: { Accept: 'text/html' } }),
+    { ASSETS: assetsMock },
+    {},
+  );
+  assert.equal(rootHtmlRes.status, 200);
+  const htmlText = await rootHtmlRes.text();
+  assert.ok(htmlText.includes('TRICK A4IF TUBE'));
+
+  // SPA navigation route falls back to /index.html
+  const spaRes = await worker.fetch(
+    new Request('https://trick-a4if.workers.dev/watch/dQw4w9WgXcQ', { headers: { Accept: 'text/html' } }),
+    { ASSETS: assetsMock },
+    {},
+  );
+  assert.equal(spaRes.status, 200);
+
+  // /health always returns Edge JSON even when ASSETS binding is present
+  const healthRes = await worker.fetch(
+    new Request('https://trick-a4if.workers.dev/health'),
+    { ASSETS: assetsMock },
+    {},
+  );
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.staticAssetsHosted, true);
+
+  const { isTrustedGitHubDownloadUrl } = await import('../src/utils/versionCheck.ts');
+  assert.equal(isTrustedGitHubDownloadUrl('https://trick-a4if.myaccount.workers.dev/api/download/apk'), true);
+  assert.equal(isTrustedGitHubDownloadUrl('https://trick-a4if.pages.dev/api/download/exe'), true);
+
+  const rootWrangler = fs.readFileSync(path.join(repoRoot, 'wrangler.toml'), 'utf8');
+  assert.ok(rootWrangler.includes('directory = "web/dist"'));
+  assert.ok(rootWrangler.includes('binding = "ASSETS"'));
+});
+
+test('Drawer cleanup, slide-out Gemini tab, strict MP4/MP3 lock, and Tier 2 YouTube bot unblockers stay in parity across Web, Worker, and Android', () => {
+  const workerSrc = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'worker.js'), 'utf8');
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webDrawerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'SlideDrawer.tsx'), 'utf8');
+  const webCssSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'styles.css'), 'utf8');
+  const vmSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'viewmodel', 'TubeViewModel.kt'),
+    'utf8',
+  );
+  const mediaApiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  const androidDrawerSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'SlideDrawerContent.kt'),
+    'utf8',
+  );
+
+  // 1. Control panel removes Cloudflare/update cards and Check Updates buttons; single Gemini launcher lives in TopBar
+  assert.equal(androidDrawerSrc.includes('drawer_cloudflare_edge_card'), false);
+  assert.equal(androidDrawerSrc.includes('drawer_app_updates_card'), false);
+  assert.equal(androidDrawerSrc.includes('check_updates_btn'), false);
+  assert.equal(webDrawerSrc.includes('Check Updates'), false);
+  assert.equal(webDrawerSrc.includes('onOpenFullScreenAi'), false);
+  assert.ok(webAppSrc.includes('topbar-ai-btn'));
+  assert.ok(webCssSrc.includes('control-panel-fullscreen'));
+
+  // 2. Strict MP4 lock: neither Android nor Web auto-flips MP4 loading into MP3 mode
+  assert.equal(vmSrc.includes('playbackMode = PlaybackMode.MP3'), true);
+  const retryDirectIdx = vmSrc.indexOf('fun retryDirectStream(');
+  const nextFnIdx = vmSrc.indexOf('fun addToQueue(', retryDirectIdx);
+  const retryDirectBody = vmSrc.slice(retryDirectIdx, nextFnIdx);
+  assert.equal(retryDirectBody.includes('PlaybackMode.MP3'), false);
+  assert.equal(webAppSrc.includes("setPlaybackMode('MP3');\n        void startMp3AudioEngine"), false);
+
+  // 3. YouTube Tier 2 embed/testsuite bot-unblockers present in both Worker and Android MediaApiClient
+  for (const clientName of ['TVHTML5_SIMPLY_EMBEDDED_PLAYER', 'WEB_EMBEDDED_PLAYER', 'ANDROID_TESTSUITE']) {
+    assert.ok(workerSrc.includes(clientName), `Worker must include ${clientName}`);
+    assert.ok(mediaApiSrc.includes(`clientName = "${clientName}"`), `Android tier2UnblockClients must include ${clientName}`);
+  }
+});
+
+test('BlazeFace TFLite assets, category de-duplication, 5-tab Control Panel, Unlisted gallery controls, and Admin Live Debugger Fix stay in parity', () => {
+  // 1. Bundled BlazeFace TFLite model present on both Android and Web
+  const androidTflite = path.join(repoRoot, 'app', 'src', 'main', 'assets', 'blaze_face_short_range.tflite');
+  const webTflite = path.join(repoRoot, 'web', 'public', 'models', 'blaze_face_short_range.tflite');
+  assert.equal(fs.existsSync(androidTflite), true, 'Android BlazeFace .tflite must exist');
+  assert.equal(fs.existsSync(webTflite), true, 'Web BlazeFace .tflite must exist');
+  assert.ok(fs.statSync(androidTflite).size > 100_000, 'Android BlazeFace .tflite must be non-trivial');
+  assert.ok(fs.statSync(webTflite).size > 100_000, 'Web BlazeFace .tflite must be non-trivial');
+
+  // 2. Duplicate/unwanted categories removed from active zone catalogs across Android and Web
+  const zoneCatalogSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'ZoneCatalog.kt'),
+    'utf8',
+  );
+  const webZonesSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'utils', 'zones.ts'), 'utf8');
+  assert.equal(zoneCatalogSrc.includes('id = "bajibala_natok"'), false);
+  assert.equal(zoneCatalogSrc.includes('id = "bangla_natok"'), false);
+  assert.ok(zoneCatalogSrc.includes('id = "natok"'));
+  assert.equal(webZonesSrc.includes("id: 'bajibala_natok'"), false);
+  assert.equal(webZonesSrc.includes("id: 'bangla_natok'"), false);
+  assert.ok(webZonesSrc.includes("id: 'natok'"));
+
+  // 3. Full-screen 5-tab Control Panel + no nav_tab_ai + Unlisted direct gallery actions + Admin Live Debugger
+  const mediaModelsSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'model', 'MediaModels.kt'),
+    'utf8',
+  );
+  const mainActivitySrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  const videoFeedGridSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'VideoFeedGrid.kt'),
+    'utf8',
+  );
+  const adminStudioSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdminStudioOpsPanels.kt'),
+    'utf8',
+  );
+  const adminOpsWebSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'AdminOpsPanel.tsx'),
+    'utf8',
+  );
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+
+  for (const tabName of ['ZONES', 'PLAYLISTS', 'SAFETY', 'PLAYBACK', 'DOWNLOADS']) {
+    assert.ok(mediaModelsSrc.includes(tabName), `Android DrawerTab missing ${tabName}`);
+  }
+  assert.equal(mediaModelsSrc.includes('AI_BOT,'), false);
+  assert.equal(mainActivitySrc.includes('nav_tab_ai'), false);
+  assert.ok(mainActivitySrc.includes('topbar_fullscreen_ai_btn'));
+
+  assert.ok(videoFeedGridSrc.includes('unlisted_video_direct_card'));
+  assert.ok(videoFeedGridSrc.includes('unlisted_gallery_mp4_btn'));
+  assert.ok(videoFeedGridSrc.includes('unlisted_gallery_mp3_btn'));
+  assert.ok(webAppSrc.includes('unlisted-video-direct-card'));
+
+  assert.ok(adminStudioSrc.includes('admin_live_debugger_card'));
+  assert.ok(adminStudioSrc.includes('admin_run_live_debug_btn'));
+  assert.ok(adminStudioSrc.includes('admin_auto_fix_all_btn'));
+  assert.ok(adminOpsWebSrc.includes('admin-live-debugger-card'));
+  assert.ok(adminOpsWebSrc.includes('admin-run-live-debug-btn'));
+  assert.ok(adminOpsWebSrc.includes('admin-auto-fix-all-btn'));
+});
+
+test('Responsive mobile/desktop dashboards, header filter removal into control panel, and movie/islamic category deduplication stay in parity', async () => {
+  const zoneCatalogSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'ZoneCatalog.kt'),
+    'utf8',
+  );
+  const mainActivitySrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  const androidDrawerSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'SlideDrawerContent.kt'),
+    'utf8',
+  );
+  const webZonesSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'utils', 'zones.ts'), 'utf8');
+  const webAppSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const webDrawerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'SlideDrawer.tsx'), 'utf8');
+  const webCssSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'styles.css'), 'utf8');
+
+  // 1. Overlapping movie/natok/islamic duplicates removed from ZONES while normalized cleanly
+  for (const removedId of [
+    'new_movies',
+    'bd_movies',
+    'indian_bangla_movie',
+    'kolkata_bangla',
+    'waz_mahfil',
+    'dua_mahfil',
+    'zakir_naik',
+  ]) {
+    assert.equal(zoneCatalogSrc.includes(`id = "${removedId}"`), false, `Android ZONES must exclude ${removedId}`);
+    assert.equal(webZonesSrc.includes(`id: '${removedId}'`), false, `Web ZONES must exclude ${removedId}`);
+  }
+  for (const keptId of ['movie_zone', 'bangla_movie', 'hindi_movie', 'hindi_bangla_dub', 'natok', 'islamic_zone']) {
+    assert.ok(zoneCatalogSrc.includes(`id = "${keptId}"`), `Android ZONES must include ${keptId}`);
+    assert.ok(webZonesSrc.includes(`id: '${keptId}'`), `Web ZONES must include ${keptId}`);
+  }
+  const { resolveZoneById, normalizeZoneId } = await import('../src/utils/zones.ts');
+  assert.equal(normalizeZoneId('new_movies'), 'movie_zone');
+  assert.equal(normalizeZoneId('bd_movies'), 'bangla_movie');
+  assert.equal(normalizeZoneId('indian_bangla_movie'), 'bangla_movie');
+  assert.equal(normalizeZoneId('waz_mahfil'), 'islamic_zone');
+  assert.equal(resolveZoneById('dua_mahfil').id, 'islamic_zone');
+
+  // 2. Topbar filter/slider toggle removed from header and moved inside Control Panel
+  assert.equal(mainActivitySrc.includes('topbar_filters_btn'), false);
+  assert.equal(mainActivitySrc.includes('advanced_search_filters'), false);
+  assert.equal(webAppSrc.includes('topbar-filters-btn'), false);
+  assert.equal(webAppSrc.includes('SearchFilterPanel'), false);
+
+  assert.ok(androidDrawerSrc.includes('onDurationFilterChange'));
+  assert.ok(androidDrawerSrc.includes('onSortChange'));
+  assert.ok(androidDrawerSrc.includes('onResetFilters'));
+  assert.ok(webDrawerSrc.includes('onSelectDuration'));
+  assert.ok(webDrawerSrc.includes('onSelectSort'));
+  assert.ok(webDrawerSrc.includes('onResetFilters'));
+
+  // 3. Upgraded full-screen Control Panel & Mobile/Windows responsive dashboard parity
+  assert.ok(androidDrawerSrc.includes('ControlPanelStatusPill'));
+  assert.ok(androidDrawerSrc.includes('ControlPanelSectionCard'));
+  assert.ok(androidDrawerSrc.includes('GridCells.Adaptive'));
+  assert.ok(mainActivitySrc.includes('nav_rail_controls'));
+
+  assert.ok(webDrawerSrc.includes('control-panel-summary-strip'));
+  assert.ok(webDrawerSrc.includes('control-panel-bento-grid'));
+  assert.ok(webDrawerSrc.includes('control-panel-section-card'));
+  assert.ok(webAppSrc.includes('dashboard-nav'));
+  assert.ok(webAppSrc.includes('desktop-rail-only-btn'));
+  assert.ok(webCssSrc.includes('.control-panel-bento-grid'));
+  assert.ok(webCssSrc.includes('@media (min-width: 900px)'));
+  assert.ok(webCssSrc.includes('.drawer-sheet.control-panel-fullscreen'));
+});
+
+test('Server-side YouTube cookies (Netscape cookies.txt / base64 / header), SAPISIDHASH signing, and native-client isolation stay synced across api/yt.js and Cloudflare Worker', async () => {
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const worker = workerMod.default;
+  const apiMod = await import('../../api/yt.js');
+  const apiExports = apiMod.default?.parseYouTubeCookieInput ? apiMod.default : apiMod;
+
+  const fixedNow = 1_800_000_000;
+  const futureExp = fixedNow + 86_400;
+  const pastExp = fixedNow - 10;
+  const sampleNetscape = [
+    '# Netscape HTTP Cookie File',
+    `.youtube.com\tTRUE\t/\tTRUE\t${futureExp}\tSAPISID\ttest_sapisid_val`,
+    `.youtube.com\tTRUE\t/\tTRUE\t${futureExp}\t__Secure-1PAPISID\ttest_1p_val`,
+    `.youtube.com\tTRUE\t/\tTRUE\t${futureExp}\t__Secure-3PAPISID\ttest_3p_val`,
+    `#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t${futureExp}\tSID\ttest_sid_val`,
+    `.youtube.com\tTRUE\t/\tTRUE\t${pastExp}\tLOGIN_INFO\texpired_login_val`,
+    `.example.com\tTRUE\t/\tTRUE\t${futureExp}\tEVIL_COOKIE\tshould_be_ignored`,
+  ].join('\n');
+
+  const apiParsed = apiExports.parseYouTubeCookieInput(sampleNetscape, fixedNow);
+  const edgeParsed = worker._internal.parseYouTubeCookieInput(sampleNetscape, fixedNow);
+
+  assert.equal(apiParsed.cookieHeader, edgeParsed.cookieHeader);
+  assert.equal(apiParsed.hasAuthCookies, true);
+  assert.equal(edgeParsed.hasAuthCookies, true);
+  assert.equal(apiParsed.hasExpiredAuth, true);
+  assert.equal(edgeParsed.hasExpiredAuth, true);
+  assert.equal(apiParsed.cookieHeader.includes('EVIL_COOKIE'), false);
+  assert.equal(apiParsed.cookieHeader.includes('LOGIN_INFO'), false);
+  assert.ok(apiParsed.cookieHeader.includes('SOCS=CAI'));
+  assert.ok(apiParsed.cookieHeader.includes('SID=test_sid_val'));
+  assert.equal(/[\r\n\t]/.test(apiParsed.cookieHeader), false);
+
+  const apiAuth = apiExports.buildSapisidHashAuthHeader(apiParsed.cookies, 'https://www.youtube.com', fixedNow);
+  const edgeAuth = await worker._internal.buildEdgeSapisidHashAuthHeader(
+    edgeParsed.cookies,
+    'https://www.youtube.com',
+    fixedNow,
+  );
+  assert.equal(apiAuth, edgeAuth);
+  assert.ok(apiAuth.includes('SAPISIDHASH '));
+  assert.ok(apiAuth.includes('SAPISID1PHASH '));
+  assert.ok(apiAuth.includes('SAPISID3PHASH '));
+
+  // Verify Worker /health exposes boolean flag ONLY — never raw cookie secret
+  const healthRes = await worker.fetch(
+    new Request('https://trick-a4if.workers.dev/health'),
+    { YOUTUBE_COOKIES_TXT: sampleNetscape },
+    {},
+  );
+  assert.equal(healthRes.status, 200);
+  const healthText = await healthRes.text();
+  const healthJson = JSON.parse(healthText);
+  assert.equal(healthJson.youtubeCookieConfigured, true);
+  assert.equal(healthJson.youtubeCookieAuthReady, true);
+  assert.equal(healthText.includes('test_sapisid_val'), false);
+  assert.equal(healthText.includes('test_sid_val'), false);
+
+  // Verify strict client isolation on Cloudflare Worker InnerTube requests
+  const origFetch = global.fetch;
+  const captured = [];
+  try {
+    global.fetch = async (url, init) => {
+      if (String(url).includes('/youtubei/v1/player')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        captured.push({
+          clientName: body?.context?.client?.clientName,
+          headers: init?.headers || {},
+        });
+      }
+      return new Response(JSON.stringify({ playabilityStatus: { status: 'UNPLAYABLE' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    await worker.fetch(
+      new Request('https://trick-a4if.workers.dev/api/yt?action=streams&v=dQw4w9WgXcQ&fresh=1'),
+      { YOUTUBE_COOKIES_TXT: sampleNetscape },
+      {},
+    );
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  const nativeHits = captured.filter((c) =>
+    ['ANDROID_VR', 'ANDROID', 'IOS', 'ANDROID_TESTSUITE'].includes(c.clientName),
+  );
+  const webHits = captured.filter((c) =>
+    ['WEB', 'WEB_EMBEDDED_PLAYER', 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', 'TVHTML5'].includes(c.clientName),
+  );
+  assert.ok(nativeHits.length > 0 && webHits.length > 0);
+  for (const h of nativeHits) {
+    assert.equal(h.headers.Cookie, undefined, `${h.clientName} must NOT receive Cookie`);
+    assert.equal(h.headers.Authorization, undefined, `${h.clientName} must NOT receive Authorization`);
+  }
+  for (const h of webHits) {
+    assert.ok(String(h.headers.Cookie || '').includes('SID=test_sid_val'), `${h.clientName} must receive parsed Cookie`);
+    assert.ok(String(h.headers.Authorization || '').includes('SAPISIDHASH '), `${h.clientName} must receive SAPISIDHASH`);
+  }
+
+  // Static secret guard: zero hardcoded real YouTube session cookies in backend files
+  const workerSrc = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'worker.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
+  assert.equal(/LOGIN_INFO=[A-Za-z0-9%_-]{20,}/.test(workerSrc), false);
+  assert.equal(/LOGIN_INFO=[A-Za-z0-9%_-]{20,}/.test(apiSrc), false);
+  assert.equal(/SAPISID=[A-Za-z0-9/_-]{16,}/.test(workerSrc), false);
+  assert.equal(/SAPISID=[A-Za-z0-9/_-]{16,}/.test(apiSrc), false);
+});
+
+test('Advanced playback stack: Web hls.js + strict MP4 lock, backend adaptive/cipher/cookie-expiry, Android Media3 ExoPlayer, cookie health UI, and silent pre-probe', () => {
+  const playerHostSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'),
+    'utf8',
+  );
+  assert.ok(playerHostSrc.includes("import Hls from 'hls.js'"));
+  assert.ok(playerHostSrc.includes('isDirectHls'));
+  assert.ok(playerHostSrc.includes('src={isDirectHls ? undefined : directSrc}'));
+  assert.ok(playerHostSrc.includes('mediaErrCode'));
+  assert.ok(playerHostSrc.includes('mediaErrCode === 4'));
+  assert.ok(playerHostSrc.includes('mediaErrCode === 2'));
+  assert.ok(playerHostSrc.includes('mediaErrCode === 3'));
+  assert.ok(playerHostSrc.includes("if (!isMp3Mode && audioSet.has(u) && !String(mime || '').startsWith('video/')) return;"));
+  assert.ok(playerHostSrc.includes("if (cleanMime.startsWith('audio/') && !isMp3Mode) return;"));
+
+  for (const relPath of ['api/yt.js', path.join('cloudflare-worker', 'worker.js')]) {
+    const src = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+    assert.ok(src.includes('adaptiveVideoCandidates'), `${relPath} must emit adaptiveVideoCandidates`);
+    assert.ok(src.includes('requiresCipherCount'), `${relPath} must track requiresCipherCount`);
+    assert.ok(src.includes('dashManifestUrl'), `${relPath} must capture dashManifestUrl`);
+    assert.ok(src.includes('youtubeCookieExpired'), `${relPath} must expose boolean youtubeCookieExpired`);
+    assert.ok(src.includes('isLive'), `${relPath} must expose isLive`);
+  }
+
+  const media3Src = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'Media3StreamPlayer.kt'),
+    'utf8',
+  );
+  assert.ok(media3Src.includes('HlsMediaSource'));
+  assert.ok(media3Src.includes('DashMediaSource'));
+  assert.ok(media3Src.includes('MergingMediaSource'));
+  assert.ok(media3Src.includes('DefaultTrackSelector'));
+  assert.ok(media3Src.includes('isMedia3PreferredStream'));
+
+  const playerStageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  assert.ok(playerStageSrc.includes('isMedia3PreferredStream(activeDirectUrl, currentMedia.mimeType)'));
+  assert.ok(playerStageSrc.includes('NativeDspMediaPlayer'));
+
+  const adminWebSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'AdminOpsPanel.tsx'),
+    'utf8',
+  );
+  assert.ok(adminWebSrc.includes('admin-cookie-health-pill'));
+  assert.ok(adminWebSrc.includes('youtubeCookieExpired'));
+
+  const adminAndroidSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdminStudioOpsPanels.kt'),
+    'utf8',
+  );
+  assert.ok(adminAndroidSrc.includes('admin_cookie_health_card'));
+  assert.ok(adminAndroidSrc.includes('fetchYouTubeCookieHealthStatus'));
+
+  const mediaApiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  assert.ok(mediaApiSrc.includes('fun silentPreProbePlayable'));
+  assert.ok(mediaApiSrc.includes('fun fetchYouTubeCookieHealthStatus'));
+  assert.ok(mediaApiSrc.includes('adaptiveVideoCandidates'));
+  assert.ok(mediaApiSrc.includes('requiresCipherCount'));
+  assert.ok(mediaApiSrc.includes('dashManifestUrl'));
+});
+
+test('Zero AI Studio UI labels, Firebase Admin email connect UI, hardened MT Manager anti-reverse shield, and backend AI integrity_verify endpoint', async () => {
+  const aiFiles = [
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PersonalAiBotPane.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'FullScreenAiBotModal.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'data', 'AiAssistantClient.kt'),
+    path.join('web', 'src', 'components', 'FullScreenAiBotModal.tsx'),
+  ];
+  for (const relPath of aiFiles) {
+    const src = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+    assert.equal(/AI Studio|aistudio\.google\.com/i.test(src), false, `${relPath} must not contain AI Studio branding`);
+  }
+
+  const adminAndroid = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdminAccessSecuritySection.kt'),
+    'utf8',
+  );
+  const adminWeb = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'AdminAccessPanel.tsx'),
+    'utf8',
+  );
+  assert.ok(adminAndroid.includes('admin_firebase_email_status_badge'));
+  assert.ok(adminAndroid.includes('admin_primary_email_input'));
+  assert.ok(adminWeb.includes('admin-firebase-email-status-badge'));
+  assert.ok(adminWeb.includes('admin-primary-email-input'));
+
+  const guardSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'security', 'AntiTamperGuard.kt'),
+    'utf8',
+  );
+  assert.ok(guardSrc.includes('isFridaPortOpen'));
+  assert.ok(guardSrc.includes('hasSignatureKillerApkArtifact'));
+  assert.ok(guardSrc.includes('hasHookApplicationClass'));
+  assert.ok(guardSrc.includes('wipeSensitiveRuntimeState'));
+  assert.ok(guardSrc.includes('verifyIntegrityWithBackendAsync'));
+  assert.ok(guardSrc.includes('player.normal.np'));
+  assert.ok(guardSrc.includes('com.reqable.android'));
+
+  const mainActivitySrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'),
+    'utf8',
+  );
+  assert.ok(mainActivitySrc.includes('override fun onResume()'));
+  assert.ok(mainActivitySrc.includes('verifyIntegrityWithBackendAsync'));
+
+  const manifestSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'AndroidManifest.xml'),
+    'utf8',
+  );
+  assert.ok(manifestSrc.includes('player.normal.np'));
+  assert.ok(manifestSrc.includes('com.reqable.android'));
+  assert.ok(manifestSrc.includes('bin.mt.termex'));
+
+  // Test backend api/yt.js integrity_verify endpoint behavior
+  const cleanRes = createMockRes();
+  await ytHandler(
+    {
+      method: 'POST',
+      url: '/api/yt?action=integrity_verify',
+      query: { action: 'integrity_verify' },
+      headers: { 'content-type': 'application/json' },
+      body: {
+        platform: 'android',
+        pkg: 'com.aistudio.tricka4iftube.xqkvnz',
+        moddingDetected: false,
+        hookDetected: false,
+        debuggerAttached: false,
+        procMapAnomaly: false,
+        debugBuild: false,
+      },
+    },
+    cleanRes,
+  );
+  assert.equal(cleanRes.statusCode, 200);
+  const cleanJson = JSON.parse(cleanRes.bodyText);
+  assert.equal(cleanJson.ok, true);
+  assert.equal(cleanJson.action, 'ALLOW');
+
+  const tamperRes = createMockRes();
+  await ytHandler(
+    {
+      method: 'POST',
+      url: '/api/yt?action=integrity_verify',
+      query: { action: 'integrity_verify' },
+      headers: { 'content-type': 'application/json' },
+      body: {
+        platform: 'android',
+        pkg: 'com.aistudio.tricka4iftube.xqkvnz',
+        moddingDetected: true,
+        hookDetected: true,
+        reason: 'MODDING_TOOL_ENVIRONMENT',
+        debugBuild: false,
+      },
+    },
+    tamperRes,
+  );
+  assert.equal(tamperRes.statusCode, 200);
+  const tamperJson = JSON.parse(tamperRes.bodyText);
+  assert.equal(tamperJson.ok, true);
+  assert.equal(tamperJson.action, 'CRASH_LOCK');
+  assert.ok(tamperJson.riskScore >= 70);
+
+  // Test Cloudflare Worker edge integrity_verify endpoint behavior
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const worker = workerMod.default;
+  const edgeRes = await worker.fetch(
+    new Request('https://trick-a4if.workers.dev/api/yt?action=integrity_verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'android',
+        pkg: 'com.evil.cloned.app',
+        debugBuild: false,
+      }),
+    }),
+    {},
+    {},
+  );
+  assert.equal(edgeRes.status, 200);
+  const edgeJson = await edgeRes.json();
+  assert.equal(edgeJson.action, 'CRASH_LOCK');
+  assert.ok(edgeJson.findings.includes('PKG_MISMATCH'));
+});
+
+test('Real UTKFace TFLite gender model (model_gender_q.tflite) is bundled for Android & Web and wired into FaceGenderBlurEngine', () => {
+  const androidModelPath = path.join(repoRoot, 'app', 'src', 'main', 'assets', 'model_gender_q.tflite');
+  const webModelPath = path.join(repoRoot, 'web', 'public', 'models', 'model_gender_q.tflite');
+  assert.ok(fs.existsSync(androidModelPath), 'Android model_gender_q.tflite asset must exist');
+  assert.ok(fs.existsSync(webModelPath), 'Web model_gender_q.tflite asset must exist');
+
+  const androidBuf = fs.readFileSync(androidModelPath);
+  const webBuf = fs.readFileSync(webModelPath);
+  assert.equal(androidBuf.length, 1356880);
+  assert.equal(webBuf.length, 1356880);
+  assert.equal(androidBuf.subarray(4, 8).toString('ascii'), 'TFL3');
+  assert.equal(webBuf.subarray(4, 8).toString('ascii'), 'TFL3');
+
+  const engineSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'FaceGenderBlurEngine.kt'),
+    'utf8',
+  );
+  assert.ok(engineSrc.includes('import org.tensorflow.lite.Interpreter'));
+  assert.ok(engineSrc.includes('model_gender_q.tflite'));
+  assert.ok(engineSrc.includes('predictWomanLogitWithTflite'));
+  assert.ok(engineSrc.includes('resolveNeuralHysteresisGender'));
+  assert.ok(engineSrc.includes('GENDER_MODEL_INPUT_SIZE: Int = 128'));
+
+  const webEngineSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'utils', 'faceBlurEngine.ts'),
+    'utf8',
+  );
+  assert.ok(webEngineSrc.includes('const SCAN_W = 384;'));
+  assert.ok(webEngineSrc.includes('const SCAN_H = 216;'));
+});
+
+test('Audit fixes: cleaned uploads/cookies, zero AI Studio in web/package.json, Web TFLite gender inference wired, Media3 TextureView blur, and zero-eval cipher solver', async () => {
+  // 1) Uploaded large archives & leftover cookie file removed
+  const uploadDir = path.join(repoRoot, 'public', 'assets', 'aistudio');
+  if (fs.existsSync(uploadDir)) {
+    const leftovers = fs.readdirSync(uploadDir);
+    assert.deepEqual(leftovers, [], `Unexpected leftover files in public/assets/aistudio: ${leftovers.join(', ')}`);
+  }
+
+  // 2) web/package.json cleaned
+  const webPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'web', 'package.json'), 'utf8'));
+  assert.equal(/AI Studio/i.test(webPkg.description || ''), false);
+  assert.equal(/aistudio/i.test(webPkg.build?.appId || ''), false);
+
+  // 3) Web/EXE FaceBlurTracker loads & runs real model_gender_q.tflite via pure-TS FlatBuffer runner
+  const runnerPath = path.join(repoRoot, 'web', 'src', 'utils', 'tfliteGenderRunner.ts');
+  assert.ok(fs.existsSync(runnerPath));
+  const webEngineSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'utils', 'faceBlurEngine.ts'),
+    'utf8',
+  );
+  assert.ok(webEngineSrc.includes("loadBundledGenderModel('/models/model_gender_q.tflite')"));
+  assert.ok(webEngineSrc.includes('buildGenderInputFromCanvas'));
+  assert.ok(webEngineSrc.includes('BlazeFace + UTKFace Gender TFLite'));
+
+  // 4) Android Media3StreamPlayer supports TextureView + FaceGenderBlurEngine when face blur is ON
+  const media3Src = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'Media3StreamPlayer.kt'),
+    'utf8',
+  );
+  assert.ok(media3Src.includes('enableFaceBlurScan'));
+  assert.ok(media3Src.includes('FaceGenderBlurEngine'));
+  assert.ok(media3Src.includes('setVideoTextureView'));
+  const stageSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  assert.ok(stageSrc.includes('enableFaceBlurScan = latestSafetyState.faceBlurMode.needsFaceDetection'));
+  assert.equal(stageSrc.includes('!latestSafetyState.faceBlurMode.needsFaceDetection &&'), false);
+
+  // 5) Zero-eval YouTube signatureCipher deciphering on api/yt.js + cloudflare-worker/worker.js + Android
+  const samplePlayerJs = `
+    var Xy={
+      aa:function(a){a.reverse()},
+      bb:function(a,b){a.splice(0,b)},
+      cc:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c}
+    };
+    var Zz=function(a){a=a.split("");Xy.cc(a,3);Xy.aa(a);Xy.bb(a,1);return a.join("")};
+  `;
+  const expectedOps = [
+    { type: 'swap', index: 3 },
+    { type: 'reverse' },
+    { type: 'splice', index: 1 },
+  ];
+  const nodeOps = ytHandler.extractYouTubeSigOpsFromJs(samplePlayerJs);
+  assert.deepEqual(nodeOps, expectedOps);
+  // Trace "ABCDEF": swap(0,3)->"DBCAEF", reverse->"FEACBD", splice(0,1)->"EACBD"
+  assert.equal(ytHandler.applyYouTubeSigOps('ABCDEF', nodeOps), 'EACBD');
+  const rawCipher = 'url=https%3A%2F%2Frr1---sn.googlevideo.com%2Fvideoplayback%3Fitag%3D18&sp=sig&s=ABCDEF';
+  const solvedNode = ytHandler.decipherYouTubeCipherUrl(rawCipher, nodeOps);
+  assert.equal(solvedNode, 'https://rr1---sn.googlevideo.com/videoplayback?itag=18&sig=EACBD');
+
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const edgeOps = workerMod.extractEdgeSigOpsFromJs(samplePlayerJs);
+  assert.deepEqual(edgeOps, expectedOps);
+  assert.equal(workerMod.decipherEdgeCipherUrl(rawCipher, edgeOps), solvedNode);
+
+  const ktSolverSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'YouTubeCipherSolver.kt'),
+    'utf8',
+  );
+  assert.ok(ktSolverSrc.includes('extractSigOpsFromPlayerJs'));
+  assert.ok(ktSolverSrc.includes('decipherFormatUrl'));
+  const apiSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'MediaApiClient.kt'),
+    'utf8',
+  );
+  assert.ok(apiSrc.includes('YouTubeCipherSolver.fetchActiveSigOps'));
+  assert.ok(apiSrc.includes('cipherSolvedCount'));
+});
+
+test('14 Advanced Features suite wired across Android APK, Web, Backend, Cloudflare Edge, and Electron EXE with TRICK A4IF Team credit', () => {
+  const requiredFiles = [
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'data', 'SponsorBlockClient.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'VideoChaptersParser.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'NetworkDataSaver.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'DownloadHealthRepair.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'security', 'PinBiometricLockHelper.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'firebase', 'CloudUserSyncRepository.kt'),
+    path.join('app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdvancedFeaturesStrip.kt'),
+    path.join('web', 'src', 'utils', 'advancedPlayerFeatures.ts'),
+    path.join('web', 'src', 'utils', 'cloudUserSync.ts'),
+    path.join('web', 'src', 'utils', 'islamicAudioFilter.ts'),
+    path.join('web', 'src', 'components', 'AdvancedFeaturesBar.tsx'),
+  ];
+  for (const rel of requiredFiles) {
+    assert.ok(fs.existsSync(path.join(repoRoot, rel)), `Missing required file: ${rel}`);
+  }
+
+  const stripSrc = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdvancedFeaturesStrip.kt'),
+    'utf8',
+  );
+  assert.ok(stripSrc.includes('TRICK A4IF Team'));
+  assert.equal(/AI Studio/i.test(stripSrc), false);
+
+  const barSrc = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'AdvancedFeaturesBar.tsx'),
+    'utf8',
+  );
+  assert.ok(barSrc.includes('TRICK A4IF Team'));
+  assert.equal(/AI Studio/i.test(barSrc), false);
+
+  const mainJs = fs.readFileSync(path.join(repoRoot, 'web', 'electron', 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('setupSystemTrayAndShortcuts'));
+  assert.ok(mainJs.includes('globalShortcut'));
+  assert.ok(mainJs.includes('MediaPlayPause'));
+
+  const preloadJs = fs.readFileSync(path.join(repoRoot, 'web', 'electron', 'preload.js'), 'utf8');
+  assert.ok(preloadJs.includes('onMediaShortcut'));
+
+  const apiJs = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
+  assert.ok(apiJs.includes("action === 'sponsorblock'"));
+
+  const workerJs = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'worker.js'), 'utf8');
+  assert.ok(workerJs.includes("edgeAction === 'sponsorblock'"));
+  assert.ok(workerJs.includes('https://sponsor.ajay.app/api/skipSegments'));
+
+  const media3Src = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'Media3StreamPlayer.kt'),
+    'utf8',
+  );
+  assert.ok(media3Src.includes('vocalFilterEnabled'));
+  assert.ok(media3Src.includes('Equalizer(0, exoPlayer.audioSessionId)'));
+});
 

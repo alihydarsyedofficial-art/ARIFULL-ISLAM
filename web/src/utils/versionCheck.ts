@@ -108,7 +108,10 @@ export function isTrustedGitHubDownloadUrl(rawUrl: string | null | undefined): b
       return parsed.pathname.length > 1;
     }
     if (
-      (TRUSTED_PROXY_HOSTS.has(host) || host.endsWith('.vercel.app')) &&
+      (TRUSTED_PROXY_HOSTS.has(host) ||
+        host.endsWith('.vercel.app') ||
+        host.endsWith('.workers.dev') ||
+        host.endsWith('.pages.dev')) &&
       parsed.pathname.startsWith('/api/download/')
     ) {
       return true;

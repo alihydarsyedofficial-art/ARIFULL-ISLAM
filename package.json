@@ -1,0 +1,16 @@
+{
+  "name": "trick-a4if-tube",
+  "version": "2.6.0",
+  "private": true,
+  "description": "TRICK A4IF TUBE — Multi-platform Ad-Shielded Streaming Suite (Android, Web, Desktop & Cloudflare Edge Worker)",
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "build": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build",
+    "preview": "npm --prefix web run preview",
+    "typecheck": "npm --prefix web run typecheck",
+    "test": "node --test web/tests/parity.test.mjs && node --test web/tests/downloadFlows.test.mjs",
+    "worker:dev": "npx --yes wrangler dev",
+    "worker:deploy": "npx --yes wrangler deploy",
+    "deploy": "npx --yes wrangler deploy"
+  }
+}

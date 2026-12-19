@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,7 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.example.model.AiConfig
 import com.example.model.AiProvider
 import com.example.model.AppLanguage
@@ -24,12 +25,24 @@ import com.example.model.SafetySettings
 import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.WeakHashMap
 
-private val Context.tubeDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "trick_a4if_tube_prefs"
-)
+private val dataStoreCache = WeakHashMap<Context, DataStore<Preferences>>()
 
-class SettingsDataStore(private val context: Context) {
+private fun Context.getOrCreateTubeDataStore(): DataStore<Preferences> {
+    val appContext = applicationContext ?: this
+    return synchronized(dataStoreCache) {
+        dataStoreCache.getOrPut(appContext) {
+            PreferenceDataStoreFactory.create(
+                produceFile = { appContext.preferencesDataStoreFile("trick_a4if_tube_prefs") }
+            )
+        }
+    }
+}
+
+class SettingsDataStore(context: Context) {
+
+    private val dataStore: DataStore<Preferences> = context.getOrCreateTubeDataStore()
 
     private object Keys {
         val SAFE_18_PLUS = booleanPreferencesKey("safe_18_plus")
@@ -44,6 +57,9 @@ class SettingsDataStore(private val context: Context) {
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val AUDIO_BOOST = floatPreferencesKey("audio_boost")
         val HD_CLARITY = booleanPreferencesKey("hd_clarity")
+        val SMOOTH_1080P_ENABLED = booleanPreferencesKey("smooth_1080p_enabled")
+        val THERMAL_GUARD_ENABLED = booleanPreferencesKey("thermal_guard_enabled")
+        val VIDEO_FILL_CROP = booleanPreferencesKey("video_fill_crop")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val AB_LOOP_A = intPreferencesKey("ab_loop_a")
         val AB_LOOP_B = intPreferencesKey("ab_loop_b")
@@ -68,13 +84,15 @@ class SettingsDataStore(private val context: Context) {
         val AI_MODEL = stringPreferencesKey("ai_model")
         val AI_API_KEY = stringPreferencesKey("ai_api_key")
         val AI_CUSTOM_ENDPOINT = stringPreferencesKey("ai_custom_endpoint")
+        val AI_CUSTOM_HEADERS = stringPreferencesKey("ai_custom_headers")
+        val AI_BYPASS_FREE_FALLBACK = booleanPreferencesKey("ai_bypass_free_fallback")
 
         val CUSTOM_TOPIC_LOCK = stringPreferencesKey("custom_topic_lock")
         val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
     }
 
-    val safetySettingsFlow: Flow<SafetySettings> = context.tubeDataStore.data.map { prefs ->
+    val safetySettingsFlow: Flow<SafetySettings> = dataStore.data.map { prefs ->
         SafetySettings(
             safe18Plus = prefs[Keys.SAFE_18_PLUS] ?: true,
             kidsZone = prefs[Keys.KIDS_ZONE] ?: false,
@@ -90,6 +108,9 @@ class SettingsDataStore(private val context: Context) {
                 ?: EqPreset.FLAT,
             audioBoost = prefs[Keys.AUDIO_BOOST] ?: 1.0f,
             hdClarity = prefs[Keys.HD_CLARITY] ?: true,
+            smooth1080pEnabled = prefs[Keys.SMOOTH_1080P_ENABLED] ?: true,
+            thermalGuardEnabled = prefs[Keys.THERMAL_GUARD_ENABLED] ?: true,
+            videoFillCrop = prefs[Keys.VIDEO_FILL_CROP] ?: false,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             abLoopA = prefs[Keys.AB_LOOP_A]?.takeIf { it >= 0 },
             abLoopB = prefs[Keys.AB_LOOP_B]?.takeIf { it >= 0 },
@@ -126,7 +147,7 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
-    val aiConfigFlow: Flow<AiConfig> = context.tubeDataStore.data.map { prefs ->
+    val aiConfigFlow: Flow<AiConfig> = dataStore.data.map { prefs ->
         val rawModel = prefs[Keys.AI_MODEL]?.trim().orEmpty()
         val normalizedModel = when {
             rawModel.isBlank() -> "gemini-4-hydrogen"
@@ -144,24 +165,26 @@ class SettingsDataStore(private val context: Context) {
                 ?: AiProvider.GEMINI,
             model = normalizedModel,
             apiKey = prefs[Keys.AI_API_KEY] ?: "",
-            customEndpoint = prefs[Keys.AI_CUSTOM_ENDPOINT] ?: ""
+            customEndpoint = prefs[Keys.AI_CUSTOM_ENDPOINT] ?: "",
+            customHeadersRaw = prefs[Keys.AI_CUSTOM_HEADERS] ?: "",
+            bypassFreePoolFallback = prefs[Keys.AI_BYPASS_FREE_FALLBACK] ?: false
         )
     }
 
-    val customTopicLockFlow: Flow<String> = context.tubeDataStore.data.map { prefs ->
+    val customTopicLockFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[Keys.CUSTOM_TOPIC_LOCK] ?: ""
     }
 
-    val dismissedUpdateVersionFlow: Flow<String?> = context.tubeDataStore.data.map { prefs ->
+    val dismissedUpdateVersionFlow: Flow<String?> = dataStore.data.map { prefs ->
         prefs[Keys.DISMISSED_UPDATE_VERSION]?.ifBlank { null }
     }
 
-    val lastUpdateCheckMsFlow: Flow<Long?> = context.tubeDataStore.data.map { prefs ->
+    val lastUpdateCheckMsFlow: Flow<Long?> = dataStore.data.map { prefs ->
         prefs[Keys.LAST_UPDATE_CHECK_MS]?.takeIf { it > 0L }
     }
 
     suspend fun saveSafetySettings(settings: SafetySettings) {
-        context.tubeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.SAFE_18_PLUS] = settings.safe18Plus
             prefs[Keys.KIDS_ZONE] = settings.kidsZone
             prefs[Keys.ISLAMIC_MODE] = settings.islamicMode
@@ -174,6 +197,9 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.EQ_PRESET] = settings.eqPreset.name
             prefs[Keys.AUDIO_BOOST] = settings.audioBoost
             prefs[Keys.HD_CLARITY] = settings.hdClarity
+            prefs[Keys.SMOOTH_1080P_ENABLED] = settings.smooth1080pEnabled
+            prefs[Keys.THERMAL_GUARD_ENABLED] = settings.thermalGuardEnabled
+            prefs[Keys.VIDEO_FILL_CROP] = settings.videoFillCrop
             prefs[Keys.PLAYBACK_SPEED] = settings.playbackSpeed
             prefs[Keys.AB_LOOP_A] = settings.abLoopA ?: -1
             prefs[Keys.AB_LOOP_B] = settings.abLoopB ?: -1
@@ -196,29 +222,31 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun saveAiConfig(config: AiConfig) {
-        context.tubeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.AI_NAME] = config.name
             prefs[Keys.AI_PROVIDER] = config.provider.name
             prefs[Keys.AI_MODEL] = config.model
             prefs[Keys.AI_API_KEY] = config.apiKey
             prefs[Keys.AI_CUSTOM_ENDPOINT] = config.customEndpoint
+            prefs[Keys.AI_CUSTOM_HEADERS] = config.customHeadersRaw
+            prefs[Keys.AI_BYPASS_FREE_FALLBACK] = config.bypassFreePoolFallback
         }
     }
 
     suspend fun saveCustomTopicLock(topic: String) {
-        context.tubeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.CUSTOM_TOPIC_LOCK] = topic
         }
     }
 
     suspend fun saveDismissedUpdateVersion(version: String?) {
-        context.tubeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.DISMISSED_UPDATE_VERSION] = version.orEmpty()
         }
     }
 
     suspend fun saveLastUpdateCheckMs(timestampMs: Long) {
-        context.tubeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.LAST_UPDATE_CHECK_MS] = timestampMs
         }
     }

@@ -74,10 +74,15 @@ import com.example.data.AiAssistantClient
 import com.example.data.FreeAiReply
 import com.example.data.MediaApiClient
 import com.example.data.MirrorHealthSnapshot
+import com.example.data.YouTubeCookieHealthStatus
 import com.example.firebase.AdminConfigBackupSnapshot
 import com.example.firebase.AdminControllerRepository
 import com.example.firebase.AppControllerConfig
 import com.example.firebase.PlatformControlConfig
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Build
+import com.example.security.AdminFeatureProbeStatus
+import com.example.security.AdminLiveDebugReport
 import com.example.service.AndroidAudioBufferLogger
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -92,6 +97,7 @@ private const val KEY_OPENROUTER = "openrouter_free_key"
 /**
  * Live Mirror Health & Stream Diagnostics Monitor for the hidden TRICK A4IF Admin Studio.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminHealthMirrorsSection(
     mediaApiClient: MediaApiClient,
@@ -99,17 +105,28 @@ fun AdminHealthMirrorsSection(
     cloudflareEnabled: Boolean = mediaApiClient.cloudflareEnabled,
     cloudflareBackupWorkerUrls: List<String> = mediaApiClient.cloudflareBackupWorkerUrls,
     onCloudflareConfigChange: ((url: String, enabled: Boolean, backupUrls: List<String>) -> Unit)? = null,
+    liveDebugReport: AdminLiveDebugReport? = null,
+    isDebugRunning: Boolean = false,
+    onRunLiveDebug: () -> Unit = {},
+    onFixFeatureIssue: (issueId: String) -> Unit = {},
+    onAutoFixAllIssues: () -> Unit = {},
+    onFixMirror: (mirrorKey: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var snapshots by remember { mutableStateOf<List<MirrorHealthSnapshot>>(emptyList()) }
     var lastRefreshedAt by remember { mutableStateOf("") }
+    var cookieHealth by remember { mutableStateOf(YouTubeCookieHealthStatus()) }
+    val adminScope = rememberCoroutineScope()
 
     fun reloadHealth() {
         snapshots = mediaApiClient.getMirrorHealthSnapshots()
         lastRefreshedAt = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        adminScope.launch {
+            cookieHealth = mediaApiClient.fetchYouTubeCookieHealthStatus()
+        }
     }
 
-    LaunchedEffect(mediaApiClient) {
+    LaunchedEffect(mediaApiClient, liveDebugReport) {
         reloadHealth()
     }
 
@@ -145,14 +162,221 @@ fun AdminHealthMirrorsSection(
             }
         }
 
-        CloudflareEdgeManagerCard(
-            mediaApiClient = mediaApiClient,
-            cloudflareWorkerUrl = cloudflareWorkerUrl,
-            cloudflareEnabled = cloudflareEnabled,
-            cloudflareBackupWorkerUrls = cloudflareBackupWorkerUrls,
-            onCloudflareConfigChange = onCloudflareConfigChange,
-            onHealthUpdated = { reloadHealth() }
-        )
+        // Cloudflare Edge relay runs silently in background when configured; UI card is intentionally hidden.
+
+        // YouTube Cookie Auth Health Indicator (safe boolean server secret status only)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = when {
+                cookieHealth.expired -> MaterialTheme.colorScheme.tertiaryContainer
+                cookieHealth.authReady -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_cookie_health_card")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "YouTube Cookie Auth",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = when {
+                        cookieHealth.expired -> "Expired • Refresh Secret"
+                        cookieHealth.authReady -> "Active • SAPISIDHASH Ready"
+                        cookieHealth.configured -> "Configured (Consent)"
+                        cookieHealth.reachable -> "Not Configured"
+                        else -> "Checking…"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        cookieHealth.expired -> MaterialTheme.colorScheme.onTertiaryContainer
+                        cookieHealth.authReady -> MaterialTheme.colorScheme.onSecondaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+
+        // Live Feature & Code Debugger with 1-Tap Direct Remediation
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    RoundedCornerShape(14.dp)
+                )
+                .testTag("admin_live_debugger_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Live Feature & Code Debugger",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = liveDebugReport?.summaryText
+                                ?: "Run live internet & runtime probes to pinpoint exact failing modules and fix issues directly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = !isDebugRunning,
+                        onClick = onRunLiveDebug,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_run_live_debug_btn")
+                    ) {
+                        if (isDebugRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Probing…", style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Icon(Icons.Filled.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Live Debug Probe", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    val hasFixableIssues = liveDebugReport?.items?.any {
+                        it.status != AdminFeatureProbeStatus.PASS && it.canAutoFix
+                    } == true
+                    if (hasFixableIssues) {
+                        OutlinedButton(
+                            enabled = !isDebugRunning,
+                            onClick = onAutoFixAllIssues,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_auto_fix_all_btn")
+                        ) {
+                            Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Auto-Fix All", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (liveDebugReport != null) {
+                    liveDebugReport.items.forEach { diag ->
+                        val badgeColor = when (diag.status) {
+                            AdminFeatureProbeStatus.PASS -> MaterialTheme.colorScheme.secondaryContainer
+                            AdminFeatureProbeStatus.WARN -> MaterialTheme.colorScheme.tertiaryContainer
+                            AdminFeatureProbeStatus.ERROR -> MaterialTheme.colorScheme.errorContainer
+                        }
+                        val badgeTextColor = when (diag.status) {
+                            AdminFeatureProbeStatus.PASS -> MaterialTheme.colorScheme.onSecondaryContainer
+                            AdminFeatureProbeStatus.WARN -> MaterialTheme.colorScheme.onTertiaryContainer
+                            AdminFeatureProbeStatus.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    badgeColor.copy(alpha = 0.7f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .testTag("admin_debug_item_${diag.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = diag.featureName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = diag.sourceModule,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(999.dp), color = badgeColor) {
+                                        Text(
+                                            text = diag.status.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeTextColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = diag.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (diag.errorDetail.isNotBlank()) {
+                                    Text(
+                                        text = diag.errorDetail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                if (diag.status != AdminFeatureProbeStatus.PASS && diag.canAutoFix) {
+                                    Button(
+                                        enabled = !isDebugRunning,
+                                        onClick = { onFixFeatureIssue(diag.id) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_fix_issue_${diag.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(diag.fixActionLabel, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Mirror Health Grid / List
         Surface(
@@ -238,6 +462,20 @@ fun AdminHealthMirrorsSection(
                                     else MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
+                            }
+                            if (!isHealthy || snap.coolingDown) {
+                                OutlinedButton(
+                                    enabled = !isDebugRunning,
+                                    onClick = {
+                                        onFixMirror(snap.name)
+                                        reloadHealth()
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_fix_mirror_${snap.name}")
+                                ) {
+                                    Text("Fix", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }

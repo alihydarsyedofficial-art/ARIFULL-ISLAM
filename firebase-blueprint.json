@@ -254,6 +254,9 @@
           "type": "object",
           "description": "Map of live feature toggle flags controlled by Master Admin."
         },
+        "supportEmail": { "type": "string", "description": "Live-synced Admin support email." },
+        "supportWhatsapp": { "type": "string", "description": "Live-synced Admin WhatsApp number." },
+        "supportPhone": { "type": "string", "description": "Live-synced Admin contact phone number." },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -466,6 +469,95 @@
         "platform",
         "createdAt"
       ]
+    },
+    "ActivationCode": {
+      "title": "ActivationCode",
+      "description": "Admin-issued activation code enforcing per-code device limits and expiry duration.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "label": { "type": "string" },
+        "active": { "type": "boolean" },
+        "maxDevices": { "type": "integer" },
+        "usedDeviceCount": { "type": "integer" },
+        "deviceHashes": { "type": "array", "items": { "type": "string" } },
+        "deviceSummaries": { "type": "array", "items": { "type": "string" } },
+        "durationDays": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "lastDeviceInfo": { "type": "string" },
+        "lastIpHash": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "code",
+        "label",
+        "active",
+        "maxDevices",
+        "usedDeviceCount",
+        "deviceHashes",
+        "durationDays",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TamperAlert": {
+      "title": "TamperAlert",
+      "description": "Append-only anti-tamper and reverse-engineering alert reported to Admin panel for permanent device/IP blocking.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "deviceHash": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "ipHash": { "type": "string" },
+        "reason": { "type": "string" },
+        "detail": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "appVersion": { "type": "string" },
+        "reportedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "deviceId",
+        "deviceHash",
+        "ipAddress",
+        "ipHash",
+        "reason",
+        "deviceInfo",
+        "platform",
+        "appVersion",
+        "reportedAt"
+      ]
+    },
+    "UserFeedback": {
+      "title": "UserFeedback",
+      "description": "User-submitted feedback with optional Admin reply.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "deviceHash": { "type": "string" },
+        "nickname": { "type": "string" },
+        "message": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "appVersion": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REPLIED"] },
+        "adminReply": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "repliedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "deviceId",
+        "deviceHash",
+        "nickname",
+        "message",
+        "platform",
+        "appVersion",
+        "status",
+        "adminReply",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -534,6 +626,24 @@
         "$ref": "#/entities/CommunityFakeReport"
       },
       "description": "One-per-user-per-video community fake movie reports keyed as {videoId}_{reporterUid}."
+    },
+    "/activationCodes/{codeId}": {
+      "schema": {
+        "$ref": "#/entities/ActivationCode"
+      },
+      "description": "Admin-issued activation codes controlling max device count and expiry duration."
+    },
+    "/tamperAlerts/{alertId}": {
+      "schema": {
+        "$ref": "#/entities/TamperAlert"
+      },
+      "description": "Append-only tamper and reverse-engineering telemetry reported to Master Admin."
+    },
+    "/userFeedback/{feedbackId}": {
+      "schema": {
+        "$ref": "#/entities/UserFeedback"
+      },
+      "description": "User feedback submissions with Master Admin reply and delete controls."
     }
   }
 }

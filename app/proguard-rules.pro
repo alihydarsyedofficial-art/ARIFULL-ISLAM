@@ -56,6 +56,17 @@
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.common.api.ApiException { *; }
 
+# Preserve TensorFlow Lite & MediaPipe Tasks Vision (required for on-device face & gender blur)
+-keep class org.tensorflow.lite.** { *; }
+-keep interface org.tensorflow.lite.** { *; }
+-keep class com.google.mediapipe.** { *; }
+-keep interface com.google.mediapipe.** { *; }
+-keep class com.google.protobuf.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-dontwarn org.tensorflow.lite.**
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.protobuf.**
+
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**

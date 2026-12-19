@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -7,6 +8,10 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.media.FaceDetector
 import com.example.model.FaceBlurMode
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facedetector.FaceDetector as MediaPipeFaceDetector
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceContour
@@ -14,10 +19,17 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -247,10 +259,82 @@ object OfflineGenderNeuralModel {
 }
 
 /**
- * Real on-device face detector + ML Kit classification & appearance-based Men/Women classifier
- * with temporal IoU tracking.
+ * Real on-device face detector combining bundled MediaPipe BlazeFace (blaze_face_short_range.tflite),
+ * ML Kit classification/contours & appearance-based Men/Women classifier with temporal IoU tracking.
  */
-class FaceGenderBlurEngine {
+class FaceGenderBlurEngine(private val context: Context? = null) {
+
+    private val tfliteLock = Any()
+    private val genderInputBuffer: ByteBuffer by lazy {
+        ByteBuffer.allocateDirect(4 * GENDER_MODEL_INPUT_SIZE * GENDER_MODEL_INPUT_SIZE * 3)
+            .order(ByteOrder.nativeOrder())
+    }
+    private val genderPixelScratch = IntArray(GENDER_MODEL_INPUT_SIZE * GENDER_MODEL_INPUT_SIZE)
+
+    @Volatile
+    var activeGenderModelLabel: String = "Heuristic Fallback"
+        private set
+
+    @Volatile
+    var lastInitError: String? = null
+        private set
+
+    private val genderInterpreter: Interpreter? by lazy {
+        val appCtx = context?.applicationContext ?: return@lazy null
+        runCatching {
+            val modelBuffer: ByteBuffer = loadAssetModelBuffer(appCtx, GENDER_MODEL_ASSET_NAME)
+            val opts = Interpreter.Options().apply {
+                setNumThreads(2)
+            }
+            Interpreter(modelBuffer, opts).also {
+                activeGenderModelLabel = "UTKFace Gender CNN (TFLite)"
+            }
+        }.onFailure { err ->
+            lastInitError = "TFLite gender model init failed: ${err.message}"
+            android.util.Log.w("FaceGenderBlur", lastInitError.orEmpty(), err)
+        }.getOrNull()
+    }
+
+    private fun loadAssetModelBuffer(ctx: Context, assetName: String): ByteBuffer {
+        return runCatching {
+            ctx.assets.openFd(assetName).use { afd ->
+                FileInputStream(afd.fileDescriptor).use { fis ->
+                    val mapped: MappedByteBuffer = fis.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        afd.startOffset,
+                        afd.declaredLength
+                    )
+                    mapped
+                }
+            }
+        }.getOrElse {
+            val bytes = ctx.assets.open(assetName).use { it.readBytes() }
+            ByteBuffer.allocateDirect(bytes.size)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    put(bytes)
+                    rewind()
+                }
+        }
+    }
+
+    private val blazeFaceDetector: MediaPipeFaceDetector? by lazy {
+        val appCtx = context?.applicationContext ?: return@lazy null
+        runCatching {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath("blaze_face_short_range.tflite")
+                .build()
+            val options = MediaPipeFaceDetector.FaceDetectorOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setMinDetectionConfidence(0.45f)
+                .setMinSuppressionThreshold(0.30f)
+                .build()
+            MediaPipeFaceDetector.createFromOptions(appCtx, options)
+        }.onFailure { err ->
+            android.util.Log.w("FaceGenderBlur", "BlazeFace init failed, using ML Kit fallback: ${err.message}", err)
+        }.getOrNull()
+    }
 
     private val mlKitDetector by lazy {
         FaceDetection.getClient(buildMultiFaceDetectorOptions())
@@ -288,7 +372,9 @@ class FaceGenderBlurEngine {
         val height = frame.height
         if (width < 32 || height < 32 || frame.isRecycled) return emptyList()
 
-        val detections = detectWithMlKit(frame).ifEmpty { detectWithAndroidFallback(frame) }
+        val detections = detectWithBlazeFace(frame)
+            .ifEmpty { detectWithMlKit(frame) }
+            .ifEmpty { detectWithAndroidFallback(frame) }
         return updateTracksAndBuildRegions(frame, detections)
     }
 
@@ -322,8 +408,68 @@ class FaceGenderBlurEngine {
 
     fun close() {
         tracks.clear()
+        runCatching {
+            synchronized(tfliteLock) {
+                genderInterpreter?.close()
+            }
+        }
+        runCatching { blazeFaceDetector?.close() }
         runCatching { mlKitDetector.close() }
         runCatching { mlKitContourDetector.close() }
+    }
+
+    private suspend fun detectWithBlazeFace(bitmap: Bitmap): List<RawFaceDetection> {
+        val detector = blazeFaceDetector ?: return emptyList()
+        return runCatching {
+            if (bitmap.isRecycled) return emptyList()
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val result = detector.detect(mpImage)
+            val detections = result?.detections().orEmpty()
+            if (detections.isEmpty()) return emptyList()
+            val w = bitmap.width.toFloat()
+            val h = bitmap.height.toFloat()
+            val baseFaces = detections.mapNotNull { det ->
+                val bb = det.boundingBox()
+                val rect = Rect(
+                    bb.left.toInt().coerceIn(0, bitmap.width - 1),
+                    bb.top.toInt().coerceIn(0, bitmap.height - 1),
+                    bb.right.toInt().coerceIn(1, bitmap.width),
+                    bb.bottom.toInt().coerceIn(1, bitmap.height)
+                )
+                if (rect.width() < 12 || rect.height() < 12) return@mapNotNull null
+                val kpsOpt = det.keypoints()
+                val kps = if (kpsOpt.isPresent) kpsOpt.get() else emptyList()
+                fun kpPoint(idx: Int): PointF? = kps.getOrNull(idx)?.let { kp ->
+                    PointF(kp.x() * w, kp.y() * h)
+                }
+                RawFaceDetection(
+                    trackingId = null,
+                    box = rect,
+                    landmarks = MlKitLandmarkSignals(
+                        rightEye = kpPoint(0),
+                        leftEye = kpPoint(1),
+                        noseBase = kpPoint(2),
+                        mouthBottom = kpPoint(3),
+                        rightEar = kpPoint(4),
+                        leftEar = kpPoint(5)
+                    ),
+                    mlKitSignals = MlKitClassificationSignals()
+                )
+            }
+            if (baseFaces.isEmpty() || bitmap.isRecycled) return baseFaces
+            baseFaces.mapIndexed { idx, det ->
+                if (idx >= 2 || det.box.width() < 36 || det.box.height() < 36) det
+                else {
+                    val refinement = runContourRefinement(bitmap, det.box)
+                    if (refinement.hasContours) {
+                        det.copy(
+                            mlKitSignals = fuseClassificationSignals(det.mlKitSignals, refinement.classification),
+                            contourRefinement = refinement
+                        )
+                    } else det
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private data class RawFaceDetection(
@@ -565,13 +711,28 @@ class FaceGenderBlurEngine {
             if (boxW < 0.035f || boxH < 0.04f) continue
             if (boxW > 0.85f && boxH > 0.88f) continue
 
-            val frameWomanScore = estimateWomanScore(frame, det)
-            val reliability = computeClassificationReliability(
-                classification = det.mlKitSignals,
-                headEulerAngleY = det.headEulerAngleY,
-                headEulerAngleZ = det.headEulerAngleZ,
-                hasContours = det.contourRefinement.hasContours
-            )
+            val neuralWomanLogit = predictWomanLogitWithTflite(frame, det.box)
+            val heuristicWomanScore = estimateWomanScore(frame, det)
+            val frameWomanScore = if (neuralWomanLogit != null) {
+                (neuralWomanLogit * 0.90f + heuristicWomanScore * 0.10f).coerceIn(-4.2f, 4.2f)
+            } else {
+                heuristicWomanScore
+            }
+            val reliability = if (neuralWomanLogit != null) {
+                computeClassificationReliability(
+                    classification = det.mlKitSignals,
+                    headEulerAngleY = det.headEulerAngleY,
+                    headEulerAngleZ = det.headEulerAngleZ,
+                    hasContours = true
+                ).coerceAtLeast(0.75f)
+            } else {
+                computeClassificationReliability(
+                    classification = det.mlKitSignals,
+                    headEulerAngleY = det.headEulerAngleY,
+                    headEulerAngleZ = det.headEulerAngleZ,
+                    hasContours = det.contourRefinement.hasContours
+                )
+            }
 
             val existing = findMatchingTrack(det.trackingId, normL, normT, normR, normB)
             if (existing != null) {
@@ -587,6 +748,11 @@ class FaceGenderBlurEngine {
                 matchedTrackIds.add(existing.id)
             } else {
                 val id = det.trackingId ?: nextFallbackTrackId++
+                val initialScore = if (neuralWomanLogit != null) {
+                    frameWomanScore
+                } else {
+                    frameWomanScore * reliability.coerceAtLeast(0.75f)
+                }
                 tracks.add(
                     TrackState(
                         id = id,
@@ -594,7 +760,7 @@ class FaceGenderBlurEngine {
                         top = normT,
                         right = normR,
                         bottom = normB,
-                        womanScoreEma = frameWomanScore * reliability.coerceAtLeast(0.55f),
+                        womanScoreEma = initialScore,
                         missedFrames = 0
                     )
                 )
@@ -613,9 +779,14 @@ class FaceGenderBlurEngine {
             }
         }
 
+        val useNeuralHysteresis = genderInterpreter != null
         return tracks.map { t ->
             val womanProb = (1f / (1f + exp(-t.womanScoreEma.toDouble()))).toFloat().coerceIn(0.01f, 0.99f)
-            val gender = resolveHysteresisGender(womanProb, t.lastGender)
+            val gender = if (useNeuralHysteresis) {
+                resolveNeuralHysteresisGender(womanProb, t.lastGender)
+            } else {
+                resolveHysteresisGender(womanProb, t.lastGender)
+            }
             t.lastGender = gender
             val confidence = max(womanProb, 1f - womanProb).coerceIn(0.5f, 0.99f)
             TrackedFaceBlurRegion(
@@ -650,6 +821,70 @@ class FaceGenderBlurEngine {
             }
         }
         return best
+    }
+
+    /**
+     * Runs bundled UTKFace `model_gender_q.tflite` ([1, 128, 128, 3] RGB float [0..1] -> [probMale, probFemale]).
+     * Returns a log-odds score where positive = WOMAN and negative = MAN, or null if TFLite is unavailable.
+     */
+    private fun predictWomanLogitWithTflite(frame: Bitmap, faceBox: Rect): Float? {
+        val interpreter = genderInterpreter ?: return null
+        if (frame.isRecycled) return null
+        return runCatching {
+            val bw = faceBox.width().coerceAtLeast(12)
+            val bh = faceBox.height().coerceAtLeast(12)
+            val padX = (bw * 0.16f).toInt()
+            val padTop = (bh * 0.18f).toInt()
+            val padBottom = (bh * 0.16f).toInt()
+            val x1 = (faceBox.left - padX).coerceIn(0, frame.width - 1)
+            val y1 = (faceBox.top - padTop).coerceIn(0, frame.height - 1)
+            val x2 = (faceBox.right + padX).coerceIn(x1 + 1, frame.width)
+            val y2 = (faceBox.bottom + padBottom).coerceIn(y1 + 1, frame.height)
+            val cropW = x2 - x1
+            val cropH = y2 - y1
+            if (cropW < 16 || cropH < 16) return null
+
+            val crop = Bitmap.createBitmap(frame, x1, y1, cropW, cropH)
+            val scaled = if (cropW == GENDER_MODEL_INPUT_SIZE && cropH == GENDER_MODEL_INPUT_SIZE) {
+                crop
+            } else {
+                Bitmap.createScaledBitmap(crop, GENDER_MODEL_INPUT_SIZE, GENDER_MODEL_INPUT_SIZE, true)
+            }
+            try {
+                synchronized(tfliteLock) {
+                    scaled.getPixels(
+                        genderPixelScratch,
+                        0,
+                        GENDER_MODEL_INPUT_SIZE,
+                        0,
+                        0,
+                        GENDER_MODEL_INPUT_SIZE,
+                        GENDER_MODEL_INPUT_SIZE
+                    )
+                    genderInputBuffer.rewind()
+                    for (px in genderPixelScratch) {
+                        val r = ((px shr 16) and 0xFF) / 255.0f
+                        val g = ((px shr 8) and 0xFF) / 255.0f
+                        val b = (px and 0xFF) / 255.0f
+                        genderInputBuffer.putFloat(r)
+                        genderInputBuffer.putFloat(g)
+                        genderInputBuffer.putFloat(b)
+                    }
+                    genderInputBuffer.rewind()
+                    val output = Array(1) { FloatArray(2) }
+                    interpreter.run(genderInputBuffer, output)
+                    // Per model_gender_q.tflite (shubham0204 UTKFace): index 0 = Male, index 1 = Female
+                    val probMale = output[0][0].coerceIn(0f, 1f)
+                    val probFemale = output[0][1].coerceIn(0f, 1f)
+                    val total = (probMale + probFemale).coerceAtLeast(1e-5f)
+                    val pWoman = (probFemale / total).coerceIn(0.015f, 0.985f)
+                    ln(pWoman / (1f - pWoman)).coerceIn(-4.2f, 4.2f)
+                }
+            } finally {
+                if (scaled !== crop && !scaled.isRecycled) scaled.recycle()
+                if (!crop.isRecycled) crop.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun estimateWomanScore(bmp: Bitmap, det: RawFaceDetection): Float {
@@ -849,6 +1084,24 @@ class FaceGenderBlurEngine {
 
     companion object {
         const val MAX_SINGLE_FACE_AREA_RATIO: Float = 0.42f
+        const val GENDER_MODEL_ASSET_NAME: String = "model_gender_q.tflite"
+        const val GENDER_MODEL_INPUT_SIZE: Int = 128
+
+        fun resolveNeuralHysteresisGender(
+            womanProb: Float,
+            previousGender: DetectedGender
+        ): DetectedGender {
+            val p = womanProb.coerceIn(0f, 1f)
+            return when (previousGender) {
+                DetectedGender.WOMAN -> if (p >= 0.45f) DetectedGender.WOMAN else DetectedGender.MAN
+                DetectedGender.MAN -> if (p <= 0.55f) DetectedGender.MAN else DetectedGender.WOMAN
+                DetectedGender.UNCERTAIN -> when {
+                    p >= 0.52f -> DetectedGender.WOMAN
+                    p <= 0.48f -> DetectedGender.MAN
+                    else -> DetectedGender.UNCERTAIN
+                }
+            }
+        }
 
         fun buildMultiFaceDetectorOptions(): FaceDetectorOptions =
             FaceDetectorOptions.Builder()

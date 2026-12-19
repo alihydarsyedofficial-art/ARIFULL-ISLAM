@@ -285,7 +285,10 @@ export async function testCloudflareEdgeRelay(
       res.headers.get('x-worker-version') ||
       (typeof payload?.version === 'string' ? payload.version : '');
     const rateLimited = res.status === 429;
-    const ok = res.ok && (payload === null || payload.ok !== false);
+    const hasEdgeHeaders =
+      res.headers.get('x-edge-cache') === 'EDGE-HEALTH' ||
+      Boolean(res.headers.get('x-worker-version'));
+    const ok = res.ok && (payload?.ok === true || hasEdgeHeaders);
     webStreamHealthMonitor.reportWorkerOutcome(clean, ok, res.status, latencyMs);
     if (!ok) {
       return {
@@ -297,7 +300,11 @@ export async function testCloudflareEdgeRelay(
         rateLimited,
         error: rateLimited
           ? 'Quota/Rate Limit (HTTP 429)'
-          : `Edge Worker returned HTTP ${res.status}`,
+          : res.ok && payload === null && !hasEdgeHeaders
+            ? 'Endpoint is not a Trick A4if Worker (/health returned non-JSON)'
+            : res.ok && payload?.ok === false
+              ? 'Edge Worker reported unhealthy'
+              : `Edge Worker returned HTTP ${res.status}`,
       };
     }
     return {
@@ -351,6 +358,44 @@ export class StreamMirrorHealthMonitor {
     this.hosts.clear();
     this.workerCooldownUntil.clear();
     this.workerLatencyMs.clear();
+  }
+
+  clearAllCooldowns(): number {
+    let cleared = 0;
+    this.workerCooldownUntil.forEach(() => {
+      cleared += 1;
+    });
+    this.workerCooldownUntil.clear();
+    this.hosts.forEach((rec, host) => {
+      if (rec.cooldownUntilMs > 0 || rec.failCount > rec.okCount) {
+        this.hosts.set(host, {
+          ...rec,
+          cooldownUntilMs: 0,
+          rateLimitCount: 0,
+        });
+        cleared += 1;
+      }
+    });
+    return cleared;
+  }
+
+  clearMirrorCooldown(hostOrKey: string): boolean {
+    const clean = String(hostOrKey || '').trim().toLowerCase();
+    if (!clean) return false;
+    let found = false;
+    this.hosts.forEach((rec, host) => {
+      if (host.toLowerCase().includes(clean) || clean.includes(host.toLowerCase())) {
+        this.hosts.set(host, { ...rec, cooldownUntilMs: 0, rateLimitCount: 0 });
+        found = true;
+      }
+    });
+    this.workerCooldownUntil.forEach((_, workerUrl) => {
+      if (workerUrl.toLowerCase().includes(clean)) {
+        this.workerCooldownUntil.delete(workerUrl);
+        found = true;
+      }
+    });
+    return found;
   }
 
   reportWorkerOutcome(workerUrl: string, ok: boolean, statusCode = 200, latencyMs = 0): void {

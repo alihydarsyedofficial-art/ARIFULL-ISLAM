@@ -309,28 +309,6 @@ object ZoneCatalog {
             isKidsSafe = false
         ),
         ZoneDefinition(
-            id = "new_movies",
-            label = "New Movies & Natok",
-            query = "new full movie 2026 2025 bangla hindi latest natok full drama hd",
-            keywords = listOf(
-                "new movie", "latest movie", "full movie", "new natok", "latest natok",
-                "natok", "telefilm", "cinema", "film", "মুভি", "নতুন মুভি", "নাটক", "নতুন নাটক", "টেলিফিল্ম", "সিনেমা"
-            ),
-            requiredGroups = listOf(
-                listOf(
-                    "full movie", "movie", "film", "cinema", "natok", "telefilm", "drama",
-                    "মুভি", "ছায়াছবি", "সিনেমা", "নাটক", "টেলিফিল্ম"
-                )
-            ),
-            excludeKeywords = listOf(
-                "trailer", "teaser", "reaction", "review", "shorts", "#shorts", "status", "ringtone",
-                "waz", "ওয়াজ", "news", "সংবাদ", "live news",
-                "vlog", "vlogs", "blog", "blogs", "daily vlog", "travel vlog", "food vlog",
-                "podcast", "interview", "explained", "recap", "gameplay", "unboxing", "roast", "prank",
-                "ভ্লগ", "ব্লগ", "রিভিউ"
-            )
-        ),
-        ZoneDefinition(
             id = "movie_zone",
             label = "Movie Zone",
             query = "full movie hd cinema 2025 2026",
@@ -348,10 +326,10 @@ object ZoneCatalog {
         ZoneDefinition(
             id = "bangla_movie",
             label = "বাংলা মুভি",
-            query = "bangla full movie bengali cinema",
-            keywords = listOf("bangla", "বাংলা", "bengali", "dhallywood", "tollywood", "movie", "মুভি", "ছায়াছবি"),
+            query = "bangla full movie bengali cinema dhallywood tollywood",
+            keywords = listOf("bangla", "বাংলা", "bengali", "dhallywood", "tollywood", "kolkata", "bangladeshi", "বাংলাদেশি", "ভারতীয় বাংলা", "movie", "মুভি", "ছায়াছবি"),
             requiredGroups = listOf(
-                listOf("bangla", "বাংলা", "bengali", "dhallywood", "kolkata", "shakib", "dev", "jeet", "চঞ্চল", "শাকিব"),
+                listOf("bangla", "বাংলা", "bengali", "dhallywood", "tollywood", "kolkata", "bangladeshi", "বাংলাদেশি", "ভারতীয়", "কলকাতা", "shakib", "dev", "jeet", "prosenjit", "svf", "চঞ্চল", "শাকিব"),
                 listOf("movie", "film", "cinema", "মুভি", "ছায়াছবি", "সিনেমা", "পূর্ণদৈর্ঘ্য")
             ),
             excludeKeywords = listOf("natok", "নাটক", "waz", "ওয়াজ", "news", "সংবাদ", "trailer", "teaser", "review", "reaction", "song", "gaan", "গান", "shorts", "status")
@@ -378,46 +356,14 @@ object ZoneCatalog {
             excludeKeywords = listOf("trailer", "teaser", "review", "shorts", "waz", "news")
         ),
         ZoneDefinition(
-            id = "bd_movies",
-            label = "বাংলাদেশি মুভিজ",
-            query = "bangladeshi full movie dhallywood shakib khan",
-            keywords = listOf("bangladeshi", "dhallywood", "বাংলাদেশি", "shakib khan", "শাকিব খান", "bd movie"),
-            requiredGroups = listOf(
-                listOf("bangladeshi", "dhallywood", "বাংলাদেশি", "shakib", "শাকিব", "manna", "মান্না", "dipjol", "ডিপজল", "salman shah", "চঞ্চল", "bangla movie", "বাংলা মুভি"),
-                listOf("movie", "film", "cinema", "মুভি", "ছায়াছবি", "সিনেমা", "dhallywood")
-            ),
-            excludeKeywords = listOf("kolkata", "tollywood", "natok", "নাটক", "waz", "ওয়াজ", "news", "trailer", "review", "song", "gaan", "গান", "shorts")
-        ),
-        ZoneDefinition(
-            id = "indian_bangla_movie",
-            label = "ভারতীয় বাংলা মুভি",
-            query = "kolkata bangla full movie tollywood dev jeet",
-            keywords = listOf("kolkata", "tollywood", "dev", "jeet", "prosenjit", "svf", "eskay", "ভারতীয় বাংলা", "কলকাতা"),
-            requiredGroups = listOf(
-                listOf("kolkata", "tollywood", "dev", "jeet", "prosenjit", "svf", "eskay", "ভারতীয়", "কলকাতা", "অঙ্কুশ", "সোহম", "মিমি", "কোয়েল"),
-                listOf("movie", "film", "cinema", "মুভি", "সিনেমা", "bangla", "বাংলা")
-            ),
-            excludeKeywords = listOf("natok", "নাটক", "waz", "news", "trailer", "teaser", "review", "shorts")
-        ),
-        ZoneDefinition(
             id = "natok",
             label = "নাটক (Natok)",
-            query = "bangla new natok full drama",
-            keywords = listOf("natok", "নাটক", "telefilm", "টেলিফিল্ম"),
+            query = "bangla new natok full drama apurba afran nisho",
+            keywords = listOf("natok", "নাটক", "bangla natok", "বাংলা নাটক", "telefilm", "টেলিফিল্ম"),
             requiredGroups = listOf(
                 listOf("natok", "নাটক", "telefilm", "টেলিফিল্ম", "drama")
             ),
             excludeKeywords = listOf("full movie", "মুভি", "waz", "ওয়াজ", "news", "shorts", "status", "trailer")
-        ),
-        ZoneDefinition(
-            id = "bajibala_natok",
-            label = "বাজিবালা নাটক",
-            query = "bajibala natok bangla বাজিবালা নাটক",
-            keywords = listOf("bajibala", "বাজিবালা", "baji bala"),
-            requiredGroups = listOf(
-                listOf("bajibala", "বাজিবালা", "baji bala", "bajibalaa")
-            ),
-            excludeKeywords = listOf("waz", "news", "shorts")
         ),
         ZoneDefinition(
             id = "anime",
@@ -515,17 +461,7 @@ object ZoneCatalog {
             excludeKeywords = listOf("full movie", "natok", "waz", "news", "cid", "crime patrol", "cartoon", "shorts"),
             isKidsSafe = true
         ),
-        ZoneDefinition(
-            id = "bangla_natok",
-            label = "Bangla Natok",
-            query = "bangla natok 2025 2026 full drama",
-            keywords = listOf("bangla natok", "বাংলা নাটক", "natok", "নাটক"),
-            requiredGroups = listOf(
-                listOf("bangla", "বাংলা", "bengali", "eid", "ঈদ", "cmv", "eagle", "cd choice", "g series", "sultan", "mosharraf", "apurba", "afran nisho", "farhan", "tawsif", "niloy"),
-                listOf("natok", "নাটক", "telefilm", "টেলিফিল্ম", "drama")
-            ),
-            excludeKeywords = listOf("full movie", "মুভি", "waz", "ওয়াজ", "news", "song", "gaan", "গান", "shorts")
-        ),
+
         ZoneDefinition(
             id = "bangla_gaan",
             label = "Bangla Gaan",
@@ -541,48 +477,27 @@ object ZoneCatalog {
         ZoneDefinition(
             id = "islamic_zone",
             label = "ইসলামিক জোন (Islamic)",
-            query = "bangla islamic waz dua mahfil quran tilawat tafsir",
-            keywords = listOf("islamic", "islam", "waz", "ওয়াজ", "ওয়াজ", "dua mahfil", "দোয়া মাহফিল", "দোয়া মাহফিল", "mahfil", "মাহফিল", "quran", "কুরআন", "কোরআন", "tilawat", "তেলাওয়াত", "tafsir", "তাফসীর", "হাদিস", "hadith", "monajat", "মোনাজাত"),
-            requiredGroups = listOf(
-                listOf("islamic", "islam", "ইসলামিক", "ইসলামী", "waz", "ওয়াজ", "ওয়াজ", "mahfil", "মাহফিল", "dua", "দোয়া", "দোয়া", "monajat", "মোনাজাত", "quran", "কুরআন", "কোরআন", "tafsir", "তাফসীর", "তাফসির", "bayan", "বয়ান", "বয়ান", "hadith", "হাদিস", "khutbah", "খুতবা", "mizanur", "azhari", "আযহারী", "ahmadullah", "আহমাদুল্লাহ", "zakir naik", "জাকির", "sayedee", "সাঈদী", "amir hamza", "আমির হামজা", "abu taha", "আবু ত্বহা", "mufti", "মুফতি", "maulana", "মাওলানা", "gojol", "গজল", "nasheed")
+            query = "bangla islamic waz dua mahfil quran tilawat tafsir zakir naik",
+            keywords = listOf(
+                "islamic", "islam", "waz", "ওয়াজ", "dua mahfil", "দোয়া মাহফিল", "mahfil", "মাহফিল",
+                "quran", "কুরআন", "কোরআন", "tilawat", "তেলাওয়াত", "tafsir", "তাফসীর", "হাদিস",
+                "hadith", "monajat", "মোনাজাত", "bayan", "বয়ান", "zakir naik", "জাকির নায়েক", "gojol", "গজল", "nasheed"
             ),
-            excludeKeywords = listOf("full movie", "natok", "নাটক", "cid", "crime patrol", "cartoon", "bollywood", "hindi song", "bangla gaan", "item song", "dj remix", "shorts"),
-            isKidsSafe = true,
-            isIslamic = true
-        ),
-        ZoneDefinition(
-            id = "waz_mahfil",
-            label = "ওয়াজ মাহফিল (Waz)",
-            query = "bangla new waz mahfil tafsir bayan islamic lecture",
-            keywords = listOf("waz", "ওয়াজ", "ওয়াজ", "tafsir", "তাফসীর", "তাফসির", "bayan", "বয়ান", "বয়ান", "mahfil", "মাহফিল", "azhari"),
             requiredGroups = listOf(
-                listOf("waz", "waaz", "ওয়াজ", "ওয়াজ", "tafsir", "তাফসীর", "তাফসির", "bayan", "বয়ান", "বয়ান", "khutbah", "খুতবা", "জলসা", "jalsa", "ওয়াজ মাহফিল", "ওয়াজ মাহফিল", "waz mahfil", "mizanur rahman", "azhari", "আযহারী", "আজহারী", "ahmadullah", "আহমাদুল্লাহ", "sayedee", "সাঈদী", "amir hamza", "আমির হামজা", "abu taha", "আবু ত্বহা", "mufti", "মুফতি", "maulana", "মাওলানা", "allama", "আল্লামা", "hujur", "হুজুর")
+                listOf(
+                    "islamic", "islam", "ইসলামিক", "ইসলামী", "waz", "waaz", "ওয়াজ", "mahfil", "মাহফিল",
+                    "dua", "doa", "দোয়া", "monajat", "munajat", "মোনাজাত", "মুনাজাত", "quran", "কুরআন", "কোরআন",
+                    "tafsir", "তাফসীর", "তাফসির", "bayan", "বয়ান", "hadith", "হাদিস", "khutbah", "খুতবা", "জলসা", "jalsa",
+                    "mizanur", "azhari", "আযহারী", "আজহারী", "ahmadullah", "আহমাদুল্লাহ", "zakir naik", "জাকির নায়েক",
+                    "dr zakir", "sayedee", "সাঈদী", "amir hamza", "আমির হামজা", "abu taha", "আবু ত্বহা",
+                    "mufti", "মুফতি", "maulana", "মাওলানা", "allama", "আল্লামা", "hujur", "হুজুর", "gojol", "গজল", "nasheed", "hamd", "naat"
+                )
             ),
-            excludeKeywords = listOf("full movie", "movie", "মুভি", "natok", "নাটক", "cid", "crime patrol", "adaalat", "cartoon", "কার্টুন", "gopal bhar", "anime", "b praak", "bollywood", "item song", "hindi song", "bangla gaan", "gaan", "গান", "music video", "dj remix", "prank", "roast", "comedy", "tiktok", "reels", "#shorts"),
-            isKidsSafe = true,
-            isIslamic = true
-        ),
-        ZoneDefinition(
-            id = "dua_mahfil",
-            label = "দোয়া মাহফিল (Dua Mahfil)",
-            query = "bangla dua mahfil monajat munajat special dua",
-            keywords = listOf("dua", "doa", "দোয়া", "দোয়া", "monajat", "munajat", "মোনাজাত", "মুনাজাত", "dua mahfil", "দোয়া মাহফিল", "দোয়া মাহফিল"),
-            requiredGroups = listOf(
-                listOf("dua", "doa", "দোয়া", "দোয়া", "monajat", "munajat", "মোনাজাত", "মুনাজাত", "dua mahfil", "doa mahfil", "দোয়া মাহফিল", "দোয়া মাহফিল", "দোয়ার মাহফিল", "দোয়ার মাহফিল")
+            excludeKeywords = listOf(
+                "full movie", "movie", "মুভি", "natok", "নাটক", "cid", "crime patrol", "adaalat",
+                "cartoon", "কার্টুন", "gopal bhar", "anime", "b praak", "bollywood", "hindi song",
+                "bangla gaan", "gaan", "গান", "item song", "dj remix", "prank", "roast", "comedy", "tiktok", "reels", "#shorts"
             ),
-            excludeKeywords = listOf("full movie", "movie", "মুভি", "natok", "নাটক", "cid", "crime patrol", "adaalat", "cartoon", "কার্টুন", "gopal bhar", "anime", "b praak", "bollywood", "item song", "hindi song", "bangla gaan", "gaan", "গান", "music video", "dj remix", "prank", "roast", "comedy", "tiktok", "reels", "#shorts"),
-            isKidsSafe = true,
-            isIslamic = true
-        ),
-        ZoneDefinition(
-            id = "zakir_naik",
-            label = "Dr. Zakir Naik (Bangla/Hindi)",
-            query = "dr zakir naik bangla hindi lecture",
-            keywords = listOf("zakir naik", "জাকির নায়েক", "dr zakir", "peace tv"),
-            requiredGroups = listOf(
-                listOf("zakir naik", "জাকির নায়েক", "dr zakir", "dr. zakir")
-            ),
-            excludeKeywords = listOf("song", "movie", "natok", "cid", "cartoon", "shorts"),
             isKidsSafe = true,
             isIslamic = true
         )
@@ -672,8 +587,20 @@ object ZoneCatalog {
         return regex.containsMatchIn(haystackLower)
     }
 
+    fun normalizeZoneId(id: String): String {
+        return when (id) {
+            "b_farak" -> "b_praak"
+            "bangla_natok" -> "natok"
+            "bajibala_natok" -> "explore"
+            "new_movies" -> "movie_zone"
+            "bd_movies", "indian_bangla_movie", "kolkata_bangla" -> "bangla_movie"
+            "waz_mahfil", "dua_mahfil", "zakir_naik" -> "islamic_zone"
+            else -> id
+        }
+    }
+
     fun findById(id: String): ZoneDefinition {
-        val normalized = if (id == "b_farak") "b_praak" else id
+        val normalized = normalizeZoneId(id)
         return ZONES.firstOrNull { it.id == normalized } ?: ZONES.first()
     }
 

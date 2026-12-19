@@ -4,13 +4,20 @@ import android.media.MediaDataSource
 import android.util.Log
 import com.example.util.DownloadFormatResolver
 import com.example.util.MediaContainer
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import kotlin.math.min
 
 data class AudioHeadPreloadResult(
@@ -26,10 +33,53 @@ data class AudioHeadPreloadResult(
     val error: String = ""
 )
 
+data class PrewarmedVideoHeadEntry(
+    val videoId: String,
+    val url: String,
+    val userAgent: String,
+    val isHls: Boolean,
+    val preload: AudioHeadPreloadResult?,
+    val verifiedAtMs: Long = System.currentTimeMillis()
+)
+
+object PrewarmedVideoHeadCache {
+    private const val MAX_ENTRIES = 18
+    private const val ENTRY_TTL_MS = 15 * 60 * 1000L
+    private val map = object : LinkedHashMap<String, PrewarmedVideoHeadEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PrewarmedVideoHeadEntry>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    @Synchronized
+    fun get(videoId: String): PrewarmedVideoHeadEntry? {
+        if (videoId.isBlank()) return null
+        val entry = map[videoId] ?: return null
+        if (System.currentTimeMillis() - entry.verifiedAtMs > ENTRY_TTL_MS) {
+            map.remove(videoId)
+            return null
+        }
+        return entry
+    }
+
+    @Synchronized
+    fun put(entry: PrewarmedVideoHeadEntry) {
+        if (entry.videoId.isBlank() || entry.url.isBlank()) return
+        map[entry.videoId] = entry
+    }
+
+    @Synchronized
+    fun invalidate(videoId: String) {
+        if (videoId.isNotBlank()) map.remove(videoId)
+    }
+}
+
 object AudioStreamPreloader {
     private const val TAG = "Mp3AudioPreload"
     const val PRELOAD_BUFFER_BYTES = 500 * 1024
+    const val VIDEO_PREBUFFER_BYTES = 256 * 1024
     const val VIDEO_PRELOAD_BUFFER_BYTES = 128 * 1024
+    const val VIDEO_FAST_PROBE_BYTES = 4 * 1024
+    const val VIDEO_INSTANT_PROBE_BYTES = 64 * 1024
     const val WINDOW_CHUNK_BYTES = 512 * 1024
     const val VIDEO_WINDOW_CHUNK_BYTES = 1536 * 1024
 
@@ -41,9 +91,9 @@ object AudioStreamPreloader {
         .build()
 
     fun createFastVideoPreloadClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(3200, TimeUnit.MILLISECONDS)
-        .readTimeout(4500, TimeUnit.MILLISECONDS)
-        .callTimeout(5500, TimeUnit.MILLISECONDS)
+        .connectTimeout(2400, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
+        .callTimeout(3800, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -119,18 +169,125 @@ object AudioStreamPreloader {
         preloadBytes: Int = PRELOAD_BUFFER_BYTES,
         mediaId: String = ""
     ): AudioHeadPreloadResult {
-        val targetCap = preloadBytes.coerceIn(16 * 1024, 1024 * 1024)
+        val targetCap = preloadBytes.coerceIn(VIDEO_FAST_PROBE_BYTES, 1024 * 1024)
         val startedAt = System.nanoTime()
         return try {
             val rangeHeader = "bytes=0-${targetCap - 1}"
             val req = buildAudioRequest(url, userAgent, rangeHeader)
             client.newCall(req).execute().use { res ->
+                parsePreloadResponse(
+                    res = res,
+                    url = url,
+                    rangeHeader = rangeHeader,
+                    targetCap = targetCap,
+                    mediaId = mediaId,
+                    startedAt = startedAt
+                )
+            }
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            AndroidAudioBufferLogger.recordPreloadFallback(
+                mediaId = mediaId,
+                url = url,
+                reason = e.message ?: "Preload timeout",
+                elapsedMs = elapsedMs
+            )
+            AudioHeadPreloadResult(
+                ok = false,
+                rejected = false,
+                elapsedMs = elapsedMs,
+                error = e.message ?: "Preload timeout"
+            )
+        }
+    }
+
+    suspend fun preloadHeadCancellable(
+        client: OkHttpClient,
+        url: String,
+        userAgent: String,
+        preloadBytes: Int = PRELOAD_BUFFER_BYTES,
+        mediaId: String = ""
+    ): AudioHeadPreloadResult = suspendCancellableCoroutine { cont ->
+        val targetCap = preloadBytes.coerceIn(VIDEO_FAST_PROBE_BYTES, 1024 * 1024)
+        val startedAt = System.nanoTime()
+        val rangeHeader = "bytes=0-${targetCap - 1}"
+        val req = buildAudioRequest(url, userAgent, rangeHeader)
+        val call = client.newCall(req)
+        cont.invokeOnCancellation {
+            runCatching { call.cancel() }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isActive) return
                 val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                val rawCt = res.header("Content-Type").orEmpty().trim()
-                val contentRange = res.header("Content-Range").orEmpty().trim()
-                val acceptRangesRaw = res.header("Accept-Ranges").orEmpty().trim()
-                val upstreamCt = res.header("X-Upstream-Content-Type").orEmpty().trim()
-                val headerLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
+                if (!call.isCanceled()) {
+                    AndroidAudioBufferLogger.recordPreloadFallback(
+                        mediaId = mediaId,
+                        url = url,
+                        reason = e.message ?: "Preload timeout",
+                        elapsedMs = elapsedMs
+                    )
+                }
+                cont.resume(
+                    AudioHeadPreloadResult(
+                        ok = false,
+                        rejected = false,
+                        elapsedMs = elapsedMs,
+                        error = e.message ?: "Preload timeout"
+                    )
+                )
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = try {
+                    response.use { res ->
+                        parsePreloadResponse(
+                            res = res,
+                            url = url,
+                            rangeHeader = rangeHeader,
+                            targetCap = targetCap,
+                            mediaId = mediaId,
+                            startedAt = startedAt
+                        )
+                    }
+                } catch (e: Exception) {
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                    if (!call.isCanceled()) {
+                        AndroidAudioBufferLogger.recordPreloadFallback(
+                            mediaId = mediaId,
+                            url = url,
+                            reason = e.message ?: "Preload timeout",
+                            elapsedMs = elapsedMs
+                        )
+                    }
+                    AudioHeadPreloadResult(
+                        ok = false,
+                        rejected = false,
+                        elapsedMs = elapsedMs,
+                        error = e.message ?: "Preload timeout"
+                    )
+                }
+                if (cont.isActive) {
+                    cont.resume(result)
+                }
+            }
+        })
+    }
+
+    private fun parsePreloadResponse(
+        res: Response,
+        url: String,
+        rangeHeader: String,
+        targetCap: Int,
+        mediaId: String,
+        startedAt: Long
+    ): AudioHeadPreloadResult {
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        val rawCt = res.header("Content-Type").orEmpty().trim()
+        val contentRange = res.header("Content-Range").orEmpty().trim()
+        val acceptRangesRaw = res.header("Accept-Ranges").orEmpty().trim()
+        val upstreamCt = res.header("X-Upstream-Content-Type").orEmpty().trim()
+        val headerLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
                 if (!res.isSuccessful) {
                     val hardReject = res.code == 403 || res.code == 404 || res.code == 410 || res.code >= 500
                     AndroidAudioBufferLogger.recordPreloadRejected(
@@ -323,33 +480,17 @@ object AudioStreamPreloader {
                     source = "preload"
                 )
 
-                AudioHeadPreloadResult(
-                    ok = true,
-                    rejected = false,
-                    httpCode = res.code,
-                    contentType = rawCt,
-                    sniffedContainer = container,
-                    headBytes = headBytes,
-                    totalSize = resolvedTotal,
-                    supportsRanges = supportsRanges,
-                    elapsedMs = finalElapsedMs
-                )
-            }
-        } catch (e: Exception) {
-            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-            AndroidAudioBufferLogger.recordPreloadFallback(
-                mediaId = mediaId,
-                url = url,
-                reason = e.message ?: "Preload timeout",
-                elapsedMs = elapsedMs
-            )
-            AudioHeadPreloadResult(
-                ok = false,
-                rejected = false,
-                elapsedMs = elapsedMs,
-                error = e.message ?: "Preload timeout"
-            )
-        }
+        return AudioHeadPreloadResult(
+            ok = true,
+            rejected = false,
+            httpCode = res.code,
+            contentType = rawCt,
+            sniffedContainer = container,
+            headBytes = headBytes,
+            totalSize = resolvedTotal,
+            supportsRanges = supportsRanges,
+            elapsedMs = finalElapsedMs
+        )
     }
 }
 
@@ -376,16 +517,71 @@ class PrebufferedHttpMediaDataSource(
     private val maxCachedWindows = 6
 
     // Dedicated tail cache so MP4 moov-at-end seeks never evict sequential playback buffers
+    private val tailPrefetchSizeBytes: Long = 192L * 1024L
     private var tailWindowStart: Long = -1L
     private var tailWindowBytes: ByteArray = ByteArray(0)
+    private var tailPrefetchFuture: java.util.concurrent.Future<ByteArray?>? = null
 
     private var prefetchedWindowStart: Long = -1L
     private var prefetchedWindowBytes: ByteArray = ByteArray(0)
     private var prefetchInFlightStart: Long = -1L
     private var prefetchInFlightFuture: java.util.concurrent.Future<ByteArray?>? = null
 
-    private val prefetchExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "AudioRangePrefetch-${mediaId.take(8)}").apply { isDaemon = true }
+    companion object {
+        private val prefetchThreadCounter = AtomicInteger(1)
+        private val SHARED_PREFETCH_EXECUTOR: ExecutorService = Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "MediaRangePrefetch-${prefetchThreadCounter.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+    }
+
+    private val activeCalls = Collections.synchronizedSet(mutableSetOf<Call>())
+
+    /**
+     * Trigger eager prefetch of BOTH the first streaming window after the RAM head AND the MP4 tail
+     * (in case moov atom sits at the end of the file) so prepareAsync() completes from RAM with zero network stall.
+     */
+    fun startInitialPrefetch() {
+        if (!closed && headBytes.isNotEmpty() && (totalLength <= 0L || headBytes.size.toLong() < totalLength)) {
+            schedulePrefetch(headBytes.size.toLong())
+            scheduleTailMetadataPrefetch()
+        }
+    }
+
+    private fun scheduleTailMetadataPrefetch() {
+        if (closed || SHARED_PREFETCH_EXECUTOR.isShutdown) return
+        val headEnd = headBytes.size.toLong()
+        if (totalLength <= headEnd + 32L * 1024L) return
+        val targetStart = maxOf(headEnd, totalLength - tailPrefetchSizeBytes)
+        val targetEnd = totalLength - 1L
+        if (targetEnd <= targetStart) return
+        synchronized(prefetchLock) {
+            if (closed || SHARED_PREFETCH_EXECUTOR.isShutdown) return
+            if (tailWindowBytes.isNotEmpty() || tailPrefetchFuture != null) return
+            tailPrefetchFuture = runCatching {
+                SHARED_PREFETCH_EXECUTOR.submit<ByteArray?> {
+                    try {
+                        if (closed) return@submit null
+                        val bytes = fetchRangeWindow(targetStart, targetEnd)
+                        if (!closed && bytes.isNotEmpty()) {
+                            synchronized(lock) {
+                                if (!closed && tailWindowBytes.isEmpty()) {
+                                    tailWindowStart = targetStart
+                                    tailWindowBytes = bytes
+                                }
+                            }
+                            bytes
+                        } else {
+                            null
+                        }
+                    } catch (e: Exception) {
+                        Log.d("PrebufferedAudio", "Async tail prefetch skipped at $targetStart: ${e.message}")
+                        null
+                    }
+                }
+            }.getOrNull()
+        }
     }
 
     private fun putCachedWindowLocked(start: Long, bytes: ByteArray) {
@@ -458,6 +654,23 @@ class PrebufferedHttpMediaDataSource(
                 val toCopy = min(size, tData.size - rel)
                 System.arraycopy(tData, rel, buffer, offset, toCopy)
                 return toCopy
+            }
+
+            if (totalLength > tailPrefetchSizeBytes && position >= totalLength - tailPrefetchSizeBytes) {
+                val pendingTail = synchronized(prefetchLock) { tailPrefetchFuture }
+                if (pendingTail != null) {
+                    val tailLoaded = runCatching { pendingTail.get(4, TimeUnit.SECONDS) }.getOrNull()
+                    if (tailLoaded != null && tailLoaded.isNotEmpty()) {
+                        val readyTailStart = tailWindowStart
+                        val readyTailData = tailWindowBytes
+                        if (readyTailStart >= 0L && position >= readyTailStart && position < readyTailStart + readyTailData.size.toLong()) {
+                            val rel = (position - readyTailStart).toInt()
+                            val toCopy = min(size, readyTailData.size - rel)
+                            System.arraycopy(readyTailData, rel, buffer, offset, toCopy)
+                            return toCopy
+                        }
+                    }
+                }
             }
 
             // Promote completed prefetch OR coalesce with an already in-flight prefetch covering `position`
@@ -533,9 +746,11 @@ class PrebufferedHttpMediaDataSource(
 
             val fetched = try {
                 fetchRangeWindow(fetchStart, fetchEnd)
-            } catch (_: IOException) {
+            } catch (e: IOException) {
                 if (closed) return -1
-                return -1
+                // Rethrow mid-stream IOException so MediaPlayer fires onError (and fails over to the next mirror)
+                // rather than silently treating a network drop or expired URL as normal EOF (onCompletion).
+                throw e
             }
             if (fetched.isEmpty()) return -1
 
@@ -558,15 +773,15 @@ class PrebufferedHttpMediaDataSource(
     }
 
     private fun schedulePrefetch(nextStart: Long) {
-        if (closed || prefetchExecutor.isShutdown || nextStart < 0L) return
+        if (closed || SHARED_PREFETCH_EXECUTOR.isShutdown || nextStart < 0L) return
         if (totalLength > 0L && nextStart >= totalLength) return
         synchronized(prefetchLock) {
-            if (closed || prefetchExecutor.isShutdown) return
+            if (closed || SHARED_PREFETCH_EXECUTOR.isShutdown) return
             if (prefetchedWindowStart == nextStart && prefetchedWindowBytes.isNotEmpty()) return
             if (prefetchInFlightStart == nextStart) return
             prefetchInFlightStart = nextStart
             prefetchInFlightFuture = runCatching {
-                prefetchExecutor.submit<ByteArray?> {
+                SHARED_PREFETCH_EXECUTOR.submit<ByteArray?> {
                     try {
                         if (closed) return@submit null
                         val end = computeWindowEnd(nextStart)
@@ -609,8 +824,10 @@ class PrebufferedHttpMediaDataSource(
             if (closed) throw IOException("DataSource closed")
             val req = AudioStreamPreloader.buildAudioRequest(url, userAgent, rangeHeader)
             val startedAt = System.nanoTime()
+            val call = streamClient.newCall(req)
+            activeCalls.add(call)
             try {
-                streamClient.newCall(req).execute().use { res ->
+                call.execute().use { res ->
                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
                     val rawCt = res.header("Content-Type").orEmpty().trim()
                     val contentRange = res.header("Content-Range").orEmpty().trim()
@@ -693,6 +910,8 @@ class PrebufferedHttpMediaDataSource(
                 lastError = e
             } catch (e: Exception) {
                 lastError = IOException(e.message ?: "Range window fetch failed", e)
+            } finally {
+                activeCalls.remove(call)
             }
 
             if (attempt < retryDelaysMs.size && !closed) {
@@ -704,13 +923,22 @@ class PrebufferedHttpMediaDataSource(
 
     override fun close() {
         closed = true
-        runCatching { prefetchExecutor.shutdownNow() }
-        synchronized(prefetchLock) {
+        var tailFuture: java.util.concurrent.Future<*>? = null
+        val inFlight = synchronized(prefetchLock) {
+            val f = prefetchInFlightFuture
+            tailFuture = tailPrefetchFuture
             prefetchedWindowStart = -1L
             prefetchedWindowBytes = ByteArray(0)
             prefetchInFlightStart = -1L
             prefetchInFlightFuture = null
+            tailPrefetchFuture = null
+            f
         }
+        runCatching { inFlight?.cancel(true) }
+        runCatching { tailFuture?.cancel(true) }
+        val callsToCancel = synchronized(activeCalls) { activeCalls.toList() }
+        callsToCancel.forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
         synchronized(lock) {
             windowLru.clear()
             tailWindowStart = -1L

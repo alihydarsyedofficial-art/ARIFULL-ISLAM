@@ -1,4 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell, powerSaveBlocker, session } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  shell,
+  powerSaveBlocker,
+  session,
+  Tray,
+  Menu,
+  globalShortcut,
+  nativeImage,
+} = require('electron');
 const http = require('node:http');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
@@ -13,10 +24,85 @@ const {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let appTray = null;
 let localApiServer = null;
 let localApiPort = 0;
 let audioPowerSaveBlockerId = null;
 const activeDownloads = new Map();
+
+function sendMediaShortcut(action) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('venom:mediaShortcut', { action: String(action || '') });
+  } catch {
+    // ignore closed renderer
+  }
+}
+
+function setupSystemTrayAndShortcuts() {
+  try {
+    if (!appTray) {
+      const iconPath = path.join(__dirname, 'icon.ico');
+      const icon = fsSync.existsSync(iconPath)
+        ? nativeImage.createFromPath(iconPath)
+        : nativeImage.createEmpty();
+      appTray = new Tray(icon);
+      appTray.setToolTip('TRICK A4IF TUBE — by TRICK A4IF Team');
+      const contextMenu = Menu.buildFromTemplate([
+        {
+          label: 'Show / Hide Player',
+          click: () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            if (mainWindow.isVisible()) mainWindow.hide();
+            else {
+              mainWindow.show();
+              mainWindow.focus();
+            }
+          },
+        },
+        { type: 'separator' },
+        { label: 'Play / Pause', click: () => sendMediaShortcut('play_pause') },
+        { label: 'Next Video', click: () => sendMediaShortcut('next') },
+        { label: 'Previous Video', click: () => sendMediaShortcut('prev') },
+        { label: 'Mute / Unmute', click: () => sendMediaShortcut('mute') },
+        { type: 'separator' },
+        {
+          label: 'Open Offline Folder',
+          click: async () => {
+            const baseDir = getOfflineDir();
+            await fs.mkdir(baseDir, { recursive: true });
+            await shell.openPath(baseDir);
+          },
+        },
+        { label: 'Quit TRICK A4IF TUBE', click: () => app.quit() },
+      ]);
+      appTray.setContextMenu(contextMenu);
+      appTray.on('double-click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.show();
+        mainWindow.focus();
+      });
+    }
+  } catch (err) {
+    console.warn('Tray init skipped:', err);
+  }
+
+  const shortcutBindings = [
+    ['MediaPlayPause', 'play_pause'],
+    ['MediaNextTrack', 'next'],
+    ['MediaPreviousTrack', 'prev'],
+    ['CommandOrControl+Shift+P', 'play_pause'],
+  ];
+  for (const [accelerator, action] of shortcutBindings) {
+    try {
+      if (!globalShortcut.isRegistered(accelerator)) {
+        globalShortcut.register(accelerator, () => sendMediaShortcut(action));
+      }
+    } catch {
+      // OS may reserve specific hardware media key
+    }
+  }
+}
 
 function setAudioKeepAwakeState(enabled) {
   if (enabled) {
@@ -610,6 +696,7 @@ app.whenReady().then(async () => {
   try {
     const port = await startLocalApiServer();
     createWindow(port);
+    setupSystemTrayAndShortcuts();
   } catch (err) {
     console.error('Electron bootstrap error:', err);
     app.quit();
@@ -620,6 +707,22 @@ app.whenReady().then(async () => {
       createWindow(localApiPort);
     }
   });
+});
+
+app.on('will-quit', () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
+  if (appTray) {
+    try {
+      appTray.destroy();
+    } catch {
+      // ignore
+    }
+    appTray = null;
+  }
 });
 
 app.on('window-all-closed', () => {

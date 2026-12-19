@@ -26,19 +26,26 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -57,7 +64,8 @@ data class StreamCandidate(
     val heightPx: Int = 0,
     val qualityLabel: String = "",
     val userAgent: String = DEFAULT_STREAM_UA,
-    val bitrate: Int = 0
+    val bitrate: Int = 0,
+    val fps: Int = 30
 )
 
 data class StreamUrlsResult(
@@ -65,8 +73,44 @@ data class StreamUrlsResult(
     val audioUrl: String?,
     val videoCandidates: List<StreamCandidate> = emptyList(),
     val audioCandidates: List<StreamCandidate> = emptyList(),
+    val adaptiveVideoCandidates: List<StreamCandidate> = emptyList(),
+    val dashManifestUrl: String? = null,
+    val requiresCipherCount: Int = 0,
+    val cipherSolvedCount: Int = 0,
+    val isLive: Boolean = false,
     val botBlocked: Boolean = false
 )
+
+object StreamRetryPolicy {
+    const val DEFAULT_MAX_AUTO_RETRIES: Int = 3
+    const val BASE_BACKOFF_MS: Long = 500L
+    const val MAX_BACKOFF_MS: Long = 3200L
+
+    /**
+     * Exponential backoff delay in milliseconds for automatic stream retries:
+     * retryAttempt 1 -> 500ms, retryAttempt 2 -> 1000ms, retryAttempt 3 -> 2000ms (capped at MAX_BACKOFF_MS).
+     */
+    fun computeBackoffMs(
+        retryAttempt: Int,
+        baseMs: Long = BASE_BACKOFF_MS,
+        maxMs: Long = MAX_BACKOFF_MS
+    ): Long {
+        if (retryAttempt <= 0) return 0L
+        val shift = (retryAttempt - 1).coerceIn(0, 6)
+        return (baseMs * (1L shl shift)).coerceAtMost(maxMs)
+    }
+
+    /**
+     * Deterministic circular rotation of mirror/client pools across fallback attempts so each
+     * automatic retry prioritizes a fresh subset of mirrors instead of repeating failed endpoints.
+     */
+    fun <T> rotatePool(items: List<T>, rotationOffset: Int): List<T> {
+        if (items.size <= 1) return items
+        val shift = ((rotationOffset % items.size) + items.size) % items.size
+        if (shift == 0) return items
+        return items.drop(shift) + items.take(shift)
+    }
+}
 
 private const val DEFAULT_STREAM_UA =
     "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
@@ -177,6 +221,13 @@ data class MirrorProbeStatus(
     val detail: String = ""
 )
 
+data class YouTubeCookieHealthStatus(
+    val reachable: Boolean = false,
+    val configured: Boolean = false,
+    val authReady: Boolean = false,
+    val expired: Boolean = false
+)
+
 class MediaApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -185,6 +236,78 @@ class MediaApiClient(
         .followRedirects(true)
         .build()
 ) {
+    private val preProbeCache = ConcurrentHashMap<String, Pair<Long, Boolean>>()
+
+    /**
+     * Silent playable pre-probe cache: quickly checks if a direct stream URL returns HTTP 200/206
+     * (cached 3 minutes) so dead links are skipped instantaneously without stalling playback startup.
+     */
+    suspend fun silentPreProbePlayable(url: String, userAgent: String = DEFAULT_STREAM_UA): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!url.startsWith("https://")) return@withContext false
+            val now = System.currentTimeMillis()
+            preProbeCache[url]?.let { (ts, ok) ->
+                if (now - ts < 180_000L) return@withContext ok
+            }
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent.ifBlank { DEFAULT_STREAM_UA })
+                    .header("Range", "bytes=0-0")
+                    .get()
+                    .build()
+                fastMirrorClient.executeCancellable(req).use { res ->
+                    res.code in setOf(200, 206)
+                }
+            }.getOrDefault(false)
+            if (preProbeCache.size > 160) preProbeCache.clear()
+            preProbeCache[url] = now to ok
+            ok
+        }
+
+    /**
+     * Fetches strictly boolean YouTube Cookie Auth health status from the active Cloud/Edge relay /health
+     * endpoint (never reads or returns raw cookie secrets).
+     */
+    suspend fun fetchYouTubeCookieHealthStatus(): YouTubeCookieHealthStatus = withContext(Dispatchers.IO) {
+        val targets = buildList {
+            if (cloudflareEnabled) {
+                val active = getActiveCloudflareWorkerUrl()
+                if (active.startsWith("https://")) add("$active/health")
+            }
+            add("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
+        }
+        for (target in targets) {
+            val status = runCatching {
+                val req = Request.Builder()
+                    .url(target)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                fastMirrorClient.executeCancellable(req).use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val body = res.body?.string().orEmpty()
+                    if (body.isBlank()) return@use null
+                    val json = JSONObject(body)
+                    val totals = json.optJSONObject("totals")
+                    val configured = json.optBoolean("youtubeCookieConfigured", false) ||
+                        (totals?.optBoolean("youtubeCookieConfigured", false) == true)
+                    val authReady = json.optBoolean("youtubeCookieAuthReady", false) ||
+                        (totals?.optBoolean("youtubeCookieAuthReady", false) == true)
+                    val expired = json.optBoolean("youtubeCookieExpired", false) ||
+                        (totals?.optBoolean("youtubeCookieExpired", false) == true)
+                    YouTubeCookieHealthStatus(
+                        reachable = true,
+                        configured = configured,
+                        authReady = authReady,
+                        expired = expired
+                    )
+                }
+            }.getOrNull()
+            if (status != null) return@withContext status
+        }
+        YouTubeCookieHealthStatus()
+    }
     private val downloadHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -196,23 +319,32 @@ class MediaApiClient(
     }
 
     private val fastMirrorClient: OkHttpClient by lazy {
+        val fastDispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
         httpClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(7, TimeUnit.SECONDS)
+            .dispatcher(fastDispatcher)
+            .connectTimeout(2800, TimeUnit.MILLISECONDS)
+            .readTimeout(3800, TimeUnit.MILLISECONDS)
+            .writeTimeout(3000, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
     }
 
     private val cloudUnblockerClient: OkHttpClient by lazy {
         httpClient.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(13, TimeUnit.SECONDS)
+            .connectTimeout(3200, TimeUnit.MILLISECONDS)
+            .readTimeout(5500, TimeUnit.MILLISECONDS)
+            .writeTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(6500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    private val backgroundHeadPreloadClient: OkHttpClient by lazy {
+        com.example.service.AudioStreamPreloader.createFastVideoPreloadClient()
     }
 
     @Volatile
@@ -239,6 +371,7 @@ class MediaApiClient(
     )
 
     private val streamCache = ConcurrentHashMap<String, CachedStreamEntry>()
+    private val inFlightStreamFetches = ConcurrentHashMap<String, CompletableDeferred<StreamUrlsResult>>()
     private val mirrorHealthMap = ConcurrentHashMap<String, MirrorHealthSnapshot>()
     private val streamMirrorHealth = ConcurrentHashMap<String, MirrorReliabilityEntry>()
 
@@ -254,21 +387,97 @@ class MediaApiClient(
     fun isDirectIpBotBlocked(nowMs: Long = System.currentTimeMillis()): Boolean =
         directIpBotBlockedUntilMs > nowMs
 
-    fun markDirectIpBotBlocked(durationMs: Long = 10 * 60 * 1000L) {
-        directIpBotBlockedUntilMs = System.currentTimeMillis() + durationMs.coerceAtLeast(30_000L)
+    fun markDirectIpBotBlocked(durationMs: Long = 90_000L) {
+        directIpBotBlockedUntilMs = System.currentTimeMillis() + durationMs.coerceAtLeast(25_000L)
     }
 
     fun resetDirectIpBotBlock() {
         directIpBotBlockedUntilMs = 0L
     }
 
-    fun hasCachedStreamFor(videoId: String, preferAudioOnly: Boolean = false): Boolean {
-        val cached = streamCache[videoId] ?: return false
-        if (System.currentTimeMillis() - cached.fetchedAtMs >= 180_000L) return false
-        return if (preferAudioOnly) {
+    fun getCachedStreamFor(videoId: String, preferAudioOnly: Boolean = false): StreamUrlsResult? {
+        if (!UrlSecurity.isValidYouTubeId(videoId)) return null
+        val cached = streamCache[videoId] ?: return null
+        if (System.currentTimeMillis() - cached.fetchedAtMs >= STREAM_CACHE_TTL_MS) return null
+        val hasNeeded = if (preferAudioOnly) {
             cached.result.audioCandidates.isNotEmpty()
         } else {
             cached.result.videoCandidates.isNotEmpty() || cached.result.audioCandidates.isNotEmpty()
+        }
+        return if (hasNeeded) cached.result else null
+    }
+
+    fun hasCachedStreamFor(videoId: String, preferAudioOnly: Boolean = false): Boolean =
+        getCachedStreamFor(videoId, preferAudioOnly) != null
+
+    fun isVideoPrebuffered(videoId: String): Boolean {
+        if (!UrlSecurity.isValidYouTubeId(videoId)) return false
+        return hasCachedStreamFor(videoId, preferAudioOnly = false) ||
+            com.example.service.PrewarmedVideoHeadCache.get(videoId) != null
+    }
+
+    /**
+     * Background pre-warmer: verifies & pre-buffers the top playable video candidate in memory
+     * so tapping the video skips network probing and starts MediaPlayer in <300ms.
+     */
+    suspend fun prewarmVideoStreamHead(videoId: String, streams: StreamUrlsResult): Boolean = withContext(Dispatchers.IO) {
+        if (!UrlSecurity.isValidYouTubeId(videoId)) return@withContext false
+        if (com.example.service.PrewarmedVideoHeadCache.get(videoId) != null) return@withContext true
+        val candidates = streams.videoCandidates.take(4)
+        if (candidates.isEmpty()) return@withContext false
+        val winner = withTimeoutOrNull(4500L) {
+            coroutineScope {
+                val found = CompletableDeferred<com.example.service.PrewarmedVideoHeadEntry?>()
+                val remaining = AtomicInteger(candidates.size)
+                val jobs = candidates.map { cand ->
+                    launch(Dispatchers.IO) {
+                        val u = cand.url
+                        val ua = cand.userAgent.ifBlank { DEFAULT_STREAM_UA }
+                        val isHls = u.contains(".m3u8", ignoreCase = true) || cand.mimeType.contains("mpegurl", ignoreCase = true)
+                        val entry = if (isHls) {
+                            val ok = runCatching {
+                                val req = Request.Builder()
+                                    .url(u)
+                                    .header("User-Agent", ua)
+                                    .header("Accept", "*/*")
+                                    .build()
+                                backgroundHeadPreloadClient.newCall(req).execute().use { res ->
+                                    res.isSuccessful && res.body?.string()?.take(256)?.trimStart()?.startsWith("#EXTM3U", ignoreCase = true) == true
+                                }
+                            }.getOrDefault(false)
+                            if (ok) com.example.service.PrewarmedVideoHeadEntry(videoId, u, ua, true, null) else null
+                        } else {
+                            // True 256KB MP4 head pre-buffering in RAM with socket-level cancellation when another mirror wins
+                            val preload = com.example.service.AudioStreamPreloader.preloadHeadCancellable(
+                                client = backgroundHeadPreloadClient,
+                                url = u,
+                                userAgent = ua,
+                                preloadBytes = com.example.service.AudioStreamPreloader.VIDEO_PREBUFFER_BYTES,
+                                mediaId = videoId
+                            )
+                            if (preload.ok) {
+                                com.example.service.PrewarmedVideoHeadEntry(videoId, u, ua, false, preload)
+                            } else null
+                        }
+                        if (entry != null) {
+                            found.complete(entry)
+                        } else if (remaining.decrementAndGet() <= 0) {
+                            found.complete(null)
+                        }
+                    }
+                }
+                try {
+                    found.await()
+                } finally {
+                    jobs.forEach { it.cancel() }
+                }
+            }
+        }
+        if (winner != null) {
+            com.example.service.PrewarmedVideoHeadCache.put(winner)
+            true
+        } else {
+            false
         }
     }
 
@@ -281,7 +490,14 @@ class MediaApiClient(
         withTimeoutOrNull(4500L) {
             coroutineScope {
                 launch { runCatching { getVisitorDataFast() } }
-                launch { runCatching { getTextFastWithCode("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health") } }
+                launch {
+                    runCatching {
+                        val (code, _) = getTextFastWithCode("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
+                        if (code == 451 || code == 404 || code == 410) {
+                            defaultCloudOriginCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                        }
+                    }
+                }
                 launch { runCatching { refreshDynamicInvidiousInstancesIfStale() } }
                 launch { runCatching { probeMirrorsIfStale(force = !startupWarmupCompleted) } }
                 val cfPool = getCloudflareWorkerPool()
@@ -327,6 +543,14 @@ class MediaApiClient(
 
     private val cloudflareWorkerCooldownUntil = ConcurrentHashMap<String, Long>()
     private val cloudflareWorkerLatencyMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var defaultCloudOriginCooldownUntilMs: Long = 0L
+
+    fun hasHealthyCloudRelay(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cfHealthy = cloudflareEnabled && getActiveCloudflareWorkerUrl().startsWith("https://")
+        val defaultHealthy = defaultCloudOriginCooldownUntilMs <= nowMs
+        return cfHealthy || defaultHealthy
+    }
 
     fun configureCloudflareEdge(
         url: String,
@@ -424,7 +648,10 @@ class MediaApiClient(
                 val version = res.header("X-Worker-Version").orEmpty()
                     .ifBlank { json?.optString("version").orEmpty() }
                 val rateLimited = res.code == 429
-                val ok = res.isSuccessful && (json == null || json.optBoolean("ok", true))
+                val hasEdgeHeaders = res.header("X-Edge-Cache").equals("EDGE-HEALTH", ignoreCase = true) ||
+                    !res.header("X-Worker-Version").isNullOrBlank()
+                val jsonOk = json != null && json.optBoolean("ok", false)
+                val ok = res.isSuccessful && (jsonOk || hasEdgeHeaders)
                 reportCloudflareWorkerOutcome(clean, ok, res.code, ms)
                 val hostTag = clean.removePrefix("https://").substringBefore('/').take(28)
                 if (ok) {
@@ -444,7 +671,15 @@ class MediaApiClient(
                         message = details
                     )
                 } else {
-                    recordMirrorHealth("cf_$hostTag", "Cloudflare Edge CDN", false, ms, "HTTP ${res.code}")
+                    val failureReason = when {
+                        rateLimited -> "Quota/Rate Limit (HTTP 429)"
+                        res.isSuccessful && json == null && !hasEdgeHeaders ->
+                            "Endpoint is not a Trick A4if Worker (/health returned non-JSON)"
+                        res.isSuccessful && json?.optBoolean("ok", true) == false ->
+                            json.optString("error").ifBlank { "Worker health reported unhealthy" }
+                        else -> "Worker HTTP ${res.code}"
+                    }
+                    recordMirrorHealth("cf_$hostTag", "Cloudflare Edge CDN", false, ms, failureReason.take(36))
                     CloudflareWorkerProbeResult(
                         url = clean,
                         ok = false,
@@ -452,7 +687,7 @@ class MediaApiClient(
                         colo = colo,
                         version = version,
                         rateLimited = rateLimited,
-                        message = if (rateLimited) "Quota/Rate Limit (HTTP 429)" else "Worker HTTP ${res.code}"
+                        message = failureReason
                     )
                 }
             }
@@ -834,6 +1069,116 @@ class MediaApiClient(
             MirrorHealthSnapshot("invidious_cluster", "Backup Mirror", 0, 0, 0, "ready")
         )
     }
+
+    /**
+     * Clears rate-limit/error cooldowns and resets circuit-broken mirrors or a single mirror entry.
+     * Returns the count of reset entries so the Admin Studio debugger can verify remediation.
+     */
+    fun clearAllCooldownsAndResetMirrors(specificKey: String? = null): Int {
+        var cleared = 0
+        if (!specificKey.isNullOrBlank()) {
+            val cleanTarget = specificKey.trim()
+            if (mirrorHealthMap.remove(cleanTarget) != null) cleared++
+            val matchingBases = streamMirrorHealth.entries
+                .filter { (base, entry) ->
+                    val host = base.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                    val composed = "${entry.category}_$host"
+                    composed.equals(cleanTarget, ignoreCase = true) ||
+                        base.equals(cleanTarget, ignoreCase = true) ||
+                        host.equals(cleanTarget, ignoreCase = true)
+                }
+                .map { it.key }
+            matchingBases.forEach { base ->
+                val prev = streamMirrorHealth[base]
+                if (prev != null) {
+                    streamMirrorHealth[base] = prev.copy(
+                        cooldownUntilMs = 0L,
+                        lastStatus = "reset"
+                    )
+                    cleared++
+                }
+            }
+            if (cleanTarget.startsWith("cf_", ignoreCase = true)) {
+                cloudflareWorkerCooldownUntil.clear()
+                cleared++
+            }
+            if (cleanTarget.contains("youtube", ignoreCase = true) || cleanTarget.contains("vr", ignoreCase = true)) {
+                directIpBotBlockedUntilMs = 0L
+                cleared++
+            }
+            return cleared.coerceAtLeast(1)
+        }
+
+        if (directIpBotBlockedUntilMs > 0L) {
+            directIpBotBlockedUntilMs = 0L
+            cleared++
+        }
+        if (defaultCloudOriginCooldownUntilMs > 0L) {
+            defaultCloudOriginCooldownUntilMs = 0L
+            cleared++
+        }
+        if (cloudflareWorkerCooldownUntil.isNotEmpty()) {
+            cleared += cloudflareWorkerCooldownUntil.size
+            cloudflareWorkerCooldownUntil.clear()
+        }
+        streamMirrorHealth.keys.toList().forEach { base ->
+            val prev = streamMirrorHealth[base]
+            if (prev != null && (prev.cooldownUntilMs > 0L || prev.failCount > prev.okCount)) {
+                streamMirrorHealth[base] = prev.copy(
+                    cooldownUntilMs = 0L,
+                    lastStatus = "reset"
+                )
+                cleared++
+            }
+        }
+        mirrorHealthMap.entries
+            .filter { it.value.coolingDown || it.value.lastStatus.startsWith("HTTP", ignoreCase = true) || it.value.lastStatus == "fail" }
+            .map { it.key }
+            .forEach { key ->
+                val prev = mirrorHealthMap[key]
+                if (prev != null) {
+                    mirrorHealthMap[key] = prev.copy(coolingDown = false, lastStatus = "reset")
+                    cleared++
+                }
+            }
+        lastMirrorProbeAtMs = 0L
+        streamCache.entries
+            .filter { (_, v) -> v.result.videoCandidates.isEmpty() && v.result.audioCandidates.isEmpty() }
+            .map { it.key }
+            .forEach { k ->
+                streamCache.remove(k)
+                cleared++
+            }
+        return cleared
+    }
+
+    /**
+     * Real network HTTP probe for Admin Studio live connectivity diagnostics.
+     * Returns Pair(httpStatusCode, latencyMs); statusCode == 0 denotes transport/DNS error.
+     */
+    suspend fun probeNetworkEndpoint(url: String, timeoutMs: Long = 3500L): Pair<Int, Long> =
+        withContext(Dispatchers.IO) {
+            val t0 = System.nanoTime()
+            runCatching {
+                val client = fastMirrorClient.newBuilder()
+                    .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .callTimeout(timeoutMs + 500L, TimeUnit.MILLISECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", DEFAULT_STREAM_UA)
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    res.code to ms
+                }
+            }.getOrElse {
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                0 to ms
+            }
+        }
 
     private val pipedInstances = listOf(
         "https://api.piped.private.coffee",
@@ -1760,6 +2105,48 @@ class MediaApiClient(
         return null
     }
 
+    private suspend fun OkHttpClient.executeCancellable(req: Request): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = newCall(req)
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        runCatching { response.close() }
+                    }
+                }
+            })
+        }
+
+    private suspend fun getTextFastWithCodeCancellable(
+        url: String,
+        client: OkHttpClient = fastMirrorClient
+    ): Pair<Int, String?> {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                )
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+            client.executeCancellable(req).use { res ->
+                res.code to (if (res.isSuccessful) res.body?.string() else null)
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            0 to null
+        }
+    }
+
     private fun getTextFastWithCode(url: String, client: OkHttpClient = fastMirrorClient): Pair<Int, String?> {
         return try {
             val req = Request.Builder()
@@ -2058,32 +2445,44 @@ class MediaApiClient(
         preferAudioOnly: Boolean = false,
         forceFresh: Boolean = false,
         forDownload: Boolean = false,
+        retryAttempt: Int = 0,
+        maxPreferredHeightPx: Int = 1080,
+        preferSmooth1080p: Boolean = true,
         onMirrorProbeStatus: ((MirrorProbeStatus) -> Unit)? = null
     ): StreamUrlsResult = withContext(Dispatchers.IO) {
         if (!UrlSecurity.isValidYouTubeId(videoId)) {
             return@withContext StreamUrlsResult(null, null)
         }
         val nowMs = System.currentTimeMillis()
+        val inFlightKey = "${videoId}_${if (preferAudioOnly) "a" else "v"}"
         if (forceFresh) {
             streamCache.remove(videoId)
+            com.example.service.PrewarmedVideoHeadCache.invalidate(videoId)
             resetDirectIpBotBlock()
         } else {
-            val cached = streamCache[videoId]
-            if (cached != null && nowMs - cached.fetchedAtMs < 180_000L) {
-                val hasNeeded = if (preferAudioOnly) {
-                    cached.result.audioCandidates.isNotEmpty()
-                } else {
-                    cached.result.audioCandidates.isNotEmpty() || cached.result.videoCandidates.isNotEmpty()
-                }
-                if (hasNeeded) {
-                    return@withContext cached.result
-                }
+            getCachedStreamFor(videoId, preferAudioOnly)?.let { cachedRes ->
+                return@withContext cachedRes
             }
         }
+        val myInFlight: CompletableDeferred<StreamUrlsResult>? = if (!forceFresh) {
+            val candidate = CompletableDeferred<StreamUrlsResult>()
+            val existing = inFlightStreamFetches.putIfAbsent(inFlightKey, candidate)
+            if (existing != null) {
+                val joined = runCatching { withTimeoutOrNull(4500L) { existing.await() } }.getOrNull()
+                if (joined != null && (joined.videoCandidates.isNotEmpty() || joined.audioCandidates.isNotEmpty())) {
+                    return@withContext joined
+                }
+                null
+            } else {
+                candidate
+            }
+        } else null
+        try {
         val videoCandidates = Collections.synchronizedList(mutableListOf<StreamCandidate>())
         val audioCandidates = Collections.synchronizedList(mutableListOf<StreamCandidate>())
         val seenUrls = Collections.synchronizedSet(HashSet<String>())
         val deviceLocalDirectUrls = Collections.synchronizedSet(HashSet<String>())
+        val cloudServerDirectUrls = Collections.synchronizedSet(HashSet<String>())
 
         fun hasProgressiveVideo(): Boolean = synchronized(videoCandidates) {
             videoCandidates.any { !DownloadFormatResolver.isHlsCandidate(it.url, it.mimeType) }
@@ -2110,7 +2509,8 @@ class MediaApiClient(
             heightPx: Int = 0,
             qualityLabel: String = "",
             userAgent: String = DEFAULT_STREAM_UA,
-            bitrate: Int = 0
+            bitrate: Int = 0,
+            fps: Int = 30
         ) {
             val trimmed = url.trim()
             if (!trimmed.startsWith("https://") || !seenUrls.add(trimmed)) return
@@ -2126,7 +2526,8 @@ class MediaApiClient(
                         heightPx = 0,
                         qualityLabel = qualityLabel.ifBlank { "Audio" },
                         userAgent = userAgent,
-                        bitrate = bitrate
+                        bitrate = bitrate,
+                        fps = fps
                     )
                 )
             } else {
@@ -2138,29 +2539,120 @@ class MediaApiClient(
                         heightPx = heightPx,
                         qualityLabel = qualityLabel.ifBlank { if (heightPx > 0) "${heightPx}p" else "MP4" },
                         userAgent = userAgent,
-                        bitrate = bitrate
+                        bitrate = bitrate,
+                        fps = fps
                     )
                 )
             }
         }
 
+        val adaptiveVideoCandidates = Collections.synchronizedList(mutableListOf<StreamCandidate>())
+        val adaptiveVideoSeen = Collections.synchronizedSet(mutableSetOf<String>())
+        data class CipheredFormatEntry(
+            val rawCipher: String,
+            val mimeType: String,
+            val heightPx: Int,
+            val qualityLabel: String,
+            val userAgent: String,
+            val bitrate: Int,
+            val fps: Int,
+            val isAdaptive: Boolean,
+            val isDeviceLocal: Boolean
+        )
+        val cipheredFormats = Collections.synchronizedList(mutableListOf<CipheredFormatEntry>())
+        val requiresCipherCount = AtomicInteger(0)
+        val cipherSolvedCount = AtomicInteger(0)
+        val dashManifestRef = AtomicReference("")
+
         fun ingestStreamingData(streamingData: JSONObject?, userAgent: String, isDeviceLocal: Boolean = true) {
             if (streamingData == null) return
+            val dashUrl = streamingData.optString("dashManifestUrl").trim()
+            if (dashUrl.startsWith("https://")) {
+                dashManifestRef.compareAndSet("", dashUrl)
+            }
             val formats = streamingData.optJSONArray("formats") ?: JSONArray()
             for (i in 0 until formats.length()) {
                 val f = formats.optJSONObject(i) ?: continue
                 val url = f.optString("url").trim()
+                if (url.isBlank() && (f.has("signatureCipher") || f.has("cipher"))) {
+                    requiresCipherCount.incrementAndGet()
+                    val rawC = f.optString("signatureCipher").ifBlank { f.optString("cipher") }
+                    if (rawC.isNotBlank()) {
+                        val h = f.optInt("height", 0)
+                        val qLabel = f.optString("qualityLabel", if (h > 0) "${h}p" else "MP4")
+                        cipheredFormats.add(
+                            CipheredFormatEntry(
+                                rawCipher = rawC,
+                                mimeType = f.optString("mimeType", "video/mp4"),
+                                heightPx = h,
+                                qualityLabel = qLabel,
+                                userAgent = userAgent,
+                                bitrate = f.optInt("bitrate", f.optInt("averageBitrate", 0)),
+                                fps = f.optInt("fps", if (qLabel.contains("60")) 60 else 30),
+                                isAdaptive = false,
+                                isDeviceLocal = isDeviceLocal
+                            )
+                        )
+                    }
+                    continue
+                }
                 val mime = f.optString("mimeType", "video/mp4")
                 val h = f.optInt("height", 0)
                 val qLabel = f.optString("qualityLabel", if (h > 0) "${h}p" else "MP4")
                 val br = f.optInt("bitrate", f.optInt("averageBitrate", 0))
+                val parsedFps = f.optInt("fps", if (qLabel.contains("60")) 60 else 30)
                 if (url.startsWith("https://") && mime.startsWith("video/")) {
                     if (isDeviceLocal) deviceLocalDirectUrls.add(url)
-                    addCandidate(url, mime, isAudio = false, heightPx = h, qualityLabel = qLabel, userAgent = userAgent, bitrate = br)
+                    addCandidate(url, mime, isAudio = false, heightPx = h, qualityLabel = qLabel, userAgent = userAgent, bitrate = br, fps = parsedFps)
                 }
             }
 
             val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
+            for (i in 0 until adaptive.length()) {
+                val f = adaptive.optJSONObject(i) ?: continue
+                val url = f.optString("url").trim()
+                if (url.isBlank() && (f.has("signatureCipher") || f.has("cipher"))) {
+                    requiresCipherCount.incrementAndGet()
+                    val rawC = f.optString("signatureCipher").ifBlank { f.optString("cipher") }
+                    if (rawC.isNotBlank()) {
+                        val h = f.optInt("height", 0)
+                        val qLabel = f.optString("qualityLabel", f.optString("audioQuality", if (h > 0) "${h}p HD" else "M4A"))
+                        cipheredFormats.add(
+                            CipheredFormatEntry(
+                                rawCipher = rawC,
+                                mimeType = f.optString("mimeType", ""),
+                                heightPx = h,
+                                qualityLabel = qLabel,
+                                userAgent = userAgent,
+                                bitrate = f.optInt("bitrate", f.optInt("averageBitrate", 0)),
+                                fps = f.optInt("fps", if (qLabel.contains("60")) 60 else 30),
+                                isAdaptive = true,
+                                isDeviceLocal = isDeviceLocal
+                            )
+                        )
+                    }
+                    continue
+                }
+                val mime = f.optString("mimeType")
+                val h = f.optInt("height", 0)
+                val br = f.optInt("bitrate", f.optInt("averageBitrate", 0))
+                if (url.startsWith("https://") && mime.startsWith("video/") && h >= 360 && adaptiveVideoSeen.add(url)) {
+                    val qLabel = f.optString("qualityLabel", "${h}p HD")
+                    val parsedFps = f.optInt("fps", if (qLabel.contains("60")) 60 else 30)
+                    adaptiveVideoCandidates.add(
+                        StreamCandidate(
+                            url = url,
+                            mimeType = mime.substringBefore(';').trim().lowercase(),
+                            isAudioOnly = false,
+                            heightPx = h,
+                            qualityLabel = qLabel,
+                            userAgent = userAgent,
+                            bitrate = br,
+                            fps = parsedFps
+                        )
+                    )
+                }
+            }
             for (i in 0 until adaptive.length()) {
                 val f = adaptive.optJSONObject(i) ?: continue
                 val url = f.optString("url").trim()
@@ -2272,8 +2764,33 @@ class MediaApiClient(
         val mobileBrowserUa =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
-        // Tier 2 backup clients: legacy ANDROID_VR + Safari WEB HLS + MWEB + ANDROID_KIDS
+        // Tier 2 backup unblock clients: TV/WEB embed players + ANDROID_TESTSUITE + legacy ANDROID_VR + Safari WEB HLS + MWEB + ANDROID_KIDS
         val tier2UnblockClients = listOf(
+            InnerTubeClientSpec(
+                clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                clientId = "85",
+                clientVersion = "2.0",
+                userAgent = TVHTML5_COBALT_UA,
+                extraClientFields = mapOf("clientScreen" to "EMBED")
+            ),
+            InnerTubeClientSpec(
+                clientName = "WEB_EMBEDDED_PLAYER",
+                clientId = "56",
+                clientVersion = "1.20260401.01.00",
+                userAgent = WEB_SAFARI_UA,
+                extraClientFields = mapOf("clientScreen" to "EMBED")
+            ),
+            InnerTubeClientSpec(
+                clientName = "ANDROID_TESTSUITE",
+                clientId = "30",
+                clientVersion = "1.9",
+                userAgent = ANDROID_2010_UA,
+                extraClientFields = mapOf(
+                    "osName" to "Android",
+                    "osVersion" to "14",
+                    "androidSdkVersion" to 34
+                )
+            ),
             InnerTubeClientSpec(
                 clientName = "ANDROID_VR",
                 clientId = "28",
@@ -2320,7 +2837,7 @@ class MediaApiClient(
         // Launched concurrently in the 5-layer parallel race below so videos open in ~0.5–1.5s!
 
         suspend fun fetchCloudUnblockerIntoCandidates() {
-            val basesToTry = buildList {
+            val rawBases = buildList {
                 if (cloudflareEnabled) {
                     val active = getActiveCloudflareWorkerUrl()
                     if (active.startsWith("https://")) add(active)
@@ -2330,94 +2847,147 @@ class MediaApiClient(
                         }
                     }
                 }
-                if (none { it.equals(DEFAULT_CLOUD_ORIGIN, ignoreCase = true) }) {
+                if (
+                    defaultCloudOriginCooldownUntilMs <= System.currentTimeMillis() &&
+                    none { it.equals(DEFAULT_CLOUD_ORIGIN, ignoreCase = true) }
+                ) {
                     add(DEFAULT_CLOUD_ORIGIN)
                 }
             }
-            for (cloudBase in basesToTry) {
-                val t0 = System.nanoTime()
-                // Only bypass edge cache when explicitly requested (forceFresh); cached edge responses return in ~120ms!
-                val freshQuery = if (forceFresh) "&fresh=1" else ""
-                val (code, body) = getTextFastWithCode(
-                    url = "$cloudBase/api/yt?action=streams&v=$videoId$freshQuery&mode=unblock",
-                    client = cloudUnblockerClient
-                )
-                val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                val isCfBase = !cloudBase.equals(DEFAULT_CLOUD_ORIGIN, ignoreCase = true)
-                if (code in 200..299 && !body.isNullOrBlank()) {
-                    if (isCfBase) reportCloudflareWorkerOutcome(cloudBase, ok = true, httpCode = code, latencyMs = elapsedMs)
-                    runCatching {
-                        val json = JSONObject(body)
-                        if (json.optBoolean("botBlocked", false)) {
-                            cloudReportedBotBlocked.set(true)
-                        }
-                        val vArr = json.optJSONArray("videoCandidates") ?: JSONArray()
-                        for (i in 0 until vArr.length()) {
-                            val c = vArr.optJSONObject(i) ?: continue
-                            val directUrl = c.optString("url").trim()
-                            val proxyPath = c.optString("proxyUrl").trim()
-                            val mime = c.optString("mimeType", "video/mp4")
-                            val height = c.optInt("heightPx", 360)
-                            val label = c.optString("qualityLabel", "Cloud MP4")
-                            val bitrate = c.optInt("bitrate", 0)
-                            // Prefer Cloud Edge Proxy FIRST because server-signed googlevideo URLs are IP-bound to the server IP
-                            // and return HTTP 403 if played directly from the user's phone/emulator.
-                            if (proxyPath.startsWith("/")) {
-                                addCandidate(
-                                    url = "$cloudBase$proxyPath",
-                                    mime = mime,
-                                    isAudio = false,
-                                    heightPx = height,
-                                    qualityLabel = "$label Edge",
-                                    userAgent = mobileBrowserUa,
-                                    bitrate = bitrate
+            val basesToTry = StreamRetryPolicy.rotatePool(rawBases, retryAttempt).take(3)
+            if (basesToTry.isEmpty()) return
+
+            // Race Cloudflare Worker(s) AND Vercel Origin IN PARALLEL so a slow/unreachable edge worker
+            // NEVER delays fallback to Vercel origin!
+            withTimeoutOrNull(if (fastStartup) 2800L else 4500L) {
+                coroutineScope {
+                    val cloudDone = CompletableDeferred<Unit>()
+                    val remaining = AtomicInteger(basesToTry.size)
+                    val jobs = basesToTry.map { cloudBase ->
+                        launch(Dispatchers.IO) {
+                            try {
+                                val t0 = System.nanoTime()
+                                val freshQuery = if (forceFresh) "&fresh=1" else ""
+                                val (code, body) = getTextFastWithCodeCancellable(
+                                    url = "$cloudBase/api/yt?action=streams&v=$videoId$freshQuery&mode=unblock",
+                                    client = cloudUnblockerClient
                                 )
-                            }
-                            if (directUrl.startsWith("https://")) {
-                                addCandidate(
-                                    url = directUrl,
-                                    mime = mime,
-                                    isAudio = false,
-                                    heightPx = height,
-                                    qualityLabel = label,
-                                    userAgent = mobileBrowserUa,
-                                    bitrate = bitrate
-                                )
-                            }
-                        }
-                        val aArr = json.optJSONArray("audioCandidates") ?: JSONArray()
-                        for (i in 0 until aArr.length()) {
-                            val c = aArr.optJSONObject(i) ?: continue
-                            val directUrl = c.optString("url").trim()
-                            val proxyPath = c.optString("proxyUrl").trim()
-                            val mime = c.optString("mimeType", "audio/mp4")
-                            val label = c.optString("qualityLabel", "Cloud M4A")
-                            val bitrate = c.optInt("bitrate", 128_000)
-                            if (proxyPath.startsWith("/")) {
-                                addCandidate(
-                                    url = "$cloudBase$proxyPath",
-                                    mime = mime,
-                                    isAudio = true,
-                                    qualityLabel = "$label Edge",
-                                    userAgent = mobileBrowserUa,
-                                    bitrate = bitrate
-                                )
-                            }
-                            if (directUrl.startsWith("https://")) {
-                                addCandidate(
-                                    url = directUrl,
-                                    mime = mime,
-                                    isAudio = true,
-                                    qualityLabel = label,
-                                    userAgent = mobileBrowserUa,
-                                    bitrate = bitrate
-                                )
+                                val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                                val isCfBase = !cloudBase.equals(DEFAULT_CLOUD_ORIGIN, ignoreCase = true)
+                                if (code in 200..299 && !body.isNullOrBlank()) {
+                                    if (isCfBase) reportCloudflareWorkerOutcome(cloudBase, ok = true, httpCode = code, latencyMs = elapsedMs)
+                                    var addedAny = false
+                                    runCatching {
+                                        val json = JSONObject(body)
+                                        if (json.optBoolean("botBlocked", false)) {
+                                            cloudReportedBotBlocked.set(true)
+                                        }
+                                        val vArr = json.optJSONArray("videoCandidates") ?: JSONArray()
+                                        for (i in 0 until vArr.length()) {
+                                            val c = vArr.optJSONObject(i) ?: continue
+                                            val directUrl = c.optString("url").trim()
+                                            val proxyPath = c.optString("proxyUrl").trim()
+                                            val uaKey = c.optString("uaKey").trim().ifBlank { "vr" }
+                                            val mime = c.optString("mimeType", "video/mp4")
+                                            val height = c.optInt("heightPx", 360)
+                                            val label = c.optString("qualityLabel", "Cloud MP4")
+                                            val bitrate = c.optInt("bitrate", 0)
+                                            // ALWAYS prefer the server-side proxy URL for progressive MP4/WebM because server-signed
+                                            // googlevideo URLs are IP-bound to the cloud server IP and return HTTP 403 directly on the phone.
+                                            // Skip proxy wrapping for HLS (.m3u8) manifests so relative segment URIs resolve natively.
+                                            val isHlsCandidate = DownloadFormatResolver.isHlsCandidate(directUrl, mime)
+                                            val effectiveProxyUrl = when {
+                                                isHlsCandidate -> ""
+                                                proxyPath.startsWith("/") -> "$cloudBase$proxyPath"
+                                                directUrl.startsWith("https://") && !directUrl.contains("/api/yt?action=proxy") ->
+                                                    "$cloudBase/api/yt?action=proxy&url=${URLEncoder.encode(directUrl, "UTF-8")}&ua=${URLEncoder.encode(uaKey, "UTF-8")}"
+                                                else -> ""
+                                            }
+                                            if (effectiveProxyUrl.startsWith("https://")) {
+                                                addCandidate(
+                                                    url = effectiveProxyUrl,
+                                                    mime = mime,
+                                                    isAudio = false,
+                                                    heightPx = height,
+                                                    qualityLabel = if (isCfBase) "$label CF Edge" else "$label Cloud",
+                                                    userAgent = mobileBrowserUa,
+                                                    bitrate = bitrate
+                                                )
+                                                addedAny = true
+                                            }
+                                            if (directUrl.startsWith("https://")) {
+                                                if (directUrl.contains("googlevideo.com", ignoreCase = true)) {
+                                                    cloudServerDirectUrls.add(directUrl)
+                                                }
+                                                addCandidate(
+                                                    url = directUrl,
+                                                    mime = mime,
+                                                    isAudio = false,
+                                                    heightPx = height,
+                                                    qualityLabel = label,
+                                                    userAgent = mobileBrowserUa,
+                                                    bitrate = bitrate
+                                                )
+                                                addedAny = true
+                                            }
+                                        }
+                                        val aArr = json.optJSONArray("audioCandidates") ?: JSONArray()
+                                        for (i in 0 until aArr.length()) {
+                                            val c = aArr.optJSONObject(i) ?: continue
+                                            val directUrl = c.optString("url").trim()
+                                            val proxyPath = c.optString("proxyUrl").trim()
+                                            val uaKey = c.optString("uaKey").trim().ifBlank { "vr" }
+                                            val mime = c.optString("mimeType", "audio/mp4")
+                                            val label = c.optString("qualityLabel", "Cloud M4A")
+                                            val bitrate = c.optInt("bitrate", 128_000)
+                                            val effectiveProxyUrl = when {
+                                                proxyPath.startsWith("/") -> "$cloudBase$proxyPath"
+                                                directUrl.startsWith("https://") && !directUrl.contains("/api/yt?action=proxy") ->
+                                                    "$cloudBase/api/yt?action=proxy&url=${URLEncoder.encode(directUrl, "UTF-8")}&ua=${URLEncoder.encode(uaKey, "UTF-8")}"
+                                                else -> ""
+                                            }
+                                            if (effectiveProxyUrl.startsWith("https://")) {
+                                                addCandidate(
+                                                    url = effectiveProxyUrl,
+                                                    mime = mime,
+                                                    isAudio = true,
+                                                    qualityLabel = if (isCfBase) "$label CF Edge" else "$label Cloud",
+                                                    userAgent = mobileBrowserUa,
+                                                    bitrate = bitrate
+                                                )
+                                                addedAny = true
+                                            }
+                                            if (directUrl.startsWith("https://")) {
+                                                if (directUrl.contains("googlevideo.com", ignoreCase = true)) {
+                                                    cloudServerDirectUrls.add(directUrl)
+                                                }
+                                                addCandidate(
+                                                    url = directUrl,
+                                                    mime = mime,
+                                                    isAudio = true,
+                                                    qualityLabel = label,
+                                                    userAgent = mobileBrowserUa,
+                                                    bitrate = bitrate
+                                                )
+                                                addedAny = true
+                                            }
+                                        }
+                                    }
+                                    if (addedAny) cloudDone.complete(Unit)
+                                } else if (isCfBase) {
+                                    reportCloudflareWorkerOutcome(cloudBase, ok = false, httpCode = code, latencyMs = elapsedMs)
+                                } else if (code == 451 || code == 404 || code == 410) {
+                                    defaultCloudOriginCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                                }
+                            } finally {
+                                if (remaining.decrementAndGet() <= 0) {
+                                    cloudDone.complete(Unit)
+                                }
                             }
                         }
                     }
-                    if (videoCandidates.isNotEmpty() || audioCandidates.isNotEmpty()) break
-                } else if (isCfBase) {
-                    reportCloudflareWorkerOutcome(cloudBase, ok = false, httpCode = code, latencyMs = elapsedMs)
+                    cloudDone.await()
+                    jobs.forEach { it.cancel() }
                 }
             }
         }
@@ -2441,7 +3011,7 @@ class MediaApiClient(
                     pipedWave.forEach { base ->
                         jobs += async(Dispatchers.IO) {
                             val t0 = System.nanoTime()
-                            val (code, body) = getTextFastWithCode("$base/streams/$videoId")
+                            val (code, body) = getTextFastWithCodeCancellable("$base/streams/$videoId")
                             val ms = (System.nanoTime() - t0) / 1_000_000L
                             if (code == 429) sawRateLimit.set(true)
                             if (code !in 200..299 || body.isNullOrBlank()) {
@@ -2460,8 +3030,9 @@ class MediaApiClient(
                                     val q = s.optString("quality", "")
                                     val h = Regex("(\\d+)p").find(q)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                                     val br = s.optInt("bitrate", 0)
+                                    val fpsVal = s.optInt("fps", if (q.contains("60")) 60 else 30)
                                     if (!s.optBoolean("videoOnly", true)) {
-                                        addCandidate(u, mime, isAudio = false, heightPx = h, qualityLabel = q, userAgent = mobileBrowserUa, bitrate = br)
+                                        addCandidate(u, mime, isAudio = false, heightPx = h, qualityLabel = q, userAgent = mobileBrowserUa, bitrate = br, fps = fpsVal)
                                     }
                                 }
                                 val audioStreams = json.optJSONArray("audioStreams") ?: JSONArray()
@@ -2487,7 +3058,7 @@ class MediaApiClient(
                         jobs += async(Dispatchers.IO) {
                             val cleanBase = base.trimEnd('/')
                             val t0 = System.nanoTime()
-                            val (code, body) = getTextFastWithCode("$cleanBase/api/v1/videos/$videoId")
+                            val (code, body) = getTextFastWithCodeCancellable("$cleanBase/api/v1/videos/$videoId")
                             val ms = (System.nanoTime() - t0) / 1_000_000L
                             if (code == 429) sawRateLimit.set(true)
                             if (code !in 200..299 || body.isNullOrBlank()) {
@@ -2541,16 +3112,17 @@ class MediaApiClient(
                         }
                     }
                     if (includeWatchAndCobalt) {
+                        val cobaltMaxHeight = if (maxPreferredHeightPx >= 1080) 1080 else 720
                         jobs += async(Dispatchers.IO) {
                             if (!preferAudioOnly && !hasProgressiveVideo()) {
-                                fetchCobaltDirectUrl(videoId, wantAudio = false, maxHeight = 720, useFastClient = true)?.let {
+                                fetchCobaltDirectUrl(videoId, wantAudio = false, maxHeight = cobaltMaxHeight, useFastClient = true)?.let {
                                     addCandidate(it.url, it.mimeType, isAudio = false, heightPx = it.heightPx, qualityLabel = it.qualityLabel, userAgent = it.userAgent)
                                 }
                             }
                         }
                         jobs += async(Dispatchers.IO) {
                             if (audioCandidates.isEmpty()) {
-                                fetchCobaltDirectUrl(videoId, wantAudio = true, maxHeight = 720, useFastClient = true)?.let {
+                                fetchCobaltDirectUrl(videoId, wantAudio = true, maxHeight = cobaltMaxHeight, useFastClient = true)?.let {
                                     addCandidate(it.url, it.mimeType, isAudio = true, qualityLabel = it.qualityLabel, userAgent = it.userAgent, bitrate = 128_000)
                                 }
                             }
@@ -2568,52 +3140,84 @@ class MediaApiClient(
         //   Layer 3: Cloudflare Edge Worker / Cloud Origin API Resolver (`/api/yt?action=streams`)
         //   Layer 4: Health-ranked Piped + Invidious Mirrors (Wave 1)
         //   Layer 5: Watch HTML + Cobalt Direct Extractor (+ Wave 2 Mirrors if all empty)
+        val attemptNumber = retryAttempt + 1
         onMirrorProbeStatus?.invoke(
             MirrorProbeStatus(
-                phase = MirrorProbePhase.PROBING,
-                label = if (cloudflareEnabled && cloudflareWorkerUrl.isNotBlank()) "CF Edge + 5-Layer Race" else "5-Layer Fast Stream",
+                phase = if (retryAttempt > 0) MirrorProbePhase.FAILOVER else MirrorProbePhase.PROBING,
+                label = if (retryAttempt > 0) {
+                    "Rotating fallback mirrors (Attempt $attemptNumber/${StreamRetryPolicy.DEFAULT_MAX_AUTO_RETRIES})"
+                } else if (cloudflareEnabled && cloudflareWorkerUrl.isNotBlank()) {
+                    "CF Edge + 5-Layer Race"
+                } else {
+                    "5-Layer Fast Stream"
+                },
                 viaCloudflare = cloudflareEnabled && cloudflareWorkerUrl.isNotBlank(),
-                detail = "Racing direct CDN, Edge & backup mirrors"
+                attempt = attemptNumber,
+                totalAttempts = StreamRetryPolicy.DEFAULT_MAX_AUTO_RETRIES,
+                detail = if (retryAttempt > 0) {
+                    "Rotated client & mirror pool for instant failover"
+                } else {
+                    "Racing direct CDN, Edge & backup mirrors"
+                }
             )
         )
         val skipLocalInnerTube = !forceFresh && isDirectIpBotBlocked(nowMs)
         val effectiveInvPool = getEffectiveInvidiousPool()
-        val pipedWave1 = rankHealthyMirrors(pipedInstances, "piped", limit = 4)
-        val invWave1 = rankHealthyMirrors(effectiveInvPool, "invidious", limit = 4)
-        val raceTimeoutMs = if (fastStartup) 5200L else 8500L
+        val rotatedTier1Clients = StreamRetryPolicy.rotatePool(tier1Clients, retryAttempt)
+        val rotatedTier2Clients = StreamRetryPolicy.rotatePool(tier2UnblockClients, retryAttempt)
+        val rankedPipedAll = rankHealthyMirrors(pipedInstances, "piped", limit = pipedInstances.size.coerceAtLeast(4))
+        val rankedInvAll = rankHealthyMirrors(effectiveInvPool, "invidious", limit = effectiveInvPool.size.coerceAtLeast(4))
+        val pipedWave1 = StreamRetryPolicy.rotatePool(rankedPipedAll, retryAttempt * 2).take(4)
+        val invWave1 = StreamRetryPolicy.rotatePool(rankedInvAll, retryAttempt * 2).take(4)
+        val raceTimeoutMs = if (fastStartup) 2600L else 4200L
         withTimeoutOrNull(raceTimeoutMs) {
             coroutineScope {
                 val readySignal = CompletableDeferred<Unit>()
                 val totalBranches =
-                    (if (skipLocalInnerTube) 0 else tier1Clients.size + tier2UnblockClients.size) + 2
+                    (if (skipLocalInnerTube) 0 else rotatedTier1Clients.size + rotatedTier2Clients.size) + 2
                 val finishedBranches = AtomicInteger(0)
                 val softReadyTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
                 val hlsFallbackTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
 
                 fun checkReady(fromFastDirectLayer: Boolean) {
                     val hasDeviceBest = if (preferAudioOnly) hasDeviceLocalM4aAudio() else hasDeviceLocalProgressiveVideo()
+                    val playableVideoCount = synchronized(videoCandidates) {
+                        videoCandidates.count {
+                            !DownloadFormatResolver.isHlsCandidate(it.url, it.mimeType) &&
+                                it.url !in cloudServerDirectUrls
+                        }
+                    }
                     val hasAnyGood = if (preferAudioOnly) {
                         hasM4aAudio() || audioCandidates.isNotEmpty()
                     } else {
-                        hasProgressiveVideo()
+                        playableVideoCount > 0
                     }
                     val hasAnyVideoAtAll = synchronized(videoCandidates) { videoCandidates.isNotEmpty() }
-                    if (!fastStartup) return
+                    if (!fastStartup) {
+                        // Even on deep retry, NEVER stall 5.5s for dead mirrors once we have >=2 strong playable candidates!
+                        if ((hasDeviceBest || playableVideoCount >= 2) && softReadyTriggered.compareAndSet(false, true)) {
+                            launch {
+                                kotlinx.coroutines.delay(450L)
+                                readySignal.complete(Unit)
+                            }
+                        }
+                        return
+                    }
                     // Device-local direct stream won (or device InnerTube skipped and Cloud/Mirror won) -> return INSTANTLY!
                     if ((hasDeviceBest && fromFastDirectLayer) || (skipLocalInnerTube && hasAnyGood)) {
                         readySignal.complete(Unit)
                         return
                     }
-                    // Cloud Edge / Mirror won -> give device-local 250ms grace to finish, then return immediately!
+                    // Cloud Edge / Mirror won -> give device-local 90ms grace to finish, then return immediately!
                     if (hasAnyGood && softReadyTriggered.compareAndSet(false, true)) {
                         launch {
-                            kotlinx.coroutines.delay(250L)
+                            kotlinx.coroutines.delay(90L)
                             readySignal.complete(Unit)
                         }
                     } else if (!preferAudioOnly && hasAnyVideoAtAll && hlsFallbackTriggered.compareAndSet(false, true)) {
-                        // HLS manifest arrived (e.g., Live TV or IOS/Safari client) -> short 350ms grace then play HLS immediately!
+                        // HLS manifest arrived -> short 260ms grace so progressive MP4 Tier 2 unblockers can win first!
                         launch {
-                            kotlinx.coroutines.delay(350L)
+                            kotlinx.coroutines.delay(260L)
                             readySignal.complete(Unit)
                         }
                     }
@@ -2625,11 +3229,11 @@ class MediaApiClient(
                 launch(Dispatchers.IO) { refreshDynamicInvidiousInstancesIfStale() }
 
                 if (!skipLocalInnerTube) {
-                    // Layer 1: Tier 1 Native InnerTube (device IP, clean native request without WEB visitorData)
-                    tier1Clients.forEach { spec ->
+                    // Layer 1: Tier 1 Native InnerTube (rotated per retryAttempt for resilient failover)
+                    rotatedTier1Clients.forEach { spec ->
                         branchJobs += launch(Dispatchers.IO) {
                             try {
-                                val json = postInnerTubePlayer(
+                                val json = postInnerTubePlayerCancellable(
                                     videoId = videoId,
                                     clientName = spec.clientName,
                                     clientVersion = spec.clientVersion,
@@ -2653,11 +3257,11 @@ class MediaApiClient(
                         }
                     }
 
-                    // Layer 2: Tier 2 Backup InnerTube clients (legacy VR, Safari HLS, MWEB, KIDS)
-                    tier2UnblockClients.forEach { spec ->
+                    // Layer 2: Tier 2 Backup InnerTube clients (rotated per retryAttempt)
+                    rotatedTier2Clients.forEach { spec ->
                         branchJobs += launch(Dispatchers.IO) {
                             try {
-                                val json = postInnerTubePlayer(
+                                val json = postInnerTubePlayerCancellable(
                                     videoId = videoId,
                                     clientName = spec.clientName,
                                     clientVersion = spec.clientVersion,
@@ -2700,8 +3304,8 @@ class MediaApiClient(
                         runMirrorWave(
                             pipedWave1,
                             invWave1,
-                            includeWatchAndCobalt = !fastStartup || skipLocalInnerTube,
-                            timeoutMs = if (skipLocalInnerTube) 4200L else if (fastStartup) 3200L else 4800L
+                            includeWatchAndCobalt = !fastStartup || skipLocalInnerTube || retryAttempt > 0,
+                            timeoutMs = if (skipLocalInnerTube) 3200L else if (fastStartup) 2200L else 3600L
                         )
                         checkReady(fromFastDirectLayer = false)
                     } finally {
@@ -2718,11 +3322,12 @@ class MediaApiClient(
             }
         }
 
-        val detectedBotBlock = botBlockedHits.get() >= 3 || cloudReportedBotBlocked.get()
+        val detectedBotBlock = botBlockedHits.get() >= 5 || cloudReportedBotBlocked.get()
 
-        // Emergency Backup Wave 2: only if ALL parallel layers returned zero playable streams
+        // Emergency Backup Wave 2: always run if ALL parallel layers returned zero playable streams
+        // (including when YouTube bot-blocked primary InnerTube clients!)
         val stillEmpty = if (preferAudioOnly) audioCandidates.isEmpty() else videoCandidates.isEmpty()
-        if (stillEmpty && (!fastStartup || !detectedBotBlock || skipLocalInnerTube)) {
+        if (stillEmpty) {
             onMirrorProbeStatus?.invoke(
                 MirrorProbeStatus(
                     phase = MirrorProbePhase.FAILOVER,
@@ -2733,10 +3338,77 @@ class MediaApiClient(
             )
             refreshDynamicInvidiousInstancesIfStale()
             val tried = (pipedWave1 + invWave1).toSet()
-            val pipedWave2 = rankHealthyMirrors(pipedInstances, "piped", limit = 3, exclude = tried)
-            val invWave2 = rankHealthyMirrors(getEffectiveInvidiousPool(), "invidious", limit = 3, exclude = tried)
-            if (pipedWave2.isNotEmpty() || invWave2.isNotEmpty()) {
-                runMirrorWave(pipedWave2, invWave2, includeWatchAndCobalt = false, timeoutMs = 2800L)
+            val pipedWave2 = rankHealthyMirrors(pipedInstances, "piped", limit = 4, exclude = tried)
+            val invWave2 = rankHealthyMirrors(getEffectiveInvidiousPool(), "invidious", limit = 4, exclude = tried)
+            if (pipedWave2.isNotEmpty() || invWave2.isNotEmpty() || (fastStartup && !skipLocalInnerTube && retryAttempt == 0)) {
+                runMirrorWave(
+                    pipedWave2,
+                    invWave2,
+                    includeWatchAndCobalt = true,
+                    timeoutMs = 2200L
+                )
+            }
+        }
+
+        // Safe zero-eval signatureCipher recovery if progressive/audio formats are still missing
+        val hasDirectProgressive = synchronized(videoCandidates) {
+            videoCandidates.any { !DownloadFormatResolver.isHlsCandidate(it.url, it.mimeType) }
+        }
+        val hasAnyVideoReady = synchronized(videoCandidates) { videoCandidates.isNotEmpty() }
+        val needsAudioStill = synchronized(audioCandidates) { audioCandidates.isEmpty() }
+        if (
+            cipheredFormats.isNotEmpty() &&
+            (!hasDirectProgressive || needsAudioStill) &&
+            !(fastStartup && hasAnyVideoReady && !preferAudioOnly)
+        ) {
+            val ops = withTimeoutOrNull(if (fastStartup) 2400L else 4000L) {
+                withContext(Dispatchers.IO) { YouTubeCipherSolver.fetchActiveSigOps(videoId) }
+            }.orEmpty()
+            if (ops.isNotEmpty()) {
+                val entries = synchronized(cipheredFormats) { cipheredFormats.toList() }
+                for (cf in entries) {
+                    val solvedUrl = YouTubeCipherSolver.decipherFormatUrl(cf.rawCipher, ops) ?: continue
+                    cipherSolvedCount.incrementAndGet()
+                    val mLow = cf.mimeType.lowercase()
+                    if (mLow.startsWith("video/")) {
+                        if (!cf.isAdaptive) {
+                            if (cf.isDeviceLocal) deviceLocalDirectUrls.add(solvedUrl)
+                            addCandidate(
+                                solvedUrl,
+                                cf.mimeType,
+                                isAudio = false,
+                                heightPx = cf.heightPx,
+                                qualityLabel = cf.qualityLabel,
+                                userAgent = cf.userAgent,
+                                bitrate = cf.bitrate,
+                                fps = cf.fps
+                            )
+                        } else if (cf.heightPx >= 360 && adaptiveVideoSeen.add(solvedUrl)) {
+                            adaptiveVideoCandidates.add(
+                                StreamCandidate(
+                                    url = solvedUrl,
+                                    mimeType = cf.mimeType.substringBefore(';').trim().lowercase(),
+                                    isAudioOnly = false,
+                                    heightPx = cf.heightPx,
+                                    qualityLabel = cf.qualityLabel,
+                                    userAgent = cf.userAgent,
+                                    bitrate = cf.bitrate,
+                                    fps = cf.fps
+                                )
+                            )
+                        }
+                    } else if (mLow.startsWith("audio/")) {
+                        if (cf.isDeviceLocal) deviceLocalDirectUrls.add(solvedUrl)
+                        addCandidate(
+                            solvedUrl,
+                            cf.mimeType,
+                            isAudio = true,
+                            qualityLabel = cf.qualityLabel,
+                            userAgent = cf.userAgent,
+                            bitrate = cf.bitrate
+                        )
+                    }
+                }
             }
         }
 
@@ -2770,32 +3442,47 @@ class MediaApiClient(
             }
         }
 
-        // Priority ranking for instant startup & zero stuttering:
+        // Priority ranking for instant startup & zero 403 cascades:
         //   0: Device-local direct MP4 (signed for device IP -> 0-hop full CDN speed, no 4.5MB limit!)
-        //   1: Cloudflare Worker Edge Proxy (fast Cloudflare CDN pipe, no 4.5MB Vercel limit!)
-        //   2: Direct Piped / Invidious / Cobalt MP4
-        //   3: Device-local HLS (.m3u8) / Vercel Cloud Origin Proxy / Invidious local proxy
+        //   1: Cloudflare Worker Edge Proxy (fast Cloudflare CDN pipe, server-IP matched, unlimited!)
+        //   2: Device-local non-HLS, Cloud Origin Proxy (server-IP matched), or Piped/Invidious non-googlevideo MP4
+        //   3: Device-local HLS (.m3u8) / Invidious local proxy
         //   4: Remote HLS (.m3u8)
+        //   5: Server-IP-bound raw googlevideo.com URLs (almost always HTTP 403 directly on client — last resort only!)
         val initialVideoRaw = synchronized(videoCandidates) { videoCandidates.toList() }.sortedWith(
             compareBy<StreamCandidate>(
                 { cand ->
                     val m = cand.mimeType.lowercase()
                     val isHls = m.contains("mpegurl") || cand.url.contains(".m3u8", ignoreCase = true)
-                    val isProxy = cand.url.contains("/api/yt?action=proxy")
-                    val isCfProxy = activeCfUrl.isNotBlank() && cand.url.startsWith(activeCfUrl, ignoreCase = true)
+                    val isProxy = cand.url.contains("/api/yt?action=proxy", ignoreCase = true)
+                    val isCfProxy = isProxy && (
+                        (activeCfUrl.isNotBlank() && cand.url.startsWith(activeCfUrl, ignoreCase = true)) ||
+                            cand.url.contains("workers.dev", ignoreCase = true)
+                        )
                     val isDeviceLocal = cand.url in deviceLocalDirectUrls
+                    val isServerIpBoundDirect = cand.url in cloudServerDirectUrls ||
+                        (!isDeviceLocal && !isProxy && cand.url.contains("googlevideo.com", ignoreCase = true))
                     when {
                         isDeviceLocal && !isHls && m.contains("video/mp4") -> 0
                         isCfProxy && !isHls -> 1
                         isDeviceLocal && !isHls -> 1
-                        !isHls && !isProxy && !cand.url.contains("local=true") -> 2
+                        isProxy && !isHls -> 2
+                        !isHls && !isServerIpBoundDirect && !cand.url.contains("local=true") -> 2
                         isDeviceLocal && isHls -> 3
-                        !isHls -> 3
-                        else -> 4
+                        !isHls && !isServerIpBoundDirect -> 3
+                        isHls && !isServerIpBoundDirect -> 4
+                        else -> 5
                     }
                 },
-                { cand -> if (cand.url.contains("local=true")) 1 else 0 }
-            ).thenByDescending { it.heightPx }
+                { cand -> if (cand.url.contains("local=true")) 1 else 0 },
+                { cand ->
+                    scoreVideoCandidateForSmoothing(
+                        cand = cand,
+                        maxPreferredHeightPx = maxPreferredHeightPx,
+                        preferSmooth1080p = preferSmooth1080p
+                    )
+                }
+            ).thenByDescending { it.fps }.thenByDescending { it.heightPx }
         )
         // Always keep Cloudflare Edge / Cloud Origin proxy video failover behind direct googlevideo URLs
         val initialVideo = buildList {
@@ -2822,39 +3509,65 @@ class MediaApiClient(
             }
         }
 
-        // Phase 4: Skip slow Range probes during interactive fastStartup (BackgroundAudioService auto-advances candidates natively)
+        // Phase 4: Skip slow Range probes during interactive fastStartup; cap deep-retry probe at 2.4s max!
         val (sortedVideo, sortedAudio) = if (fastStartup) {
             initialVideo to initialAudio
         } else {
-            coroutineScope {
-                val probedVideoDeferred = async(Dispatchers.IO) {
-                    if (preferAudioOnly) initialVideo else rankByPlayabilityProbe(initialVideo, maxToProbe = 5)
+            withTimeoutOrNull(2400L) {
+                coroutineScope {
+                    val probedVideoDeferred = async(Dispatchers.IO) {
+                        if (preferAudioOnly) initialVideo else rankByPlayabilityProbe(initialVideo, maxToProbe = 3)
+                    }
+                    val probedAudioDeferred = async(Dispatchers.IO) {
+                        rankByPlayabilityProbe(initialAudio, maxToProbe = 3)
+                    }
+                    probedVideoDeferred.await() to probedAudioDeferred.await()
                 }
-                val probedAudioDeferred = async(Dispatchers.IO) {
-                    rankByPlayabilityProbe(initialAudio, maxToProbe = 5)
-                }
-                probedVideoDeferred.await() to probedAudioDeferred.await()
-            }
+            } ?: (initialVideo to initialAudio)
         }
 
         val hadDeviceLocalStream = deviceLocalDirectUrls.isNotEmpty()
         val isBotBlockedResult = (detectedBotBlock || skipLocalInnerTube) && sortedVideo.isEmpty() && sortedAudio.isEmpty()
-        if (detectedBotBlock && !hadDeviceLocalStream) {
-            markDirectIpBotBlocked(10 * 60 * 1000L)
+        if (detectedBotBlock && !hadDeviceLocalStream && sortedVideo.isEmpty() && sortedAudio.isEmpty()) {
+            markDirectIpBotBlocked(30_000L)
         } else if (hadDeviceLocalStream) {
             resetDirectIpBotBlock()
         }
+        val sortedAdaptiveVideo = synchronized(adaptiveVideoCandidates) {
+            adaptiveVideoCandidates.sortedWith(
+                compareBy<StreamCandidate> { if (it.mimeType.contains("mp4")) 0 else 1 }
+                    .thenByDescending { it.heightPx }
+                    .thenByDescending { it.bitrate }
+            ).take(8)
+        }
+        val dashUrlOut = dashManifestRef.get().takeIf { it.startsWith("https://") }
+        val isLiveResult = sortedVideo.any { DownloadFormatResolver.isHlsCandidate(it.url, it.mimeType) } &&
+            sortedVideo.none { !DownloadFormatResolver.isHlsCandidate(it.url, it.mimeType) }
         val result = StreamUrlsResult(
             streamUrl = sortedVideo.firstOrNull()?.url,
             audioUrl = sortedAudio.firstOrNull()?.url,
             videoCandidates = sortedVideo,
             audioCandidates = sortedAudio,
+            adaptiveVideoCandidates = sortedAdaptiveVideo,
+            dashManifestUrl = dashUrlOut,
+            requiresCipherCount = requiresCipherCount.get(),
+            cipherSolvedCount = cipherSolvedCount.get(),
+            isLive = isLiveResult,
             botBlocked = isBotBlockedResult
         )
         if (sortedAudio.isNotEmpty() || sortedVideo.isNotEmpty()) {
             streamCache[videoId] = CachedStreamEntry(System.currentTimeMillis(), result)
         }
+        myInFlight?.complete(result)
         result
+        } finally {
+            if (myInFlight != null) {
+                if (!myInFlight.isCompleted) {
+                    myInFlight.complete(StreamUrlsResult(null, null))
+                }
+                inFlightStreamFetches.remove(inFlightKey, myInFlight)
+            }
+        }
     }
 
     private suspend fun rankByPlayabilityProbe(
@@ -4594,22 +5307,36 @@ class MediaApiClient(
             tempFile.delete()
         }
 
-        var exportedToDownloads = false
+        var exportedToGallery = false
         if (destination == DownloadDestination.GALLERY_FILES && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportedToDownloads = runCatching {
+            exportedToGallery = runCatching {
+                val targetUri = if (wantAudio) {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
+                val relativeFolder = if (wantAudio) {
+                    "${Environment.DIRECTORY_MUSIC}/TRICK_A4IF"
+                } else {
+                    "${Environment.DIRECTORY_MOVIES}/TRICK_A4IF"
+                }
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, safeFilename)
                     put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
-                    put(
-                        MediaStore.MediaColumns.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_DOWNLOADS}/TrickA4ifTube"
-                    )
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeFolder)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                val uri = context.contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    values
-                ) ?: return@runCatching false
+                val uri = context.contentResolver.insert(targetUri, values)
+                    ?: context.contentResolver.insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, safeFilename)
+                            put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/TrickA4ifTube")
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                    )
+                    ?: return@runCatching false
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     FileInputStream(outFile).use { input ->
                         input.copyTo(out, 32 * 1024)
@@ -4634,8 +5361,8 @@ class MediaApiClient(
             thumbnailUrl = item.thumbnailUrl,
             createdAt = System.currentTimeMillis()
         )
-        val locationNote = if (exportedToDownloads) {
-            "Offline Library & Downloads/TrickA4ifTube"
+        val locationNote = if (exportedToGallery) {
+            if (wantAudio) "Offline Library & Music/TRICK_A4IF" else "Offline Library & Gallery (Movies/TRICK_A4IF)"
         } else {
             "Offline Library"
         }
@@ -4644,6 +5371,123 @@ class MediaApiClient(
             message = "Downloaded $qualityTag (${formatSize(totalBytes)}) to $locationNote — ready to play!",
             offlineEntity = entity
         )
+    }
+
+    private fun buildInnerTubePlayerRequest(
+        videoId: String,
+        clientName: String,
+        clientVersion: String,
+        userAgent: String,
+        clientId: String = "28",
+        extraClientFields: Map<String, Any> = emptyMap(),
+        visitorData: String = ""
+    ): Request {
+        val isNativeMobile = clientName in setOf(
+            "ANDROID_VR", "ANDROID", "IOS", "ANDROID_KIDS", "IOS_KIDS",
+            "ANDROID_MUSIC", "ANDROID_TESTSUITE", "ANDROID_CREATOR"
+        )
+        val deviceCountry = java.util.Locale.getDefault().country
+            .uppercase(java.util.Locale.US)
+            .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
+            ?: "BD"
+        val effectiveVisitorData = if (isNativeMobile) "" else visitorData
+        val clientObj = JSONObject().apply {
+            put("clientName", clientName)
+            put("clientVersion", clientVersion)
+            put("hl", "en")
+            put("gl", deviceCountry)
+            if (clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" || clientName == "WEB_EMBEDDED_PLAYER") {
+                put("clientScreen", "EMBED")
+            }
+            if (effectiveVisitorData.isNotBlank()) {
+                put("visitorData", effectiveVisitorData)
+            }
+            extraClientFields.forEach { (k, v) -> put(k, v) }
+        }
+        val contextObj = JSONObject().put("client", clientObj)
+        if (clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" || clientName == "WEB_EMBEDDED_PLAYER") {
+            contextObj.put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
+        }
+        val cpnChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val cpn = buildString(16) {
+            val rnd = java.security.SecureRandom()
+            repeat(16) { append(cpnChars[rnd.nextInt(cpnChars.length)]) }
+        }
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("cpn", cpn)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            if (!isNativeMobile) {
+                put(
+                    "playbackContext",
+                    JSONObject().put(
+                        "contentPlaybackContext",
+                        JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
+                    )
+                )
+            }
+            put("context", contextObj)
+        }
+        val reqBuilder = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", userAgent)
+            .header("Accept", "application/json")
+            .header("X-YouTube-Client-Name", clientId)
+            .header("X-YouTube-Client-Version", clientVersion)
+        if (!isNativeMobile) {
+            reqBuilder.header("Origin", "https://www.youtube.com")
+            reqBuilder.header("Referer", "https://www.youtube.com/")
+            reqBuilder.header("Cookie", "SOCS=CAI; CONSENT=YES+cb")
+        }
+        if (effectiveVisitorData.isNotBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", effectiveVisitorData)
+        }
+        return reqBuilder.build()
+    }
+
+    private suspend fun postInnerTubePlayerCancellable(
+        videoId: String,
+        clientName: String,
+        clientVersion: String,
+        userAgent: String,
+        clientId: String = "28",
+        extraClientFields: Map<String, Any> = emptyMap(),
+        visitorData: String = "",
+        useFastClient: Boolean = false
+    ): JSONObject? {
+        return try {
+            val req = buildInnerTubePlayerRequest(
+                videoId = videoId,
+                clientName = clientName,
+                clientVersion = clientVersion,
+                userAgent = userAgent,
+                clientId = clientId,
+                extraClientFields = extraClientFields,
+                visitorData = visitorData
+            )
+            val client = if (useFastClient) fastMirrorClient else httpClient
+            client.executeCancellable(req).use { res ->
+                if (res.isSuccessful) {
+                    val body = res.body?.string()
+                    val json = if (!body.isNullOrBlank()) JSONObject(body) else null
+                    if (json?.optJSONObject("playabilityStatus")?.optString("status")
+                            .equals("LOGIN_REQUIRED", ignoreCase = true)
+                    ) {
+                        cachedVisitorData = ""
+                        visitorDataFetchedAtMs = 0L
+                    }
+                    json
+                } else {
+                    null
+                }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun postInnerTubePlayer(
@@ -4657,71 +5501,17 @@ class MediaApiClient(
         useFastClient: Boolean = false
     ): JSONObject? {
         return try {
-            val isNativeMobile = clientName in setOf(
-                "ANDROID_VR", "ANDROID", "IOS", "ANDROID_KIDS", "IOS_KIDS",
-                "ANDROID_MUSIC", "ANDROID_TESTSUITE", "ANDROID_CREATOR"
+            val req = buildInnerTubePlayerRequest(
+                videoId = videoId,
+                clientName = clientName,
+                clientVersion = clientVersion,
+                userAgent = userAgent,
+                clientId = clientId,
+                extraClientFields = extraClientFields,
+                visitorData = visitorData
             )
-            val deviceCountry = java.util.Locale.getDefault().country
-                .uppercase(java.util.Locale.US)
-                .takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
-                ?: "BD"
-            val effectiveVisitorData = if (isNativeMobile) "" else visitorData
-            val clientObj = JSONObject().apply {
-                put("clientName", clientName)
-                put("clientVersion", clientVersion)
-                put("hl", "en")
-                put("gl", deviceCountry)
-                if (clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" || clientName == "WEB_EMBEDDED_PLAYER") {
-                    put("clientScreen", "EMBED")
-                }
-                if (effectiveVisitorData.isNotBlank()) {
-                    put("visitorData", effectiveVisitorData)
-                }
-                extraClientFields.forEach { (k, v) -> put(k, v) }
-            }
-            val contextObj = JSONObject().put("client", clientObj)
-            if (clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" || clientName == "WEB_EMBEDDED_PLAYER") {
-                contextObj.put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
-            }
-            val cpnChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-            val cpn = buildString(16) {
-                val rnd = java.security.SecureRandom()
-                repeat(16) { append(cpnChars[rnd.nextInt(cpnChars.length)]) }
-            }
-            val payload = JSONObject().apply {
-                put("videoId", videoId)
-                put("cpn", cpn)
-                put("contentCheckOk", true)
-                put("racyCheckOk", true)
-                if (!isNativeMobile) {
-                    put(
-                        "playbackContext",
-                        JSONObject().put(
-                            "contentPlaybackContext",
-                            JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
-                        )
-                    )
-                }
-                put("context", contextObj)
-            }
-            val reqBuilder = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/json")
-                .header("X-YouTube-Client-Name", clientId)
-                .header("X-YouTube-Client-Version", clientVersion)
-            // Only send Web Origin/Referer/Cookie headers on Web/TV clients, NEVER on native mobile InnerTube clients
-            if (!isNativeMobile) {
-                reqBuilder.header("Origin", "https://www.youtube.com")
-                reqBuilder.header("Referer", "https://www.youtube.com/")
-                reqBuilder.header("Cookie", "SOCS=CAI; CONSENT=YES+cb")
-            }
-            if (effectiveVisitorData.isNotBlank()) {
-                reqBuilder.header("X-Goog-Visitor-Id", effectiveVisitorData)
-            }
             val client = if (useFastClient) fastMirrorClient else httpClient
-            client.newCall(reqBuilder.build()).execute().use { res ->
+            client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) {
                     val body = res.body?.string()
                     val json = if (!body.isNullOrBlank()) JSONObject(body) else null
@@ -5540,15 +6330,17 @@ class MediaApiClient(
 
     companion object {
         const val DEFAULT_CLOUD_ORIGIN = "https://trick-a4if.vercel.app"
+        const val STREAM_CACHE_TTL_MS = 20 * 60 * 1000L
 
         fun sanitizeCloudflareWorkerUrl(raw: String): String {
             val trimmed = raw.trim().take(256)
             if (trimmed.isEmpty()) return ""
+            val normalizedInput = if (trimmed.contains("://")) trimmed else "https://$trimmed"
             return runCatching {
-                val uri = java.net.URI(trimmed)
+                val uri = java.net.URI(normalizedInput)
                 if (!uri.scheme.equals("https", ignoreCase = true)) return ""
                 val host = uri.host?.lowercase().orEmpty()
-                if (host.isBlank()) return ""
+                if (host.isBlank() || !host.contains('.')) return ""
                 if (
                     host == "localhost" ||
                     host == "127.0.0.1" ||
@@ -5625,6 +6417,26 @@ class MediaApiClient(
                 views >= 1_000 -> "%.1fK views".format(views / 1_000.0)
                 else -> "$views views"
             }
+        }
+
+        fun scoreVideoCandidateForSmoothing(
+            cand: StreamCandidate,
+            maxPreferredHeightPx: Int = 1080,
+            preferSmooth1080p: Boolean = true
+        ): Int {
+            val cap = maxPreferredHeightPx.coerceIn(360, 1080)
+            val h = cand.heightPx.coerceAtLeast(144)
+            val heightPenalty = if (h > cap) {
+                5000 + (h - cap)
+            } else {
+                cap - h
+            }
+            val cleanMime = cand.mimeType.lowercase()
+            val isHls = cleanMime.contains("mpegurl") || cand.url.contains(".m3u8", ignoreCase = true)
+            val mp4Bonus = if (preferSmooth1080p && !isHls && cleanMime.contains("video/mp4")) -120 else 0
+            val fpsBonus = if (preferSmooth1080p && h in 720..cap && cand.fps >= 48) -180 else 0
+            val bitrateBonus = if (preferSmooth1080p && cand.bitrate in 500_000..8_500_000) -40 else 0
+            return heightPenalty + mp4Bonus + fpsBonus + bitrateBonus
         }
 
         fun formatSize(bytes: Long): String {

@@ -4,7 +4,7 @@ export type DownloadQuality = 'AUTO' | 'HD_720' | 'SD_360';
 export type FaceBlurMode = 'OFF' | 'WOMEN_FACES' | 'MEN_FACES' | 'ALL_FACES' | 'FULL_BLUR';
 export type EqPreset = 'FLAT' | 'CINEMA' | 'VOCAL' | 'BASS' | 'NIGHT';
 export type MainTab = 'EXPLORE' | 'LATEST_MOVIES' | 'QUEUE' | 'OFFLINE';
-export type DrawerTab = 'ZONES' | 'PLAYLISTS' | 'SAFETY' | 'AI_BOT';
+export type DrawerTab = 'ZONES' | 'PLAYLISTS' | 'SAFETY' | 'PLAYBACK' | 'DOWNLOADS';
 export type DurationFilter = 'ALL' | 'SHORT' | 'MEDIUM' | 'LONG';
 export type SearchSortOption = 'MOST_RELEVANT' | 'LATEST_UPLOADS' | 'MOST_VIEWED';
 export type MediaSource = 'YOUTUBE' | 'DIRECT_STREAM' | 'OFFLINE_LOCAL';
@@ -117,6 +117,7 @@ export interface DownloadQueueTask {
   item: MediaItem;
   format: 'mp4' | 'mp3';
   qualityLabel: string;
+  destinationOverride?: DownloadDestination;
   status: DownloadTaskStatus;
   progressPercent: number;
   downloadedBytes: number;
@@ -438,6 +439,8 @@ declare global {
         getCurrentTime?: () => number;
         seekTo?: (sec: number, allowSeekAhead: boolean) => void;
         setPlaybackRate?: (rate: number) => void;
+        setPlaybackQuality?: (suggestedQuality: string) => void;
+        setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
         setVolume?: (vol: number) => void;
         mute?: () => void;
         unMute?: () => void;

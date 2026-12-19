@@ -3,7 +3,7 @@
   "version": "2.6.0",
   "private": true,
   "author": "TRICK A4IF",
-  "description": "TRICK A4IF TUBE — Ad-Shielded Streaming, Offline MP4/MP3 Playback, Auto Video Dubbing & AI Studio (Web + Electron Desktop)",
+  "description": "TRICK A4IF TUBE — Ad-Shielded Streaming, Offline MP4/MP3 Playback, Auto Video Dubbing & AI Assistant (Web + Electron Desktop)",
   "main": "electron/main.js",
   "scripts": {
     "dev": "vite",
@@ -15,8 +15,10 @@
     "electron:build": "vite build && electron-builder --win nsis portable"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@zip.js/zip.js": "^2.25.0",
     "firebase": "^13.4.0",
+    "hls.js": "^1.7.5",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -32,22 +34,47 @@
     "vite": "^6.0.5"
   },
   "build": {
-    "appId": "com.aistudio.tricka4iftube.desktop",
+    "appId": "com.tricka4iftube.desktop",
     "productName": "TRICK A4IF TUBE",
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
     "extraResources": [
-      { "from": "../api/yt.js", "to": "api/yt.js" },
-      { "from": "../api/download.js", "to": "api/download.js" }
+      {
+        "from": "../api/yt.js",
+        "to": "api/yt.js"
+      },
+      {
+        "from": "../api/download.js",
+        "to": "api/download.js"
+      }
     ],
     "win": {
       "signAndEditExecutable": false,
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "electron/icon.ico"
     },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }

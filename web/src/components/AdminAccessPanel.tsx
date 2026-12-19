@@ -128,13 +128,42 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
           gap: 6,
         }}
       >
-        <strong style={{ fontSize: 12 }}>Dynamic Firebase Admin Accounts (No Hardcoded Email)</strong>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 12 }}>Firebase Admin Email Connection</strong>
+          <span
+            data-testid="admin-firebase-email-status-badge"
+            style={{
+              fontSize: 10,
+              fontWeight: 700,
+              padding: '2px 8px',
+              borderRadius: 999,
+              background: adminSession?.emailVerified ? 'rgba(34,197,94,0.18)' : 'rgba(148,163,184,0.18)',
+              border: `1px solid ${adminSession?.emailVerified ? 'rgba(34,197,94,0.45)' : 'rgba(148,163,184,0.4)'}`,
+              color: adminSession?.emailVerified ? '#4ade80' : 'var(--text-muted)',
+            }}
+          >
+            {adminSession?.emailVerified ? 'Firebase Connected' : 'Sign In Required'}
+          </span>
+        </div>
         <div className="card-meta">
           Primary Firebase Admin:{' '}
           <strong>{adminConfig.adminEmail || adminSession?.email || 'Resolved via Firebase'}</strong>
         </div>
         <input
           className="field"
+          type="email"
+          data-testid="admin-primary-email-input"
+          disabled={!adminSession?.emailVerified}
+          placeholder={adminSession?.email || 'Primary Firebase Admin Gmail'}
+          value={adminConfig.adminEmail || ''}
+          onChange={(e) => {
+            const val = e.target.value.trim().toLowerCase().slice(0, 160);
+            onUpdateAdminConfig((prev) => ({ ...prev, adminEmail: val }));
+          }}
+        />
+        <input
+          className="field"
+          disabled={!adminSession?.emailVerified}
           placeholder="Authorized Admin Gmail list (comma-separated)"
           value={allowedEmailsDraft}
           onChange={(e) => {

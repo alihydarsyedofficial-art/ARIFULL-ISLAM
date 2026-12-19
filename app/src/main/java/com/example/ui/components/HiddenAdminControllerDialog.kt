@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
@@ -94,9 +96,12 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.AiAssistantClient
 import com.example.data.MediaApiClient
+import com.example.firebase.ActivationRepository
 import com.example.firebase.AdminControllerRepository
 import com.example.firebase.AppControllerConfig
 import com.example.firebase.AppFeatureFlags
+import com.example.firebase.FeedbackRepository
+import com.example.security.AdminLiveDebugReport
 import com.example.security.AppLogoManager
 import com.example.security.AppLogoPreset
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +116,8 @@ private enum class AdminSectionTab(val label: String, val icon: ImageVector) {
     BRANDING("Brand & Look", Icons.Filled.Brush),
     FEATURES("Features", Icons.Filled.Tune),
     RELEASES("Push & Links", Icons.Filled.Campaign),
+    ACTIVATION("Activation & Alerts", Icons.Filled.Key),
+    FEEDBACK("User Feedback", Icons.Filled.Forum),
     ACCESS("Logs & Bans", Icons.Filled.VerifiedUser),
     SECURITY("Advanced", Icons.Filled.Security)
 }
@@ -204,6 +211,12 @@ fun HiddenAdminControllerDialog(
     repository: AdminControllerRepository,
     mediaApiClient: MediaApiClient = remember { MediaApiClient() },
     aiAssistantClient: AiAssistantClient = remember { AiAssistantClient() },
+    liveDebugReport: AdminLiveDebugReport? = null,
+    isDebugRunning: Boolean = false,
+    onRunLiveDebug: (AppControllerConfig) -> Unit = {},
+    onFixFeatureIssue: (issueId: String, config: AppControllerConfig, onDone: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onAutoFixAllIssues: (config: AppControllerConfig, onDone: (String) -> Unit) -> Unit = { _, _ -> },
+    onFixMirror: (mirrorKey: String, onDone: (String) -> Unit) -> Unit = { _, _ -> },
     onConfigUpdated: (AppControllerConfig) -> Unit,
     onCustomLogoChanged: (Long) -> Unit = {},
     onBanListChanged: () -> Unit = {},
@@ -211,6 +224,8 @@ fun HiddenAdminControllerDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activationRepo = remember(context) { ActivationRepository(context.applicationContext) }
+    val feedbackRepo = remember(context) { FeedbackRepository(context.applicationContext) }
 
     var isMasterAdminSignedIn by remember { mutableStateOf(false) }
     var adminEmail by remember { mutableStateOf(repository.currentAdminEmail()) }
@@ -624,6 +639,24 @@ fun HiddenAdminControllerDialog(
                                             cloudflareWorkerUrl = draft.cloudflareWorkerUrl,
                                             cloudflareEnabled = draft.cloudflareEnabled,
                                             cloudflareBackupWorkerUrls = draft.cloudflareBackupWorkerUrls,
+                                            liveDebugReport = liveDebugReport,
+                                            isDebugRunning = isDebugRunning,
+                                            onRunLiveDebug = { onRunLiveDebug(draft) },
+                                            onFixFeatureIssue = { issueId ->
+                                                onFixFeatureIssue(issueId, draft) { msg ->
+                                                    statusText = msg
+                                                }
+                                            },
+                                            onAutoFixAllIssues = {
+                                                onAutoFixAllIssues(draft) { msg ->
+                                                    statusText = msg
+                                                }
+                                            },
+                                            onFixMirror = { mirrorKey ->
+                                                onFixMirror(mirrorKey) { msg ->
+                                                    statusText = msg
+                                                }
+                                            },
                                             onCloudflareConfigChange = { url, enabled, backups ->
                                                 draft = draft.copy(
                                                     cloudflareWorkerUrl = url,
@@ -946,6 +979,42 @@ fun HiddenAdminControllerDialog(
                                             maxLines = 3,
                                             modifier = Modifier.fillMaxWidth()
                                         )
+                                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                        Text(
+                                            text = "Live-Synced Admin Contact Info (Updates All Apps)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        OutlinedTextField(
+                                            value = draft.supportEmail,
+                                            onValueChange = { draft = draft.copy(supportEmail = it.take(160)) },
+                                            label = { Text("Support Email") },
+                                            placeholder = { Text("support@yourdomain.com") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_support_email_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = draft.supportWhatsapp,
+                                            onValueChange = { draft = draft.copy(supportWhatsapp = it.take(40)) },
+                                            label = { Text("WhatsApp Number (with country code)") },
+                                            placeholder = { Text("+8801XXXXXXXXX") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_support_whatsapp_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = draft.supportPhone,
+                                            onValueChange = { draft = draft.copy(supportPhone = it.take(40)) },
+                                            label = { Text("Support Phone Number") },
+                                            placeholder = { Text("+8801XXXXXXXXX") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_support_phone_input")
+                                        )
                                     }
 
                                     AdminSectionTab.FEATURES -> {
@@ -1024,9 +1093,6 @@ fun HiddenAdminControllerDialog(
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         val f = draft.features
-                                        ControllerToggleRow("APK Download in Slider", f.apkDownloadInDrawer) {
-                                            draft = draft.copy(features = f.copy(apkDownloadInDrawer = it))
-                                        }
                                         ControllerToggleRow("YouTube Search Bar", f.search) {
                                             draft = draft.copy(features = f.copy(search = it))
                                         }
@@ -1066,46 +1132,14 @@ fun HiddenAdminControllerDialog(
                                         ControllerToggleRow("Offline Media Library Tab", f.offlineLibrary) {
                                             draft = draft.copy(features = f.copy(offlineLibrary = it))
                                         }
-                                        ControllerToggleRow("Auto Update Checker", f.updateChecker) {
-                                            draft = draft.copy(features = f.copy(updateChecker = it))
-                                        }
                                     }
 
                                     AdminSectionTab.RELEASES -> {
                                         Text(
-                                            text = "APK / EXE Links & Live Feature Update Push",
+                                            text = "Live Feature Notice & Announcement Push",
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        OutlinedTextField(
-                                            value = draft.latestVersionLabel,
-                                            onValueChange = { draft = draft.copy(latestVersionLabel = it) },
-                                            label = { Text("Latest Version Label (e.g. v2.5.0)") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        OutlinedTextField(
-                                            value = draft.minSupportedVersion,
-                                            onValueChange = { draft = draft.copy(minSupportedVersion = it) },
-                                            label = { Text("Min Supported Version (optional, e.g. 1.0.0)") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        OutlinedTextField(
-                                            value = draft.apkDownloadUrl,
-                                            onValueChange = { draft = draft.copy(apkDownloadUrl = it) },
-                                            label = { Text("Android APK Download URL (https://)") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        OutlinedTextField(
-                                            value = draft.exeDownloadUrl,
-                                            onValueChange = { draft = draft.copy(exeDownloadUrl = it) },
-                                            label = { Text("Windows EXE Download URL (https://)") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                                         ControllerToggleRow(
                                             label = "Push Live Feature / Notice Banner",
                                             checked = draft.showCustomAnnouncement,
@@ -1131,6 +1165,24 @@ fun HiddenAdminControllerDialog(
                                             label = { Text("Action Link URL (optional https://)") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+
+                                    AdminSectionTab.ACTIVATION -> {
+                                        AdminActivationSection(
+                                            isMasterAdminSignedIn = isMasterAdminSignedIn,
+                                            activationRepo = activationRepo,
+                                            adminRepo = repository,
+                                            onStatusMessage = { statusText = it },
+                                            onBanListChanged = onBanListChanged
+                                        )
+                                    }
+
+                                    AdminSectionTab.FEEDBACK -> {
+                                        AdminFeedbackSection(
+                                            isMasterAdminSignedIn = isMasterAdminSignedIn,
+                                            feedbackRepo = feedbackRepo,
+                                            onStatusMessage = { statusText = it }
                                         )
                                     }
 

@@ -45,22 +45,9 @@ export const ZONES: ZoneDefinition[] = [
     keywords: ['shorts', '#shorts', '#short', 'short'],
   },
   {
-    id: 'new_movies',
-    label: 'New Movies & Natok',
-    query: 'new full movie 2026 2025 bangla hindi latest natok full drama hd',
-    keywords: [
-      'new movie', 'latest movie', 'full movie', 'new natok', 'latest natok',
-      'natok', 'telefilm', 'cinema', 'film', 'মুভি', 'নতুন মুভি', 'নাটক', 'নতুন নাটক', 'টেলিফিল্ম', 'সিনেমা',
-    ],
-    requiredGroups: [
-      ['full movie', 'movie', 'film', 'cinema', 'natok', 'telefilm', 'drama', 'মুভি', 'সিনেমা', 'নাটক', 'টেলিফিল্ম'],
-    ],
-    excludeKeywords: ['trailer', 'teaser', 'reaction', 'shorts', '#shorts', 'status', 'ringtone', 'waz', 'ওয়াজ', 'news', 'সংবাদ', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'food vlog', 'podcast', 'interview', 'review', 'explained', 'recap', 'gameplay', 'unboxing', 'roast', 'prank', 'ভ্লগ', 'ব্লগ', 'রিভিউ', 'এক্সপ্লেইনড'],
-  },
-  {
     id: 'movie_zone',
     label: 'Movie Zone',
-    query: 'full movie action thriller 2025 hd',
+    query: 'full movie action thriller 2025 2026 hd',
     keywords: ['movie', 'film', 'cinema', 'সিনেমা', 'মুভি'],
     requiredGroups: [['movie', 'film', 'cinema', 'মুভি', 'সিনেমা']],
     excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'cartoon', 'gopal bhar', 'crime patrol', 'full song', 'audio song', 'jukebox', 'ringtone', 'vlog', 'blog', 'daily vlog', 'travel vlog', 'podcast', 'review', 'explained', 'recap', 'reaction', 'gameplay', 'ভ্লগ', 'ব্লগ'],
@@ -68,13 +55,13 @@ export const ZONES: ZoneDefinition[] = [
   {
     id: 'bangla_movie',
     label: 'বাংলা মুভি',
-    query: 'bangla full movie hd new',
-    keywords: ['bangla', 'বাংলা', 'bengali', 'movie', 'মুভি', 'সিনেমা'],
+    query: 'bangla full movie hd new dhallywood tollywood',
+    keywords: ['bangla', 'বাংলা', 'bengali', 'dhallywood', 'tollywood', 'kolkata', 'bangladeshi', 'বাংলাদেশি', 'ভারতীয়', 'movie', 'মুভি', 'সিনেমা'],
     requiredGroups: [
-      ['bangla', 'বাংলা', 'bengali', 'dhallywood', 'shakib', 'tollywood'],
+      ['bangla', 'বাংলা', 'bengali', 'dhallywood', 'shakib', 'tollywood', 'kolkata', 'bangladeshi', 'বাংলাদেশি', 'ভারতীয়', 'dev', 'jeet', 'svf', 'chorki'],
       ['movie', 'film', 'cinema', 'মুভি', 'সিনেমা', 'ছায়াছবি'],
     ],
-    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'dua mahfil', 'cartoon', 'gopal bhar', 'hindi dubbed', 'bhojpuri', 'full song', 'jukebox'],
+    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'dua mahfil', 'cartoon', 'gopal bhar', 'hindi dubbed', 'bhojpuri', 'full song', 'jukebox'],
   },
   {
     id: 'hindi_movie',
@@ -85,7 +72,7 @@ export const ZONES: ZoneDefinition[] = [
       ['hindi', 'bollywood', 'হিন্দি', 'south hindi', 'हिन्दी'],
       ['movie', 'film', 'cinema', 'মুভি', 'फिल्म'],
     ],
-    excludeKeywords: ['bangla dubbed', 'বাংলা ডাবিং', 'natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'cartoon', 'jukebox', 'audio song'],
+    excludeKeywords: ['bangla dubbed', 'বাংলা ডাবিং', 'natok', 'নাটক', 'waz', 'ওয়াজ', 'cartoon', 'jukebox', 'audio song'],
   },
   {
     id: 'hindi_bangla_dub',
@@ -96,45 +83,15 @@ export const ZONES: ZoneDefinition[] = [
       ['dubbed', 'ডাবিং', 'dubbing', 'বাংলায় ডাবিং'],
       ['bangla', 'বাংলা', 'bengali'],
     ],
-    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'cartoon'],
-  },
-  {
-    id: 'bd_movies',
-    label: 'বাংলাদেশি মুভিজ',
-    query: 'bangladeshi new full movie shakib khan dhallywood',
-    keywords: ['bangladeshi', 'dhallywood', 'shakib', 'বাংলাদেশি', 'bangla'],
-    requiredGroups: [
-      ['bangladeshi', 'dhallywood', 'shakib', 'বাংলাদেশি', 'bangla', 'বাংলা', 'chorki', 'jaaz'],
-      ['movie', 'film', 'cinema', 'মুভি', 'সিনেমা'],
-    ],
-    excludeKeywords: ['kolkata', 'tollywood', 'dev', 'jeet', 'natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'hindi'],
-  },
-  {
-    id: 'kolkata_bangla',
-    label: 'ভারতীয় বাংলা মুভি',
-    query: 'kolkata bangla full movie dev jeet tollywood',
-    keywords: ['kolkata', 'tollywood', 'dev', 'jeet', 'ভারতীয়', 'svf'],
-    requiredGroups: [
-      ['kolkata', 'tollywood', 'dev', 'jeet', 'svf', 'hoichoi', 'prosenjit', 'ankush', 'ভারতীয়', 'কলকাতা'],
-      ['movie', 'film', 'cinema', 'মুভি', 'সিনেমা', 'bangla', 'বাংলা'],
-    ],
-    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'cartoon'],
+    excludeKeywords: ['natok', 'নাটক', 'waz', 'ওয়াজ', 'cartoon'],
   },
   {
     id: 'natok',
     label: 'নাটক (Natok)',
-    query: 'bangla new natok full drama 2025',
-    keywords: ['natok', 'নাটক', 'telefilm', 'টেলিফিল্ম'],
+    query: 'bangla new natok full drama apurba afran nisho',
+    keywords: ['natok', 'নাটক', 'bangla natok', 'বাংলা নাটক', 'telefilm', 'টেলিফিল্ম'],
     requiredGroups: [['natok', 'নাটক', 'telefilm', 'টেলিফিল্ম']],
     excludeKeywords: ['full movie', 'waz', 'ওয়াজ', 'ওয়াজ', 'dua mahfil', 'cartoon', 'gopal bhar', 'crime patrol', 'cid', 'jukebox'],
-  },
-  {
-    id: 'bajibala_natok',
-    label: 'বাজিবালা নাটক',
-    query: 'bajibala natok bangla comedy drama',
-    keywords: ['bajibala', 'বাজিবালা', 'baji bala'],
-    requiredGroups: [['bajibala', 'বাজিবালা', 'baji bala']],
-    excludeKeywords: ['waz', 'ওয়াজ', 'ওয়াজ', 'cartoon', 'hindi movie'],
   },
   {
     id: 'anime',
@@ -217,17 +174,7 @@ export const ZONES: ZoneDefinition[] = [
     ],
     excludeKeywords: ['full movie', 'natok', 'নাটক', 'waz', 'ওয়াজ', 'ওয়াজ', 'cartoon', 'cid', 'crime patrol'],
   },
-  {
-    id: 'bangla_natok',
-    label: 'Bangla Natok',
-    query: 'bangla natok apurba afran nisho full',
-    keywords: ['bangla', 'বাংলা', 'natok', 'নাটক', 'telefilm'],
-    requiredGroups: [
-      ['bangla', 'বাংলা', 'apurba', 'nisho', 'tawsif', 'jovan', 'mosharraf', 'niloy', 'cmv', 'eagle', 'cd choice'],
-      ['natok', 'নাটক', 'telefilm', 'টেলিফিল্ম', 'drama'],
-    ],
-    excludeKeywords: ['full movie', 'waz', 'ওয়াজ', 'ওয়াজ', 'cartoon', 'cid', 'hindi movie', 'jukebox'],
-  },
+
   {
     id: 'bangla_gaan',
     label: 'Bangla Gaan',
@@ -242,40 +189,25 @@ export const ZONES: ZoneDefinition[] = [
   {
     id: 'islamic_zone',
     label: 'ইসলামিক জোন (Islamic)',
-    query: 'bangla islamic waz dua mahfil quran tilawat tafsir',
-    keywords: ['islamic', 'islam', 'waz', 'ওয়াজ', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'দোয়া মাহফিল', 'mahfil', 'মাহফিল', 'quran', 'কুরআন', 'কোরআন', 'tilawat', 'tafsir', 'তাফসীর', 'hadith', 'হাদিস', 'monajat', 'মোনাজাত'],
-    requiredGroups: [['islamic', 'islam', 'ইসলামিক', 'ইসলামী', 'waz', 'ওয়াজ', 'ওয়াজ', 'mahfil', 'মাহফিল', 'dua', 'দোয়া', 'দোয়া', 'monajat', 'মোনাজাত', 'quran', 'কুরআন', 'কোরআন', 'tafsir', 'তাফসীর', 'তাফসির', 'bayan', 'বয়ান', 'বয়ান', 'hadith', 'হাদিস', 'khutbah', 'খুতবা', 'mizanur', 'azhari', 'আযহারী', 'ahmadullah', 'আহমাদুল্লাহ', 'zakir naik', 'জাকির', 'sayedee', 'সাঈদী', 'amir hamza', 'আমির হামজা', 'abu taha', 'আবু ত্বহা', 'mufti', 'মুফতি', 'maulana', 'মাওলানা', 'gojol', 'গজল', 'nasheed']],
-    excludeKeywords: ['natok', 'নাটক', 'full movie', 'movie', 'মুভি', 'bollywood', 'hindi song', 'bangla gaan', 'gaan', 'গান', 'item song', 'dj remix', 'cartoon', 'কার্টুন', 'cid', 'crime patrol', 'adaalat', 'anime', 'b praak', 'trailer', 'prank', 'roast'],
-    isKidsSafe: true,
-    isIslamic: true,
-  },
-  {
-    id: 'waz_mahfil',
-    label: 'ওয়াজ মাহফিল (Waz)',
-    query: 'bangla new waz mahfil tafsir bayan islamic lecture',
-    keywords: ['waz', 'ওয়াজ', 'ওয়াজ', 'tafsir', 'তাফসীর', 'তাফসির', 'bayan', 'বয়ান', 'বয়ান', 'mahfil', 'মাহফিল', 'azhari'],
-    requiredGroups: [['waz', 'waaz', 'ওয়াজ', 'ওয়াজ', 'tafsir', 'তাফসীর', 'তাফসির', 'bayan', 'বয়ান', 'বয়ান', 'khutbah', 'খুতবা', 'জলসা', 'jalsa', 'ওয়াজ মাহফিল', 'ওয়াজ মাহফিল', 'waz mahfil', 'mizanur rahman', 'azhari', 'আযহারী', 'আজহারী', 'ahmadullah', 'আহমাদুল্লাহ', 'sayedee', 'সাঈদী', 'amir hamza', 'আমির হামজা', 'abu taha', 'আবু ত্বহা', 'mufti', 'মুফতি', 'maulana', 'মাওলানা', 'allama', 'আল্লামা', 'hujur', 'হুজুর']],
-    excludeKeywords: ['natok', 'নাটক', 'full movie', 'movie', 'মুভি', 'bollywood', 'item song', 'hindi song', 'bangla gaan', 'gaan', 'গান', 'music video', 'dj remix', 'cartoon', 'কার্টুন', 'gopal bhar', 'cid', 'crime patrol', 'adaalat', 'anime', 'b praak', 'trailer', '#shorts', 'prank', 'roast', 'comedy', 'tiktok', 'reels'],
-    isKidsSafe: true,
-    isIslamic: true,
-  },
-  {
-    id: 'dua_mahfil',
-    label: 'দোয়া মাহফিল (Dua Mahfil)',
-    query: 'bangla dua mahfil monajat munajat special dua',
-    keywords: ['dua', 'doa', 'দোয়া', 'দোয়া', 'monajat', 'munajat', 'মোনাজাত', 'মুনাজাত', 'dua mahfil', 'দোয়া মাহফিল', 'দোয়া মাহফিল'],
-    requiredGroups: [['dua', 'doa', 'দোয়া', 'দোয়া', 'monajat', 'munajat', 'মোনাজাত', 'মুনাজাত', 'dua mahfil', 'doa mahfil', 'দোয়া মাহফিল', 'দোয়া মাহফিল', 'দোয়ার মাহফিল', 'দোয়ার মাহফিল']],
-    excludeKeywords: ['natok', 'নাটক', 'full movie', 'movie', 'মুভি', 'bollywood', 'item song', 'hindi song', 'bangla gaan', 'gaan', 'গান', 'music video', 'dj remix', 'cartoon', 'কার্টুন', 'gopal bhar', 'cid', 'crime patrol', 'adaalat', 'anime', 'b praak', 'trailer', '#shorts', 'prank', 'roast', 'comedy', 'tiktok', 'reels'],
-    isKidsSafe: true,
-    isIslamic: true,
-  },
-  {
-    id: 'zakir_naik',
-    label: 'Dr. Zakir Naik (Bangla/Hindi)',
-    query: 'dr zakir naik bangla hindi lecture qa',
-    keywords: ['zakir', 'naik', 'জাকির', 'নায়েক'],
-    requiredGroups: [['zakir', 'জাকির'], ['naik', 'নায়েক', 'islam', 'lecture', 'qa', 'question']],
-    excludeKeywords: ['natok', 'নাটক', 'movie', 'song', 'gaan', 'গান', 'cartoon', 'cid', 'crime patrol'],
+    query: 'bangla islamic waz dua mahfil quran tilawat tafsir zakir naik',
+    keywords: [
+      'islamic', 'islam', 'waz', 'ওয়াজ', 'dua mahfil', 'দোয়া মাহফিল', 'mahfil', 'মাহফিল',
+      'quran', 'কুরআন', 'কোরআন', 'tilawat', 'tafsir', 'তাফসীর', 'hadith', 'হাদিস',
+      'monajat', 'মোনাজাত', 'bayan', 'বয়ান', 'zakir naik', 'জাকির নায়েক', 'gojol', 'গজল', 'nasheed',
+    ],
+    requiredGroups: [[
+      'islamic', 'islam', 'ইসলামিক', 'ইসলামী', 'waz', 'waaz', 'ওয়াজ', 'mahfil', 'মাহফিল',
+      'dua', 'doa', 'দোয়া', 'monajat', 'munajat', 'মোনাজাত', 'মুনাজাত', 'quran', 'কুরআন', 'কোরআন',
+      'tafsir', 'তাফসীর', 'তাফসির', 'bayan', 'বয়ান', 'hadith', 'হাদিস', 'khutbah', 'খুতবা', 'জলসা', 'jalsa',
+      'mizanur', 'azhari', 'আযহারী', 'আজহারী', 'ahmadullah', 'আহমাদুল্লাহ', 'zakir naik', 'জাকির নায়েক',
+      'dr zakir', 'sayedee', 'সাঈদী', 'amir hamza', 'আমির হামজা', 'abu taha', 'আবু ত্বহা',
+      'mufti', 'মুফতি', 'maulana', 'মাওলানা', 'allama', 'আল্লামা', 'hujur', 'হুজুর', 'gojol', 'গজল', 'nasheed', 'hamd', 'naat',
+    ]],
+    excludeKeywords: [
+      'natok', 'নাটক', 'full movie', 'movie', 'মুভি', 'bollywood', 'hindi song', 'bangla gaan', 'gaan', 'গান',
+      'item song', 'dj remix', 'cartoon', 'কার্টুন', 'cid', 'crime patrol', 'adaalat', 'anime', 'b praak',
+      'trailer', '#shorts', 'prank', 'roast', 'comedy', 'tiktok', 'reels',
+    ],
     isKidsSafe: true,
     isIslamic: true,
   },
@@ -706,8 +638,31 @@ export function passesSafetyFilter(
   return true;
 }
 
+export function normalizeZoneId(zoneId: string): string {
+  switch (zoneId) {
+    case 'b_farak':
+      return 'b_praak';
+    case 'bangla_natok':
+      return 'natok';
+    case 'bajibala_natok':
+      return 'explore';
+    case 'new_movies':
+      return 'movie_zone';
+    case 'bd_movies':
+    case 'kolkata_bangla':
+    case 'indian_bangla_movie':
+      return 'bangla_movie';
+    case 'waz_mahfil':
+    case 'dua_mahfil':
+    case 'zakir_naik':
+      return 'islamic_zone';
+    default:
+      return zoneId;
+  }
+}
+
 export function resolveZoneById(zoneId: string): ZoneDefinition {
-  const normalized = zoneId === 'b_farak' ? 'b_praak' : zoneId;
+  const normalized = normalizeZoneId(zoneId);
   return ZONES.find((z) => z.id === normalized) || ZONES[0];
 }
 

@@ -2,5 +2,15 @@ name = "trick-a4if"
 main = "cloudflare-worker/worker.js"
 compatibility_date = "2026-01-01"
 
+[build]
+command = "npm --prefix web install --no-audit --no-fund && npm --prefix web run build"
+
+[assets]
+directory = "web/dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/health"]
+html_handling = "auto-trailing-slash"
+not_found_handling = "single-page-application"
+
 [vars]
 ORIGIN_API_BASE = "https://trick-a4if.vercel.app"

@@ -17,7 +17,6 @@ import {
   Eye,
   EyeOff,
   Film,
-  Filter,
   Flag,
   FolderOpen,
   HardDrive,
@@ -146,6 +145,7 @@ import type {
   CommentSentimentAnalysis,
   CommunityFakeReasonCode,
   CountryFilter,
+  DownloadDestination,
   DownloadQueueTask,
   DubVoiceGender,
   DubbingLangCode,
@@ -243,6 +243,7 @@ import {
 import {
   detectTamperingSignatures,
   purgeSensitiveAppState,
+  verifyIntegrityWithBackend,
   type TamperCheckResult,
 } from './utils/tamperGuard';
 import {
@@ -375,7 +376,6 @@ const DEFAULT_BG_AUDIO: BackgroundPlaybackState = {
 };
 
 const ADMIN_FEATURE_LABELS: Array<{ key: keyof AdminFeatureFlags; label: string }> = [
-  { key: 'apkDownloadInDrawer', label: 'APK Download in Drawer' },
   { key: 'search', label: 'YouTube Search Bar' },
   { key: 'zones', label: 'Zone Categories' },
   { key: 'mp4Mode', label: 'MP4 Video Playback Mode' },
@@ -389,120 +389,7 @@ const ADMIN_FEATURE_LABELS: Array<{ key: keyof AdminFeatureFlags; label: string 
   { key: 'playlists', label: 'Playlists' },
   { key: 'queue', label: 'Up Next Queue Tab' },
   { key: 'offlineLibrary', label: 'Offline Library Tab' },
-  { key: 'updateChecker', label: 'Auto Update Checker' },
 ];
-
-const DURATION_FILTER_OPTIONS: ReadonlyArray<readonly [DurationFilter, string]> = [
-  ['ALL', 'Any'],
-  ['SHORT', 'Short (<5m)'],
-  ['MEDIUM', 'Medium (5-20m)'],
-  ['LONG', 'Long (>20m)'],
-];
-
-const SORT_FILTER_OPTIONS: ReadonlyArray<readonly [SearchSortOption, string]> = [
-  ['MOST_RELEVANT', 'Most Relevant'],
-  ['LATEST_UPLOADS', 'Latest Uploads'],
-  ['MOST_VIEWED', 'Most Viewed'],
-];
-
-interface SearchFilterPanelProps {
-  durationFilter: DurationFilter;
-  searchSort: SearchSortOption;
-  verifiedOnly: boolean;
-  countryFilter: CountryFilter;
-  language: AppLanguage;
-  activeFilterCount: number;
-  onSelectDuration: (val: DurationFilter) => void;
-  onSelectSort: (val: SearchSortOption) => void;
-  onToggleVerifiedOnly: (next: boolean) => void;
-  onSelectCountry: (country: CountryFilter) => void;
-  onSelectLanguage: (lang: AppLanguage) => void;
-  onResetFilters: () => void;
-}
-
-const SearchFilterPanel = React.memo(function SearchFilterPanel({
-  durationFilter,
-  searchSort,
-  verifiedOnly,
-  countryFilter,
-  language,
-  activeFilterCount,
-  onSelectDuration,
-  onSelectSort,
-  onToggleVerifiedOnly,
-  onSelectCountry,
-  onSelectLanguage,
-  onResetFilters,
-}: SearchFilterPanelProps) {
-  return (
-    <div className="filter-panel">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="card-meta">{t(language, 'regionLabel')}:</span>
-          <CountryRegionSelector
-            value={countryFilter}
-            language={language}
-            variant="compact"
-            onChange={onSelectCountry}
-          />
-        </div>
-        {activeFilterCount > 0 && (
-          <button type="button" className="mini-btn" onClick={onResetFilters} title="Reset search filters">
-            <RotateCcw size={12} /> Reset ({activeFilterCount})
-          </button>
-        )}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        <span className="card-meta">{t(language, 'languageLabel')}:</span>
-        {APP_LANGUAGES.map((opt) => (
-          <button
-            key={opt.code}
-            type="button"
-            className={`chip ${language === opt.code ? 'secondary-selected' : ''}`}
-            onClick={() => onSelectLanguage(opt.code)}
-          >
-            {opt.nativeLabel}
-          </button>
-        ))}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        <span className="card-meta">Duration:</span>
-        {DURATION_FILTER_OPTIONS.map(([val, label]) => (
-          <button
-            key={val}
-            type="button"
-            className={`chip ${durationFilter === val ? 'selected' : ''}`}
-            onClick={() => onSelectDuration(val)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        <span className="card-meta">Sort By:</span>
-        {SORT_FILTER_OPTIONS.map(([val, label]) => (
-          <button
-            key={val}
-            type="button"
-            className={`chip ${searchSort === val ? 'secondary-selected' : ''}`}
-            onClick={() => onSelectSort(val)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div style={{ maxWidth: 420 }}>
-        <ToggleSwitch
-          checked={verifiedOnly}
-          onChange={onToggleVerifiedOnly}
-          label={t(language, 'verifiedOnly')}
-          description={t(language, 'verifiedOnlyHint')}
-          compact
-        />
-      </div>
-    </div>
-  );
-});
 
 interface ZoneChipBarProps {
   activeZoneId: string;
@@ -1812,7 +1699,7 @@ export default function App() {
       try {
         const params = new URLSearchParams();
         params.set('action', 'search');
-        params.set('zoneId', 'new_movies');
+        params.set('zoneId', 'movie_zone');
         params.set('q', 'new full movie 2026 2025 bangla hindi latest natok full drama hd');
         params.set('sort', 'date');
         params.set('gl', safety.countryFilter === 'IN' ? 'IN' : 'BD');
@@ -1976,9 +1863,6 @@ export default function App() {
   const relatedAbortRef = useRef<AbortController | null>(null);
   const activePlayVideoIdRef = useRef<string>('');
   const [isSearchActive, setIsSearchActive] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
-  const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
-  const topbarMenuRef = useRef<HTMLDivElement | null>(null);
   const [fullScreenAiOpen, setFullScreenAiOpen] = useState(false);
   const [fullScreenAiInitialPrompt, setFullScreenAiInitialPrompt] = useState('');
   const [durationFilter, setDurationFilter] = useState<DurationFilter>('ALL');
@@ -2006,24 +1890,6 @@ export default function App() {
     ]);
     return () => ctrl.abort();
   }, [fetchApiWithEdgeFallback]);
-
-  useEffect(() => {
-    if (!topbarMenuOpen) return;
-    const handleOutside = (ev: MouseEvent) => {
-      if (topbarMenuRef.current && !topbarMenuRef.current.contains(ev.target as Node)) {
-        setTopbarMenuOpen(false);
-      }
-    };
-    const handleEsc = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setTopbarMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    window.addEventListener('keydown', handleEsc);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      window.removeEventListener('keydown', handleEsc);
-    };
-  }, [topbarMenuOpen]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -2113,6 +1979,7 @@ export default function App() {
   const [feedHasMore, setFeedHasMore] = useState<boolean>(true);
   const [feedContinuation, setFeedContinuation] = useState<string>('');
   const [feedSessionId, setFeedSessionId] = useState<number>(0);
+  const [unlistedDirectItem, setUnlistedDirectItem] = useState<MediaItem | null>(null);
   const feedSentinelControllerRef = useRef<FeedSentinelController | null>(null);
   const [mirrorProbeStatus, setMirrorProbeStatus] = useState<MirrorProbeStatus>(
     DEFAULT_MIRROR_PROBE_STATUS,
@@ -2238,7 +2105,6 @@ export default function App() {
   const [addToPlaylistTarget, setAddToPlaylistTarget] = useState<MediaItem | null>(null);
   const [autoDub, setAutoDub] = useState<AutoDubState>(DEFAULT_DUB);
   const [bgPlayback, setBgPlayback] = useState<BackgroundPlaybackState>(DEFAULT_BG_AUDIO);
-  const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [welcomeDismissed, setWelcomeDismissed] = useState(
     () => window.localStorage.getItem('tricka4if_welcome_dismissed') === '1',
   );
@@ -2355,6 +2221,10 @@ export default function App() {
     setSafety(DEFAULT_SAFETY);
     setAiConfig(DEFAULT_AI_CONFIG);
     setTamperBreach(result);
+    void verifyIntegrityWithBackend(
+      resolveEdgeApiBase('', loadCloudflareEdgeConfig()),
+      result,
+    );
     window.setTimeout(() => {
       throw new Error(`SECURITY_TAMPER_DETECTED:${result.signature || 'INTEGRITY_BREACH'}`);
     }, 0);
@@ -2757,7 +2627,11 @@ export default function App() {
         setAdminConfig(remote);
         if (!appliedRemoteDefaultsRef.current && remote.isSyncedFromFirebase) {
           appliedRemoteDefaultsRef.current = true;
-          if (remote.defaultPlaybackMode === 'MP3' && remote.features.mp3Mode) {
+          if (
+            remote.defaultPlaybackMode === 'MP3' &&
+            remote.features.mp3Mode &&
+            !activePlayVideoIdRef.current
+          ) {
             setPlaybackMode('MP3');
           }
           const defaultZone = remote.defaultZoneId?.trim();
@@ -2946,6 +2820,7 @@ export default function App() {
     setFeedSessionId(sessionId);
     setActiveZoneId(effectiveZone.id);
     setIsSearchActive(false);
+    setUnlistedDirectItem(null);
     setSubmittedSearchQuery('');
     setSearchCorrectedQuery('');
     setSearchOriginalQuery('');
@@ -3006,7 +2881,7 @@ export default function App() {
               ? `${effectiveZone.query} ${trimmedTopicLock}`
               : effectiveZone.query;
         params.set('q', scopedTopicQuery);
-        if (effectiveZone.id === 'new_movies') {
+        if (effectiveZone.id === 'movie_zone') {
           params.set('sort', 'date');
         }
       }
@@ -3190,7 +3065,7 @@ export default function App() {
 
       collectLatestMoviesForAutoShift(finalInitialFeed);
       let committedFeed = finalInitialFeed;
-      if (effectiveZone.id === 'new_movies') {
+      if (effectiveZone.id === 'movie_zone') {
         const mergedMap = new Map<string, MediaItem>();
         finalInitialFeed.forEach((it) => {
           if (it?.id) mergedMap.set(it.id, it);
@@ -3213,7 +3088,7 @@ export default function App() {
       setFeedContinuation(nextCont);
       setFeedHasMore(nextHasMore);
 
-      if (effectiveZone.id === 'new_movies' && committedFeed.length > 0) {
+      if (effectiveZone.id === 'movie_zone' && committedFeed.length > 0) {
         const topToVerify = committedFeed.slice(0, 4);
         void (async () => {
           for (const item of topToVerify) {
@@ -3646,13 +3521,7 @@ export default function App() {
     }
 
     if (next.islamicMode && !prev.islamicMode) {
-      const target =
-        activeZoneId === 'waz_mahfil' ||
-        activeZoneId === 'dua_mahfil' ||
-        activeZoneId === 'islamic_zone' ||
-        activeZoneId === 'zakir_naik'
-          ? activeZoneId
-          : 'islamic_zone';
+      const target = 'islamic_zone';
       setStatusBanner('Islamic Mode ON: Loading verified Waz, Dua Mahfil & Tafsir.');
       void loadZoneFeed(target, next);
       return;
@@ -3691,10 +3560,18 @@ export default function App() {
 
     const effectiveZoneId = safety.lockedCategoryId?.trim() || activeZoneId;
     const lockedZone = effectiveZoneId !== 'explore' ? resolveZoneById(effectiveZoneId) : null;
-    const isDirectYtLookup =
-      /^[A-Za-z0-9_-]{11}$/.test(q) ||
-      /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/))[A-Za-z0-9_-]{11}/i.test(q);
+    const extractDirectYtId = (raw: string): string | null => {
+      const trimmed = raw.trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+      const m = trimmed.match(
+        /(?:youtu\.be\/|youtube\.com\/(?:watch\?[^#\s]*v=|shorts\/|embed\/|live\/))([A-Za-z0-9_-]{11})/i,
+      );
+      return m?.[1] || null;
+    };
+    const directYtId = extractDirectYtId(q);
+    const isDirectYtLookup = Boolean(directYtId);
     if (!isDirectYtLookup) {
+      setUnlistedDirectItem(null);
       const querySafetyCheck = validateSafetySearchQuery(q, safety, effectiveZoneId);
       if (!querySafetyCheck.allowed) {
         const tracker = feedPaginationRef.current;
@@ -3719,7 +3596,6 @@ export default function App() {
         setSearchOriginalQuery('');
         setSearchSuggestions([]);
         setIsSearchActive(true);
-        setShowFilters(true);
         rawFeedRef.current = [];
         setRawFeed([]);
         setFeedContinuation('');
@@ -3784,7 +3660,6 @@ export default function App() {
     setSearchOriginalQuery(q);
     setSearchSuggestions([]);
     setIsSearchActive(true);
-    setShowFilters(true);
     rawFeedRef.current = [];
     setRawFeed([]);
     setFeedContinuation('');
@@ -3888,9 +3763,11 @@ export default function App() {
 
       const incoming = Array.isArray(data.items) ? (data.items as MediaItem[]) : [];
       const seen = new Set<string>();
-      const strictlyCompliant = incoming.filter((it) => {
+      let strictlyCompliant = incoming.filter((it) => {
         if (!it?.id || seen.has(it.id)) return false;
         if (
+          !(isDirectYtLookup && it.id === directYtId) &&
+          !isDirectYtLookup &&
           !matchesZoneCategory(
             it,
             effectiveZoneId,
@@ -3904,6 +3781,71 @@ export default function App() {
         seen.add(it.id);
         return true;
       });
+      let resolvedDirectControl: MediaItem | null = null;
+      if (isDirectYtLookup && directYtId) {
+        let exactItem = strictlyCompliant.find((it) => it.id === directYtId) || null;
+        if (!exactItem) {
+          let resolvedTitle = `YouTube Video (${directYtId})`;
+          let resolvedChannel = 'Unlisted / Direct Link';
+          let resolvedDurationSec = 0;
+          try {
+            const streamRes = await fetchApiWithEdgeFallback(
+              `/api/yt?action=streams&v=${encodeURIComponent(directYtId)}`,
+              { signal: controller.signal },
+            );
+            if (streamRes.ok) {
+              const streamJson = (await streamRes.json()) as Record<string, unknown>;
+              if (typeof streamJson.title === 'string' && streamJson.title.trim()) {
+                resolvedTitle = streamJson.title.trim();
+              }
+              if (typeof streamJson.channel === 'string' && streamJson.channel.trim()) {
+                resolvedChannel = streamJson.channel.trim();
+              }
+              if (typeof streamJson.durationSec === 'number' && streamJson.durationSec > 0) {
+                resolvedDurationSec = streamJson.durationSec;
+              }
+            }
+          } catch {
+            // fallback to oEmbed metadata below
+          }
+          if (resolvedTitle.startsWith('YouTube Video (')) {
+            try {
+              const oembedRes = await fetch(
+                `https://www.youtube.com/oembed?url=${encodeURIComponent(
+                  `https://www.youtube.com/watch?v=${directYtId}`,
+                )}&format=json`,
+                { signal: controller.signal },
+              );
+              if (oembedRes.ok) {
+                const oembedJson = (await oembedRes.json()) as {
+                  title?: string;
+                  author_name?: string;
+                };
+                if (oembedJson.title?.trim()) resolvedTitle = oembedJson.title.trim();
+                if (oembedJson.author_name?.trim()) resolvedChannel = oembedJson.author_name.trim();
+              }
+            } catch {
+              // keep ID fallback
+            }
+          }
+          exactItem = {
+            id: directYtId,
+            title: resolvedTitle,
+            channel: resolvedChannel,
+            thumbnailUrl: `https://i.ytimg.com/vi/${directYtId}/hqdefault.jpg`,
+            durationSec: resolvedDurationSec,
+            durationText: resolvedDurationSec > 0 ? `${Math.floor(resolvedDurationSec / 60)}:${String(resolvedDurationSec % 60).padStart(2, '0')}` : '',
+            viewsText: 'Unlisted / Direct',
+            viewsCount: 0,
+            uploadedTimestamp: Date.now(),
+            source: 'YOUTUBE',
+          };
+          seen.add(exactItem.id);
+          strictlyCompliant = [exactItem, ...strictlyCompliant];
+        }
+        resolvedDirectControl = exactItem;
+      }
+      setUnlistedDirectItem(resolvedDirectControl);
       const nextCont = typeof data.continuation === 'string' ? data.continuation.trim() : '';
       const nextHasMore = Boolean(data.hasMore ?? (strictlyCompliant.length >= 4));
       tracker.seenIds = seen;
@@ -4185,6 +4127,21 @@ export default function App() {
         body: JSON.stringify({ targetLang: lang, title: media.title, cues: captions }),
       });
       const txData = await txRes.json();
+      if (!txRes.ok || txData.translationFailed) {
+        setAutoDub((prev) => ({
+          ...prev,
+          lang,
+          isLoading: false,
+          isSyncedCaptions: false,
+          cues: [],
+          muteOriginal: false,
+          statusText: '',
+          errorText:
+            String(txData.error || '') ||
+            'Translation providers are temporarily rate-limited. Try again shortly.',
+        }));
+        return;
+      }
       const rawCues = Array.isArray(txData.cues) ? txData.cues : [];
       const cues = rawCues.map((c: { startSec: number; endSec: number; originalText?: string; dubbedText?: string }, idx: number) => ({
         startSec: Number(c.startSec) || 0,
@@ -4210,6 +4167,9 @@ export default function App() {
         }));
         return;
       }
+      const translatedCount =
+        typeof txData.translatedCount === 'number' ? txData.translatedCount : cues.length;
+      const providerLabel = String(txData.provider || '').trim();
       setAutoDub((prev) => ({
         ...prev,
         lang,
@@ -4218,7 +4178,7 @@ export default function App() {
         cues,
         muteOriginal: true,
         voiceGender: preferredGender,
-        statusText: `Auto Dub active • Original muted • ${cues.length} synced lines`,
+        statusText: `Auto Dub active • ${translatedCount}/${cues.length} lines${providerLabel ? ` (${providerLabel})` : ''}`,
         errorText: '',
       }));
     } catch {
@@ -5152,7 +5112,7 @@ export default function App() {
       } else {
         const cached =
           streamCacheRef.current.get(cacheKey) || streamCacheRef.current.get(`${cleanId}:all`);
-        if (cached && now - cached.at < 120_000) {
+        if (cached && now - cached.at < 900_000) {
           return cached.data;
         }
         const existing = inflightStreamRef.current.get(cacheKey);
@@ -5185,7 +5145,7 @@ export default function App() {
             Boolean(json.streamUrl) ||
             Boolean(json.audioUrl);
           if (hasStreams) {
-            if (streamCacheRef.current.size >= 40) {
+            if (streamCacheRef.current.size >= 64) {
               const oldestKey = streamCacheRef.current.keys().next().value;
               if (oldestKey) streamCacheRef.current.delete(oldestKey);
             }
@@ -5980,7 +5940,9 @@ export default function App() {
       const [next, ...rest] = upNextQueue;
       setUpNextQueue(rest);
       playMedia(next);
+      return;
     }
+    setStatusBanner('Video finished — tap Next, scroll down to browse, or search another video.');
   };
 
   bgEndedHandlerRef.current = () => {
@@ -6011,9 +5973,10 @@ export default function App() {
   };
 
   const handleRetryDirectStream = async (item: MediaItem, resumeSec = 0) => {
-    setStatusBanner(`Probing healthy mirrors for ${item.title}…`);
+    setStatusBanner(`Connecting fast MP4 stream for ${item.title}…`);
     try {
-      let data = await resolveStreamsFast(item.id, 14000, true, 'unblock');
+      // Cache-first resolution: reuse background pre-warmed streams immediately instead of waiting on a fresh 14s unblock fetch
+      let data = await resolveStreamsFast(item.id, 7500, false, 'all');
       const extractCandidates = (payload: Record<string, unknown>): StreamCandidate[] => {
         const rawVideoCandidates = (Array.isArray(payload.videoCandidates)
           ? payload.videoCandidates
@@ -6032,14 +5995,14 @@ export default function App() {
       let probed = await webStreamHealthMonitor.selectHealthyCandidate(rawChosen, apiBase, {
         config: cloudflareConfig,
         maxProbes: 4,
-        timeoutMs: 3200,
+        timeoutMs: 2600,
         onStatus: setMirrorProbeStatus,
       });
 
-      // Automatic failover to rotated healthy mirrors on HTTP 429 or stream error
-      if (probed.needsMirrorRotation) {
-        setStatusBanner(`Mirror rate-limited — rotating to backup mirrors for ${item.title}…`);
-        data = await resolveStreamsFast(item.id, 14000, true, 'unblock', {
+      // Automatic failover to fresh rotated healthy mirrors if cache missed, expired, or hit HTTP 403/429
+      if (!rawChosen.length || probed.needsMirrorRotation) {
+        setStatusBanner(`Rotating to backup mirrors for ${item.title}…`);
+        data = await resolveStreamsFast(item.id, 9500, true, 'unblock', {
           rotate: true,
           excludeHosts: probed.failedHosts,
         });
@@ -6049,7 +6012,7 @@ export default function App() {
           probed = await webStreamHealthMonitor.selectHealthyCandidate(rotatedChosen, apiBase, {
             config: cloudflareConfig,
             maxProbes: 4,
-            timeoutMs: 3200,
+            timeoutMs: 2600,
             onStatus: setMirrorProbeStatus,
           });
         }
@@ -6096,12 +6059,8 @@ export default function App() {
             ? `Direct MP4 active${edgeSuffix} — Live Face Blur auto-detecting!`
             : `Playing via Direct Unblocked Stream${edgeSuffix}.`,
         );
-      } else if (data.audioUrl || (Array.isArray(data.audioCandidates) && data.audioCandidates.length > 0)) {
-        setStatusBanner('Video embed restricted — seamlessly playing ad-free Audio Mode.');
-        setPlaybackMode('MP3');
-        void startMp3AudioEngine(item, false, resumeSec);
       } else {
-        setStatusBanner('Stream temporarily busy — retrying via healthy mirror.');
+        setStatusBanner('MP4 video stream temporarily busy — retrying via backup mirror.');
       }
     } catch {
       setStatusBanner('Could not resolve direct stream right now. Please tap Retry.');
@@ -7326,7 +7285,9 @@ export default function App() {
       await refreshOfflineLibrary();
 
       const finalFileName = `${safeTitle}.${record.extension || (format === 'mp3' ? 'm4a' : 'mp4')}`;
-      if (safety.downloadDestination === 'GALLERY_FILES') {
+      const effectiveDestination =
+        taskSnapshot.destinationOverride ?? safety.downloadDestination;
+      if (effectiveDestination === 'GALLERY_FILES') {
         if (window.venomElectron?.saveOfflineFile) {
           const bytes = new Uint8Array(await record.blob.arrayBuffer());
           await window.venomElectron.saveOfflineFile(finalFileName, bytes);
@@ -7517,7 +7478,11 @@ export default function App() {
     void clearCompletedPersistedDownloads(next.map((t) => t.taskId));
   }, []);
 
-  const handleDownload = async (item: MediaItem, format: 'mp4' | 'mp3') => {
+  const handleDownload = async (
+    item: MediaItem,
+    format: 'mp4' | 'mp3',
+    destinationOverride?: DownloadDestination,
+  ) => {
     const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
       window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
     ];
@@ -7557,12 +7522,16 @@ export default function App() {
       item,
       format,
       qualityLabel: qualityTag,
+      destinationOverride,
       status: 'QUEUED',
       progressPercent: 0,
       downloadedBytes: 0,
       totalBytes: 0,
       speedBytesPerSec: 0,
-      statusMessage: 'Added to download queue',
+      statusMessage:
+        destinationOverride === 'GALLERY_FILES'
+          ? 'Queued for Gallery / Device Save'
+          : 'Added to download queue',
       completedMedia: null,
       createdAtMs: Date.now(),
     };
@@ -7571,7 +7540,9 @@ export default function App() {
     setDownloadQueue(nextQueue);
     persistDownloadTaskToDb(newTask, false);
     setStatusBanner(
-      `Queued ${format.toUpperCase()} (${qualityTag}) — ${item.title.slice(0, 32)}`,
+      destinationOverride === 'GALLERY_FILES'
+        ? `Saving ${format.toUpperCase()} (${qualityTag}) to Gallery — ${item.title.slice(0, 32)}`
+        : `Queued ${format.toUpperCase()} (${qualityTag}) — ${item.title.slice(0, 32)}`,
     );
     pumpDownloadQueue();
   };
@@ -7661,8 +7632,55 @@ export default function App() {
     playMediaRef.current(item, preferredMode);
   }, []);
 
-  // Worker 4: Silent Background Feed Pre-Warmer & Pre-Display Forensic Movie Justification
+  // Worker 4: Silent Background Feed Pre-Warmer, 128KB MP4 Head Pre-Bufferer & Forensic Movie Justification
   const prewarmedFeedIdsRef = useRef<Set<string>>(new Set());
+  const prebufferedHeadIdsRef = useRef<Set<string>>(new Set());
+  const prebufferMp4Head = useCallback(
+    async (videoId: string, payload: Record<string, unknown>) => {
+      if (!videoId || prebufferedHeadIdsRef.current.has(videoId)) return;
+      const net = detectNetworkProfile();
+      if (net.saveData || net.isSlowNetwork) return;
+      const rawCands = (Array.isArray(payload.videoCandidates)
+        ? payload.videoCandidates
+        : []) as StreamCandidate[];
+      const progressiveList = rawCands.filter((c) => c?.url && !isHlsStream(c.url, c.mimeType));
+      if (!progressiveList.length) return;
+      prebufferedHeadIdsRef.current.add(videoId);
+      try {
+        // Pre-verify mirror health on the exact active Edge/Origin proxy route used by handleRetryDirectStream
+        const probed = await webStreamHealthMonitor.selectHealthyCandidate(
+          progressiveList.slice(0, 2),
+          apiBase,
+          {
+            config: cloudflareConfig,
+            maxProbes: 2,
+            timeoutMs: 2200,
+          },
+        );
+        const targetProxyUrl = probed.selectedProxyUrl;
+        if (!targetProxyUrl) return;
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 3000);
+        try {
+          const res = await fetch(targetProxyUrl, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-65535' },
+            signal: ctrl.signal,
+          });
+          if (res.ok) {
+            // Drain body so HTTP/Edge caches commit the warmed 64KB slice instead of aborting
+            await res.arrayBuffer();
+          }
+        } finally {
+          window.clearTimeout(timer);
+        }
+      } catch {
+        // silent background edge warm-up
+      }
+    },
+    [apiBase, cloudflareConfig],
+  );
+
   useEffect(() => {
     if (!filteredFeed.length) return;
     // Decode top 8 video thumbnails immediately in background so cards render cleanly
@@ -7670,7 +7688,7 @@ export default function App() {
 
     let cancelled = false;
     const net = detectNetworkProfile();
-    // Pre-resolve streams for top 3 visible videos so tapping starts playback near-instantly
+    // Pre-resolve streams for top visible videos in background so tapping starts playback near-instantly
     const streamPrewarmTargets = filteredFeed
       .filter(
         (it) =>
@@ -7678,15 +7696,20 @@ export default function App() {
           /^[a-zA-Z0-9_-]{11}$/.test(it.id) &&
           !prewarmedFeedIdsRef.current.has(it.id),
       )
-      .slice(0, net.isSlowNetwork ? 2 : 4);
+      .slice(0, net.isSlowNetwork ? 3 : 6);
 
     if (streamPrewarmTargets.length > 0) {
       for (const it of streamPrewarmTargets) prewarmedFeedIdsRef.current.add(it.id);
       const timer = window.setTimeout(() => {
         void Promise.allSettled(
-          streamPrewarmTargets.map((it) => resolveStreamsFast(it.id, 8000, false, 'all')),
+          streamPrewarmTargets.map(async (it, idx) => {
+            const payload = await resolveStreamsFast(it.id, 6500, false, 'all');
+            if (!cancelled && idx < 2) {
+              await prebufferMp4Head(it.id, payload);
+            }
+          }),
         );
-      }, 600);
+      }, 350);
 
       // Silently pre-audit newly discovered movies/natoks in background (72h cache)
       const movieAuditTargets = filteredFeed
@@ -7713,7 +7736,50 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [filteredFeed, movieVerifications, resolveStreamsFast, verifyMovieCardWeb, verifyingMovieIds]);
+  }, [filteredFeed, movieVerifications, prebufferMp4Head, resolveStreamsFast, verifyMovieCardWeb, verifyingMovieIds]);
+
+  // Worker 4b: Pre-warm & pre-buffer next 2 upcoming queue/feed videos while watching so Next/autoplay is instant
+  useEffect(() => {
+    if (!currentMedia) return;
+    const net = detectNetworkProfile();
+    if (net.saveData) return;
+    const activeIdx = filteredFeed.findIndex((it) => it.id === currentMedia.id);
+    const upcomingPool = [
+      ...upNextQueue.filter((it) => it.id !== currentMedia.id),
+      ...(activeIdx >= 0 ? filteredFeed.slice(activeIdx + 1, activeIdx + 4) : filteredFeed.slice(0, 3)),
+    ];
+    const targets: MediaItem[] = [];
+    const seen = new Set<string>([currentMedia.id]);
+    for (const cand of upcomingPool) {
+      if (targets.length >= (net.isSlowNetwork ? 1 : 2)) break;
+      if (
+        cand.source === 'YOUTUBE' &&
+        /^[a-zA-Z0-9_-]{11}$/.test(cand.id) &&
+        !seen.has(cand.id) &&
+        !prewarmedFeedIdsRef.current.has(cand.id)
+      ) {
+        seen.add(cand.id);
+        targets.push(cand);
+      }
+    }
+    if (!targets.length) return;
+    for (const it of targets) prewarmedFeedIdsRef.current.add(it.id);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void Promise.allSettled(
+        targets.map(async (it, idx) => {
+          const payload = await resolveStreamsFast(it.id, 6500, false, 'all');
+          if (!cancelled && idx === 0) {
+            await prebufferMp4Head(it.id, payload);
+          }
+        }),
+      );
+    }, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentMedia, filteredFeed, upNextQueue, prebufferMp4Head, resolveStreamsFast]);
 
   // Worker 5: Wi-Fi Smart Playback Backup Engine
   // While watching a YouTube video on Wi-Fi, silently backs up a local copy in IndexedDB
@@ -7998,29 +8064,7 @@ export default function App() {
           )}
           <strong style={{ color: 'var(--primary)', fontSize: 19 }}>Update Required</strong>
           <div style={{ fontSize: 13, color: '#a1a1b5', lineHeight: 1.55 }}>
-            Your installed version (v{CURRENT_APP_VERSION}) is older than the minimum required version (v{minSupportedVer}). Please install the latest official release to continue.
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 6 }}>
-            <button
-              className="icon-btn primary"
-              onClick={() =>
-                handleDownloadInstallerUrl(
-                  appUpdate.manifest?.exeUrl || adminConfig.exeDownloadUrl || DEFAULT_EXE_DOWNLOAD_URL,
-                )
-              }
-            >
-              <Monitor size={14} /> Download EXE
-            </button>
-            <button
-              className="icon-btn"
-              onClick={() =>
-                handleDownloadInstallerUrl(
-                  appUpdate.manifest?.apkUrl || adminConfig.apkDownloadUrl || DEFAULT_APK_DOWNLOAD_URL,
-                )
-              }
-            >
-              <Smartphone size={14} /> Download APK
-            </button>
+            Your installed version (v{CURRENT_APP_VERSION}) is older than the minimum required version (v{minSupportedVer}). Please refresh or contact {adminConfig.promoTeamName} to continue.
           </div>
           <span
             style={{ fontSize: 11, opacity: 0.35, cursor: 'default', marginTop: 12, userSelect: 'none' }}
@@ -8143,7 +8187,6 @@ export default function App() {
       setSearchOriginalQuery('');
       setSearchSuggestions([]);
       setIsSearchActive(false);
-      setShowFilters(false);
       setDurationFilter('ALL');
       setSearchSort('MOST_RELEVANT');
       handleSelectZoneChip('explore');
@@ -8174,13 +8217,11 @@ export default function App() {
               className="icon-btn slide-menu-dots-btn"
               style={{ position: 'relative' }}
               onClick={() => setDrawerOpen(true)}
-              aria-label={appUpdate.isUpdateAvailable ? 'Open slide menu (update available)' : 'Open slide menu'}
-              title="Slide Menu (⋮)"
+              aria-label="Open Control Panel"
+              title="All Controls, Filters & Tabs"
             >
               <MoreVertical size={18} />
-              {adminConfig.features.updateChecker && appUpdate.isUpdateAvailable && (
-                <span className="menu-update-dot" aria-hidden="true" />
-              )}
+              {activeFilterCount > 0 && <span className="menu-update-dot" aria-hidden="true" />}
             </button>
           )}
           {safety.showTopBarLogo !== false && activeLogoSrc && (
@@ -8234,7 +8275,6 @@ export default function App() {
                         setSearchOriginalQuery('');
                         setSearchSuggestions([]);
                         setIsSearchActive(false);
-                        setShowFilters(false);
                         setDurationFilter('ALL');
                         setSearchSort('MOST_RELEVANT');
                         loadZoneFeed(activeZoneId);
@@ -8357,7 +8397,6 @@ export default function App() {
               type="button"
               className="icon-btn topbar-ai-btn"
               onClick={() => {
-                setTopbarMenuOpen(false);
                 setFullScreenAiOpen(true);
               }}
               title="Full-Screen AI Bot Studio (Photo • Video • Unlimited)"
@@ -8366,284 +8405,8 @@ export default function App() {
               <Sparkles size={16} />
             </button>
           )}
-          <div className="topbar-overflow-wrap" ref={topbarMenuRef}>
-            <button
-              type="button"
-              className={`icon-btn topbar-dots-btn ${topbarMenuOpen || showFilters ? 'active' : ''}`}
-              style={{ position: 'relative' }}
-              onClick={() => setTopbarMenuOpen((v) => !v)}
-              title="More Controls (⋮)"
-              aria-label="More options menu"
-              aria-expanded={topbarMenuOpen}
-            >
-              <MoreVertical size={18} />
-              {activeFilterCount > 0 && (
-                <span className="filter-badge-count" aria-hidden="true">
-                  {activeFilterCount}
-                </span>
-              )}
-            </button>
-            {topbarMenuOpen && (
-              <div className="topbar-overflow-dropdown" role="menu" aria-label="Advanced Top Bar Menu">
-                {adminConfig.features.aiAssistant && (
-                  <button
-                    type="button"
-                    className="topbar-menu-item highlight"
-                    role="menuitem"
-                    onClick={() => {
-                      setTopbarMenuOpen(false);
-                      setFullScreenAiOpen(true);
-                    }}
-                  >
-                    <Sparkles size={15} />
-                    <span>Full-Screen AI Studio (Unlimited)</span>
-                  </button>
-                )}
-                {adminConfig.features.search && (
-                  <button
-                    type="button"
-                    className="topbar-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setTopbarMenuOpen(false);
-                      setShowFilters((v) => !v);
-                    }}
-                  >
-                    <Filter size={15} />
-                    <span>
-                      {showFilters ? 'Hide Search & Country Filters' : 'Search & Country Filters'}
-                      {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setTopbarMenuOpen(false);
-                    handleUpdateSafety((s) => ({
-                      ...s,
-                      showTopBarLogo: s.showTopBarLogo === false ? true : false,
-                    }));
-                  }}
-                >
-                  {safety.showTopBarLogo === false ? <Eye size={15} /> : <EyeOff size={15} />}
-                  <span>
-                    {safety.showTopBarLogo === false ? 'Show Top-Bar Logo' : 'Remove Top-Bar Logo'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    const order: Array<SafetySettings['themeMode']> = ['OLED', 'AMOLED', 'Cinema'];
-                    const next = order[(order.indexOf(safety.themeMode) + 1) % order.length];
-                    handleUpdateSafety((s) => ({ ...s, themeMode: next }));
-                  }}
-                >
-                  <Palette size={15} />
-                  <span>Theme: {safety.themeMode}</span>
-                </button>
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    const order: FaceBlurMode[] = ['OFF', 'WOMEN_FACES', 'MEN_FACES', 'ALL_FACES', 'FULL_BLUR'];
-                    const next = order[(order.indexOf(safety.faceBlurMode) + 1) % order.length];
-                    handleUpdateSafety((s) => ({ ...s, faceBlurMode: next }));
-                  }}
-                >
-                  <ShieldCheck size={15} />
-                  <span>Face Blur: {safety.faceBlurMode}</span>
-                </button>
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setTopbarMenuOpen(false);
-                    handleUpdateSafety((s) => ({ ...s, islamicMode: !s.islamicMode }));
-                  }}
-                >
-                  <Star size={15} />
-                  <span>Islamic Mode: {safety.islamicMode ? 'ON' : 'OFF'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setTopbarMenuOpen(false);
-                    handleUpdateSafety((s) => ({ ...s, kidsZone: !s.kidsZone }));
-                  }}
-                >
-                  <ShieldCheck size={15} />
-                  <span>Kids Zone: {safety.kidsZone ? 'ON' : 'OFF'}</span>
-                </button>
-                {adminConfig.features.updateChecker && (
-                  <button
-                    type="button"
-                    className="topbar-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setTopbarMenuOpen(false);
-                      void checkForUpdates(true);
-                    }}
-                  >
-                    <RefreshCw size={15} />
-                    <span>
-                      {appUpdate.isUpdateAvailable
-                        ? `Update Ready (v${appUpdate.manifest?.version || 'new'})`
-                        : 'Check App Updates'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="topbar-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setTopbarMenuOpen(false);
-                    setDrawerOpen(true);
-                  }}
-                >
-                  <MoreVertical size={15} />
-                  <span>Open Slide Menu</span>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
-
-        {adminConfig.features.search && showFilters && (
-          <SearchFilterPanel
-            durationFilter={durationFilter}
-            searchSort={searchSort}
-            verifiedOnly={Boolean(safety.verifiedOnly)}
-            countryFilter={safety.countryFilter || 'ALL'}
-            language={language}
-            activeFilterCount={activeFilterCount}
-            onSelectDuration={handleSelectDurationFilter}
-            onSelectSort={handleSelectSortOption}
-            onToggleVerifiedOnly={(next) =>
-              handleUpdateSafety((s) => ({ ...s, verifiedOnly: next }))
-            }
-            onSelectCountry={(country) =>
-              handleUpdateSafety((s) => ({ ...s, countryFilter: country }))
-            }
-            onSelectLanguage={(lang) => {
-              setLanguage(lang);
-              if (isSearchActive && submittedSearchQuery.trim()) {
-                void runSearch(submittedSearchQuery, searchSort);
-              } else {
-                void loadZoneFeed(activeZoneId, safety, { forceFresh: true });
-              }
-            }}
-            onResetFilters={() => {
-              setDurationFilter('ALL');
-              setSearchSort('MOST_RELEVANT');
-              handleUpdateSafety((s) => ({ ...s, verifiedOnly: false, countryFilter: 'ALL' }));
-            }}
-          />
-        )}
       </header>
-
-      {adminConfig.features.updateChecker &&
-        appUpdate.isUpdateAvailable &&
-        !appUpdate.bannerDismissed &&
-        appUpdate.manifest && (
-          <aside
-            className="update-toast-banner"
-            role="status"
-            aria-live="polite"
-            aria-label={`Update version ${appUpdate.manifest.version} available`}
-          >
-            <div className="update-toast-header">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="update-toast-pill">
-                    <Download size={11} /> v{appUpdate.manifest.version} Available
-                  </span>
-                  <span className="card-meta">Installed v{appUpdate.currentVersion}</span>
-                </div>
-                <div className="update-toast-note">
-                  {appUpdate.manifest.releaseNotes[0] ||
-                    'A newer official release is ready to install.'}
-                </div>
-              </div>
-              {!appUpdate.manifest.mandatory && (
-                <button
-                  className="mini-btn"
-                  aria-label="Dismiss update notification"
-                  title="Dismiss for this version"
-                  onClick={() => {
-                    if (appUpdate.manifest?.version) {
-                      saveDismissedUpdateVersion(appUpdate.manifest.version);
-                    }
-                    setAppUpdate((prev) => ({ ...prev, bannerDismissed: true }));
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <div className="update-toast-actions">
-              {preferredPlatform === 'android' ? (
-                <>
-                  <button
-                    className="mini-btn play"
-                    onClick={() =>
-                      handleDownloadInstallerUrl(
-                        appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
-                      )
-                    }
-                  >
-                    <Smartphone size={12} /> Get APK
-                  </button>
-                  <button
-                    className="mini-btn"
-                    onClick={() =>
-                      handleDownloadInstallerUrl(
-                        appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
-                      )
-                    }
-                  >
-                    <Monitor size={12} /> EXE
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    className="mini-btn play"
-                    onClick={() =>
-                      handleDownloadInstallerUrl(
-                        appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
-                      )
-                    }
-                  >
-                    <Monitor size={12} /> Get EXE
-                  </button>
-                  <button
-                    className="mini-btn"
-                    onClick={() =>
-                      handleDownloadInstallerUrl(
-                        appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
-                      )
-                    }
-                  >
-                    <Smartphone size={12} /> APK
-                  </button>
-                </>
-              )}
-              <button className="mini-btn" onClick={() => setShowUpdateModal(true)}>
-                What&apos;s New
-              </button>
-            </div>
-          </aside>
-        )}
 
       <main className="main-container">
         {isSearchActive && searchCorrectedQuery && (
@@ -8974,39 +8737,8 @@ export default function App() {
 
         {activeTab === 'EXPLORE' && (
           <>
-            {adminConfig.showWelcomeBanner && !welcomeDismissed && !currentMedia && (
-              <div className="welcome-cyber-card">
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 14 }}>Welcome to {adminConfig.appDisplayName}</strong>
-                    <span className="cyber-team-pill">{adminConfig.promoTeamName}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
-                    {adminConfig.welcomeMessage}
-                  </div>
-                </div>
-                <button
-                  className="mini-btn"
-                  aria-label="Dismiss welcome message"
-                  onClick={() => {
-                    setWelcomeDismissed(true);
-                    window.localStorage.setItem('tricka4if_welcome_dismissed', '1');
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
             {adminConfig.features.zones && (
-              <div className="feed-controls-bar">
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <ZoneChipBar
-                    activeZoneId={activeZoneId}
-                    isSearchActive={isSearchActive}
-                    onSelectZone={handleSelectZoneChip}
-                  />
-                </div>
+              <div className="feed-controls-bar" style={{ justifyContent: 'flex-end' }}>
                 <button
                   type="button"
                   className="mini-btn"
@@ -9061,9 +8793,39 @@ export default function App() {
             )}
 
             {isLoadingFeed ? (
-              <div className="empty-state-card">
-                <div style={{ fontWeight: 700, fontSize: 14 }}>Loading videos…</div>
-                <div className="card-meta">Connecting smoothly…</div>
+              <div role="status" aria-live="polite" aria-label="Fetching fresh streams">
+                <div className="feed-skeleton-status">
+                  <span className="feed-skeleton-dot" aria-hidden="true" />
+                  <span>Fetching fresh streams &amp; pre-warming playback…</span>
+                </div>
+                {!isSearchActive && activeZoneId === 'shorts' ? (
+                  <div className="yt-shorts-grid">
+                    {Array.from({ length: 8 }).map((_, idx) => (
+                      <div key={`short-skel-${idx}`} className="short-skeleton-card skeleton-shimmer">
+                        <div className="video-skeleton-line w-92 skeleton-shimmer" />
+                        <div className="video-skeleton-line w-46 skeleton-shimmer" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="video-grid">
+                    {Array.from({ length: 8 }).map((_, idx) => (
+                      <div key={`vid-skel-${idx}`} className="video-skeleton-card">
+                        <div className="video-skeleton-thumb skeleton-shimmer">
+                          <div className="video-skeleton-duration" />
+                        </div>
+                        <div className="video-skeleton-meta">
+                          <div className="video-skeleton-avatar skeleton-shimmer" />
+                          <div className="video-skeleton-lines">
+                            <div className="video-skeleton-line w-92 skeleton-shimmer" />
+                            <div className="video-skeleton-line w-68 skeleton-shimmer" />
+                            <div className="video-skeleton-line w-46 skeleton-shimmer" />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : feedError || !filteredFeed.length ? (
               <div className="empty-state-card">
@@ -9091,25 +8853,108 @@ export default function App() {
               </div>
             ) : (
               <>
-                {!isSearchActive && activeZoneId === 'new_movies' && (
+                {isSearchActive && unlistedDirectItem && (
                   <div
+                    data-testid="unlisted-video-direct-card"
                     style={{
-                      margin: '0 0 12px',
-                      padding: '9px 14px',
-                      borderRadius: 12,
-                      background: 'rgba(56, 189, 248, 0.12)',
-                      border: '1px solid rgba(56, 189, 248, 0.28)',
-                      color: '#e0f2fe',
-                      fontSize: 12.5,
+                      margin: '0 0 14px',
+                      padding: '12px 14px',
+                      borderRadius: 14,
+                      background: 'rgba(15, 23, 42, 0.85)',
+                      border: '1px solid rgba(56, 189, 248, 0.45)',
                       display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
+                      flexDirection: 'column',
+                      gap: 10,
                     }}
                   >
-                    <Sparkles size={15} style={{ color: '#38bdf8', flexShrink: 0 }} />
-                    <span>
-                      <strong>New Movies &amp; Natok</strong> • Auto-shifted newest uploads with AI Real/Fake Title Detection, Thumbnail Check &amp; Viewer Comment Analysis
-                    </span>
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                      <img
+                        src={
+                          unlistedDirectItem.thumbnailUrl ||
+                          `https://i.ytimg.com/vi/${unlistedDirectItem.id}/hqdefault.jpg`
+                        }
+                        alt={unlistedDirectItem.title}
+                        style={{
+                          width: 108,
+                          height: 62,
+                          objectFit: 'cover',
+                          borderRadius: 8,
+                          flexShrink: 0,
+                          background: '#000',
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            letterSpacing: '0.06em',
+                            color: '#38bdf8',
+                            marginBottom: 2,
+                          }}
+                        >
+                          UNLISTED / DIRECT VIDEO
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 14,
+                            fontWeight: 700,
+                            color: '#f8fafc',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {unlistedDirectItem.title}
+                        </div>
+                        <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                          {unlistedDirectItem.channel}
+                          {unlistedDirectItem.durationText ? ` • ${unlistedDirectItem.durationText}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {adminConfig.features.mp4Mode && (
+                        <button
+                          type="button"
+                          className="icon-btn primary"
+                          data-testid="unlisted-play-mp4-btn"
+                          onClick={() => playMedia(unlistedDirectItem, 'MP4')}
+                        >
+                          <Play size={14} /> Play MP4
+                        </button>
+                      )}
+                      {adminConfig.features.mp3Mode && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          data-testid="unlisted-play-mp3-btn"
+                          onClick={() => playMedia(unlistedDirectItem, 'MP3')}
+                        >
+                          <Music size={14} /> Play MP3
+                        </button>
+                      )}
+                      {adminConfig.features.downloads && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            data-testid="unlisted-gallery-mp4-btn"
+                            onClick={() => void handleDownload(unlistedDirectItem, 'mp4', 'GALLERY_FILES')}
+                          >
+                            <Download size={14} /> Gallery MP4
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            data-testid="unlisted-gallery-mp3-btn"
+                            onClick={() => void handleDownload(unlistedDirectItem, 'mp3', 'GALLERY_FILES')}
+                          >
+                            <Music size={14} /> Gallery MP3
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
                 <VideoGrid
@@ -9119,7 +8964,7 @@ export default function App() {
                   offlineMediaIds={offlineAvailableIdSet}
                   features={videoGridFeatures}
                   isShortsOnlyMode={!isSearchActive && activeZoneId === 'shorts'}
-                  isNewMoviesTab={!isSearchActive && activeZoneId === 'new_movies'}
+                  isNewMoviesTab={!isSearchActive && activeZoneId === 'movie_zone'}
                   movieVerifications={movieVerifications}
                   verifyingMovieIds={verifyingMovieIds}
                   onVerifyMovie={(item) => void verifyMovieCardWeb(item, false)}
@@ -9151,6 +8996,38 @@ export default function App() {
                     }
                   }}
                 />
+                {isLoadingMoreFeed && (
+                  <div className="video-skeleton-more-wrap" aria-hidden="true">
+                    {!isSearchActive && activeZoneId === 'shorts' ? (
+                      <div className="yt-shorts-grid">
+                        {Array.from({ length: 4 }).map((_, idx) => (
+                          <div key={`short-more-skel-${idx}`} className="short-skeleton-card skeleton-shimmer">
+                            <div className="video-skeleton-line w-92 skeleton-shimmer" />
+                            <div className="video-skeleton-line w-46 skeleton-shimmer" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="video-grid">
+                        {Array.from({ length: 4 }).map((_, idx) => (
+                          <div key={`vid-more-skel-${idx}`} className="video-skeleton-card">
+                            <div className="video-skeleton-thumb skeleton-shimmer">
+                              <div className="video-skeleton-duration" />
+                            </div>
+                            <div className="video-skeleton-meta">
+                              <div className="video-skeleton-avatar skeleton-shimmer" />
+                              <div className="video-skeleton-lines">
+                                <div className="video-skeleton-line w-92 skeleton-shimmer" />
+                                <div className="video-skeleton-line w-68 skeleton-shimmer" />
+                                <div className="video-skeleton-line w-46 skeleton-shimmer" />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div
                   key={`sentinel-${feedSessionId}`}
                   ref={setFeedSentinelRef}
@@ -9159,7 +9036,7 @@ export default function App() {
                   data-has-continuation={feedContinuation ? '1' : '0'}
                 >
                   {isLoadingMoreFeed ? (
-                    <span className="card-meta">Loading more fresh YouTube videos…</span>
+                    <span className="card-meta">Fetching more streams…</span>
                   ) : feedHasMore ? (
                     <button
                       type="button"
@@ -9924,12 +9801,12 @@ export default function App() {
           </div>
         )}
 
-      <nav className="bottom-nav">
+      <nav className="bottom-nav dashboard-nav" aria-label="Main dashboard navigation">
         <button
           className={`icon-btn ${activeTab === 'EXPLORE' ? 'primary' : ''}`}
           onClick={() => setActiveTab('EXPLORE')}
         >
-          <Compass size={16} /> {t(language, 'explore')}
+          <Compass size={16} /> <span>{t(language, 'explore')}</span>
         </button>
         <button
           className={`icon-btn ${activeTab === LATEST_MOVIES ? 'primary' : ''}`}
@@ -9939,14 +9816,14 @@ export default function App() {
           }}
           aria-label="Open Latest Movies tab"
         >
-          <Film size={16} /> Latest{latestMoviesFeed.length > 0 ? ` (${latestMoviesFeed.length})` : ''}
+          <Film size={16} /> <span>Latest{latestMoviesFeed.length > 0 ? ` (${latestMoviesFeed.length})` : ''}</span>
         </button>
         {adminConfig.features.queue && (
           <button
             className={`icon-btn ${activeTab === 'QUEUE' ? 'primary' : ''}`}
             onClick={() => setActiveTab('QUEUE')}
           >
-            <ListMusic size={16} /> {t(language, 'queue')} ({upNextQueue.length})
+            <ListMusic size={16} /> <span>{t(language, 'queue')} ({upNextQueue.length})</span>
           </button>
         )}
         {adminConfig.features.offlineLibrary && (
@@ -9954,7 +9831,7 @@ export default function App() {
             className={`icon-btn ${activeTab === 'OFFLINE' ? 'primary' : ''}`}
             onClick={() => setActiveTab('OFFLINE')}
           >
-            <HardDrive size={16} /> {t(language, 'offline')} ({offlineRecords.length})
+            <HardDrive size={16} /> <span>{t(language, 'offline')} ({offlineRecords.length})</span>
             {(() => {
               const activeDlCount = downloadQueue.filter(
                 (task) =>
@@ -9970,15 +9847,14 @@ export default function App() {
             })()}
           </button>
         )}
-        {adminConfig.features.aiAssistant && (
-          <button
-            className={`icon-btn ${fullScreenAiOpen ? 'primary' : ''}`}
-            onClick={() => setFullScreenAiOpen(true)}
-            aria-label="Open Full-Screen AI Studio"
-          >
-            <Sparkles size={16} /> AI Studio
-          </button>
-        )}
+        <button
+          type="button"
+          className={`icon-btn desktop-rail-only-btn ${drawerOpen ? 'primary' : ''}`}
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Open Control Panel"
+        >
+          <Sliders size={16} /> <span>Controls</span>
+        </button>
       </nav>
 
       <SlideDrawer
@@ -9991,6 +9867,16 @@ export default function App() {
         aiConfig={aiConfig}
         adminConfig={adminConfig}
         apiBase={apiBase}
+        durationFilter={durationFilter}
+        searchSort={searchSort}
+        activeFilterCount={activeFilterCount}
+        onSelectDuration={handleSelectDurationFilter}
+        onSelectSort={handleSelectSortOption}
+        onResetFilters={() => {
+          setDurationFilter('ALL');
+          setSearchSort('MOST_RELEVANT');
+          handleUpdateSafety((s) => ({ ...s, verifiedOnly: false, countryFilter: 'ALL' }));
+        }}
         onClose={() => setDrawerOpen(false)}
         onSelectZone={(id) => {
           userSwitchedZoneRef.current = true;
@@ -10037,14 +9923,10 @@ export default function App() {
         onDownloadMedia={handleDownload}
         onTogglePriorityChannel={togglePriorityChannel}
         appUpdate={appUpdate}
-        onCheckForUpdates={() => checkForUpdates(true)}
-        onDownloadUpdateUrl={handleDownloadInstallerUrl}
-        onOpenUpdateDetails={() => setShowUpdateModal(true)}
         onOpenHiddenController={() => {
           setControllerStatus('');
           setShowHiddenController(true);
         }}
-        onOpenFullScreenAi={() => setFullScreenAiOpen(true)}
         sleepTimerRemainingSec={sleepTimerRemainingSec}
         sleepTimerEndOfVideo={sleepTimerEndOfVideo}
         onSetSleepTimerMinutes={setSleepTimerMinutes}
@@ -10410,8 +10292,47 @@ export default function App() {
                     >
                       {controllerTab === 'health' && (
                         <AdminHealthPanel
-                          apiBase={apiBase}
+                          apiBase={effectiveApiBase}
                           cloudflareConfig={cloudflareConfig}
+                          firebaseSynced={adminConfig.isSyncedFromFirebase}
+                          failedDownloadsCount={
+                            downloadQueue.filter((t) => t.status === 'FAILED').length
+                          }
+                          stalledDownloadsCount={
+                            downloadQueue.filter(
+                              (t) =>
+                                t.status === 'DOWNLOADING' &&
+                                !activeDownloadTasksRef.current.has(t.taskId),
+                            ).length
+                          }
+                          onRecoverStalledDownloads={() => {
+                            let recovered = 0;
+                            const nextQueue = downloadQueueRef.current.map((t) => {
+                              const isStalled =
+                                t.status === 'DOWNLOADING' &&
+                                !activeDownloadTasksRef.current.has(t.taskId);
+                              if (t.status === 'FAILED' || isStalled) {
+                                recovered += 1;
+                                return {
+                                  ...t,
+                                  status: 'QUEUED' as const,
+                                  statusMessage: 'Auto-recovered — queued…',
+                                };
+                              }
+                              return t;
+                            });
+                            if (recovered > 0) {
+                              downloadQueueRef.current = nextQueue;
+                              setDownloadQueue(nextQueue);
+                              pumpDownloadQueue();
+                            }
+                            return recovered;
+                          }}
+                          onRefreshFirebaseConfig={async () => {
+                            await syncAdminFromFirebase(false);
+                            return true;
+                          }}
+                          onStatusMessage={(msg) => setControllerStatus(msg)}
                           onCloudflareConfigChange={(cfg) => {
                             setCloudflareConfig(cfg);
                             updateAdminConfig((prev) => ({
@@ -10819,44 +10740,6 @@ export default function App() {
 
                 {controllerTab === 'push' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <input
-                      className="field"
-                      value={adminConfig.apkDownloadUrl}
-                      placeholder="APK Download URL (https://...)"
-                      onChange={(e) =>
-                        updateAdminConfig((prev) => ({ ...prev, apkDownloadUrl: e.target.value }))
-                      }
-                    />
-                    <input
-                      className="field"
-                      value={adminConfig.exeDownloadUrl}
-                      placeholder="EXE Download URL (https://...)"
-                      onChange={(e) =>
-                        updateAdminConfig((prev) => ({ ...prev, exeDownloadUrl: e.target.value }))
-                      }
-                    />
-                    <input
-                      className="field"
-                      value={adminConfig.latestVersionLabel}
-                      placeholder="Version Badge (e.g. v2.5.0)"
-                      onChange={(e) =>
-                        updateAdminConfig((prev) => ({
-                          ...prev,
-                          latestVersionLabel: e.target.value,
-                        }))
-                      }
-                    />
-                    <input
-                      className="field"
-                      value={adminConfig.minSupportedVersion}
-                      placeholder="Min Supported Version (optional, e.g. 1.0.0)"
-                      onChange={(e) =>
-                        updateAdminConfig((prev) => ({
-                          ...prev,
-                          minSupportedVersion: e.target.value,
-                        }))
-                      }
-                    />
                     <ToggleSwitch
                       checked={adminConfig.showCustomAnnouncement}
                       onChange={(checked) => {
@@ -11096,91 +10979,6 @@ export default function App() {
                 </div>
               </>
             )}
-          </div>
-        </div>
-      )}
-
-      {showUpdateModal && appUpdate.manifest && (
-        <div
-          className="drawer-backdrop"
-          style={{ alignItems: 'center', justifyContent: 'center' }}
-          onClick={() => setShowUpdateModal(false)}
-        >
-          <div
-            style={{
-              width: 'min(420px, 92vw)',
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-              borderRadius: 16,
-              padding: 18,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>
-                {appUpdate.isUpdateAvailable
-                  ? `Update v${appUpdate.manifest.version} Available`
-                  : `${appUpdate.manifest.appName} v${appUpdate.manifest.version}`}
-              </strong>
-              <button className="mini-btn" onClick={() => setShowUpdateModal(false)}>
-                <X size={13} />
-              </button>
-            </div>
-            <div className="card-meta">
-              Installed: v{appUpdate.currentVersion} • Latest: v{appUpdate.manifest.version}
-              {appUpdate.manifest.releaseDate ? ` • ${appUpdate.manifest.releaseDate}` : ''}
-            </div>
-            {appUpdate.manifest.releaseNotes.length > 0 && (
-              <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
-                {appUpdate.manifest.releaseNotes.map((note, idx) => (
-                  <li key={idx}>{note}</li>
-                ))}
-              </ul>
-            )}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-              <button
-                className="icon-btn primary"
-                onClick={() =>
-                  handleDownloadInstallerUrl(
-                    appUpdate.manifest?.exeUrl || DEFAULT_EXE_DOWNLOAD_URL,
-                  )
-                }
-              >
-                <Monitor size={15} /> Download Windows EXE Installer
-              </button>
-              {appUpdate.manifest.exePortableUrl && (
-                <button
-                  className="icon-btn"
-                  onClick={() =>
-                    handleDownloadInstallerUrl(appUpdate.manifest!.exePortableUrl!)
-                  }
-                >
-                  <Download size={15} /> Download Windows Portable EXE
-                </button>
-              )}
-              <button
-                className="icon-btn"
-                onClick={() =>
-                  handleDownloadInstallerUrl(
-                    appUpdate.manifest?.apkUrl || DEFAULT_APK_DOWNLOAD_URL,
-                  )
-                }
-              >
-                <Smartphone size={15} /> Download Android APK
-              </button>
-              <button
-                className="mini-btn"
-                style={{ justifyContent: 'center' }}
-                disabled={appUpdate.isChecking}
-                onClick={() => checkForUpdates(true)}
-              >
-                <RefreshCw size={12} />{' '}
-                {appUpdate.isChecking ? 'Checking…' : 'Check for Updates'}
-              </button>
-            </div>
           </div>
         </div>
       )}

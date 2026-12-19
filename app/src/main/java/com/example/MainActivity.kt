@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -103,22 +104,17 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -128,7 +124,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -166,6 +161,8 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppUpdateService
+import com.example.firebase.ActivationAccessState
+import com.example.firebase.ActivationRepository
 import com.example.firebase.AdminControllerRepository
 import com.example.firebase.AppControllerConfig
 import com.example.firebase.ClientBanStatus
@@ -182,6 +179,7 @@ import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
 import com.example.security.AntiTamperGuard
 import com.example.util.AppStrings
+import com.example.ui.components.ActivationGateScreen
 import com.example.ui.components.ActiveDownloadMiniBar
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AppBrandLogoBadge
@@ -190,7 +188,6 @@ import com.example.ui.components.CountryRegionFilterDropdown
 import com.example.ui.components.FullScreenAiBotModal
 import com.example.ui.components.HiddenAdminControllerDialog
 import com.example.ui.components.OfflineLibraryPane
-import com.example.ui.components.PersonalAiBotPane
 import com.example.ui.components.PlayerStage
 import com.example.ui.components.SlideDrawerContent
 import com.example.ui.components.UpNextQueuePane
@@ -242,6 +239,8 @@ class MainActivity : ComponentActivity() {
 
         // STEP 0: Anti-Tamper, Anti-MT Manager & Anti-Reverse-Engineering Runtime Shield
         AntiTamperGuard.enforceIntegrity(this)
+        val integrityBase = BuildConfig.CLOUDFLARE_WORKER_URL.trim().ifBlank { "https://trick-a4if.vercel.app" }
+        AntiTamperGuard.verifyIntegrityWithBackendAsync(this, integrityBase)
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
@@ -304,6 +303,11 @@ class MainActivity : ComponentActivity() {
             )
             receiversRegistered = true
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AntiTamperGuard.enforceIntegrity(this)
     }
 
     override fun onDestroy() {
@@ -415,6 +419,11 @@ private fun TrickA4ifTubeApp(
     val aiPrefillDraft by viewModel.aiPrefillDraft.collectAsStateWithLifecycle()
     val dailyAiChatLimit by viewModel.dailyAiChatLimit.collectAsStateWithLifecycle()
     val dailyAiUsedCount by viewModel.dailyAiUsedCount.collectAsStateWithLifecycle()
+    val thermalGuard by viewModel.thermalGuard.collectAsStateWithLifecycle()
+    val deviceHealthAudit by viewModel.deviceHealthAudit.collectAsStateWithLifecycle()
+    val adminLiveDebugReport by viewModel.adminLiveDebugReport.collectAsStateWithLifecycle()
+    val isAdminDebugRunning by viewModel.isAdminDebugRunning.collectAsStateWithLifecycle()
+    val cloudflareRelayState by viewModel.cloudflareRelayState.collectAsStateWithLifecycle()
     val studioState by cloudAiViewModel.studioState.collectAsStateWithLifecycle()
     val cloudChatState by cloudAiViewModel.chatMessagesState.collectAsStateWithLifecycle()
     val cloudCreationsState by cloudAiViewModel.creationsState.collectAsStateWithLifecycle()
@@ -436,10 +445,12 @@ private fun TrickA4ifTubeApp(
             runCatching { auth?.removeAuthStateListener(listener) }
         }
     }
-    var showUpdateDialog by remember { mutableStateOf(false) }
     var showHiddenAdminController by remember { mutableStateOf(false) }
     var announcementDismissed by remember { mutableStateOf(false) }
     val adminControllerRepo = remember(context) { AdminControllerRepository(context.applicationContext) }
+    val activationRepo = remember(context) { ActivationRepository(context.applicationContext) }
+    var activationState by remember { mutableStateOf<ActivationAccessState>(ActivationAccessState.Checking) }
+    var activationCheckTrigger by remember { mutableStateOf(0) }
     var controllerConfig by remember { mutableStateOf(AppControllerConfig()) }
     var clientBanStatus by remember { mutableStateOf(ClientBanStatus()) }
     var banCheckTrigger by remember { mutableStateOf(0) }
@@ -478,22 +489,47 @@ private fun TrickA4ifTubeApp(
     }
 
     LaunchedEffect(isAppInForeground, uiState.activeZoneId) {
-        if (!isAppInForeground || uiState.activeZoneId != "new_movies") return@LaunchedEffect
+        if (!isAppInForeground || uiState.activeZoneId != "movie_zone") return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(60_000L)
-            if (isAppInForeground && uiState.activeZoneId == "new_movies") {
+            if (isAppInForeground && uiState.activeZoneId == "movie_zone") {
                 viewModel.smartRefreshNewMoviesIfStale()
             }
         }
     }
 
-    LaunchedEffect(adminControllerRepo, banCheckTrigger) {
-        val status = adminControllerRepo.checkCurrentClientBan()
-        clientBanStatus = status
-        if (status.isBanned) {
-            viewModel.stopBackgroundPlay()
-            viewModel.closePlayer()
-            showHiddenAdminController = false
+    LaunchedEffect(adminControllerRepo, activationRepo, banCheckTrigger, activationCheckTrigger) {
+        val access = activationRepo.checkStartupAccess(adminControllerRepo)
+        activationState = access
+        when (access) {
+            is ActivationAccessState.BlockedBan -> {
+                clientBanStatus = access.banStatus
+                viewModel.stopBackgroundPlay()
+                viewModel.closePlayer()
+                showHiddenAdminController = false
+            }
+            is ActivationAccessState.RequiresActivation -> {
+                clientBanStatus = ClientBanStatus(ipAddress = access.ipAddress, deviceId = access.deviceId)
+                viewModel.stopBackgroundPlay()
+                viewModel.closePlayer()
+            }
+            is ActivationAccessState.Allowed -> {
+                clientBanStatus = ClientBanStatus(isBanned = false)
+            }
+            ActivationAccessState.Checking -> Unit
+        }
+    }
+
+    // Live instant remote kill/ban lock: stops playback and locks UI the moment Admin bans this device or IP.
+    LaunchedEffect(adminControllerRepo, clientBanStatus.ipAddress) {
+        adminControllerRepo.observeCurrentClientBan(clientBanStatus.ipAddress).collect { liveBan ->
+            if (liveBan.isBanned) {
+                clientBanStatus = liveBan
+                activationState = ActivationAccessState.BlockedBan(liveBan)
+                viewModel.stopBackgroundPlay()
+                viewModel.closePlayer()
+                showHiddenAdminController = false
+            }
         }
     }
 
@@ -502,7 +538,7 @@ private fun TrickA4ifTubeApp(
             controllerConfig = remoteConfig
             if (!appliedRemoteDefaults && remoteConfig.isSyncedFromFirebase) {
                 appliedRemoteDefaults = true
-                if (remoteConfig.defaultPlaybackMode == "MP3" && remoteConfig.features.mp3Mode) {
+                if (remoteConfig.defaultPlaybackMode == "MP3" && remoteConfig.features.mp3Mode && uiState.currentMedia == null) {
                     viewModel.switchPlaybackMode(PlaybackMode.MP3)
                 }
                 if (remoteConfig.defaultZoneId.isNotBlank() && remoteConfig.defaultZoneId != "explore") {
@@ -542,91 +578,7 @@ private fun TrickA4ifTubeApp(
         }
     }
 
-    val updateScope = androidx.compose.runtime.rememberCoroutineScope()
-    val openTrustedUpdateUrl: (String) -> Unit = { rawUrl ->
-        val clean = rawUrl.trim()
-        val isAdminConfiguredHttps = clean.startsWith("https://") &&
-            (clean == controllerConfig.apkDownloadUrl || clean == controllerConfig.exeDownloadUrl)
-        if (isAdminConfiguredHttps || AppUpdateService.isTrustedDownloadUrl(clean)) {
-            val isApkUrl = clean.substringBefore('?').endsWith(".apk", ignoreCase = true)
-            if (isApkUrl) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                    Toast.makeText(
-                        context,
-                        "Allow 'Install unknown apps' for Trick A4if Tube, then tap Update again.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    runCatching {
-                        val settingsIntent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${context.packageName}")
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(settingsIntent)
-                    }
-                } else {
-                    Toast.makeText(context, "Downloading APK update…", Toast.LENGTH_SHORT).show()
-                    updateScope.launch {
-                        val downloadedFile = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val updatesDir = File(
-                                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir,
-                                    "updates"
-                                ).apply { mkdirs() }
-                                val targetFile = File(updatesDir, "trick-a4if-tube-update.apk")
-                                val client = OkHttpClient.Builder().followRedirects(true).build()
-                                val req = Request.Builder().url(clean).build()
-                                client.newCall(req).execute().use { res ->
-                                    if (!res.isSuccessful) error("HTTP ${res.code}")
-                                    val body = res.body ?: error("Empty APK response")
-                                    body.byteStream().use { input ->
-                                        FileOutputStream(targetFile).use { output ->
-                                            input.copyTo(output)
-                                        }
-                                    }
-                                }
-                                targetFile
-                            }.getOrNull()
-                        }
-                        if (downloadedFile != null && downloadedFile.exists() && downloadedFile.length() > 100_000L) {
-                            runCatching {
-                                val apkUri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    downloadedFile
-                                )
-                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(installIntent)
-                            }.onFailure {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
-                                }
-                            }
-                        } else {
-                            Toast.makeText(context, "Opening browser download fallback…", Toast.LENGTH_SHORT).show()
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
-                            }.onFailure {
-                                Toast.makeText(context, "Could not download or open APK link.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                }
-            } else {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
-                    context.startActivity(intent)
-                }.onFailure {
-                    Toast.makeText(context, "Could not open browser for download.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        } else {
-            Toast.makeText(context, "Blocked untrusted download link.", Toast.LENGTH_SHORT).show()
-        }
-    }
+
 
     var pendingBgPlayItem by remember { mutableStateOf<Pair<MediaItem, Long>?>(null) }
     var pendingMp3ModeSwitch by remember { mutableStateOf<Pair<MediaItem, Long>?>(null) }
@@ -714,6 +666,7 @@ private fun TrickA4ifTubeApp(
 
     var isScrollFloatingMini by remember { mutableStateOf(false) }
     var lastAutoFloatAtMs by remember { mutableLongStateOf(0L) }
+    var lastMediaSelectAtMs by remember { mutableLongStateOf(0L) }
     var feedScrollToTopNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(uiState.currentMedia?.id, uiState.playbackMode) {
@@ -722,6 +675,7 @@ private fun TrickA4ifTubeApp(
         }
         isScrollFloatingMini = false
         if (uiState.currentMedia != null) {
+            lastMediaSelectAtMs = SystemClock.elapsedRealtime()
             feedScrollToTopNonce += 1
         }
     }
@@ -740,10 +694,9 @@ private fun TrickA4ifTubeApp(
         }
     }
 
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var showControlPanel by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
-    var showSearchFilters by remember { mutableStateOf(false) }
 
     val importMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -781,8 +734,7 @@ private fun TrickA4ifTubeApp(
     }
 
     val canNavigateBack = !isFullBleedOverlay && (
-        drawerState.isOpen ||
-            showSearchFilters ||
+        showControlPanel ||
             uiState.activeTab != MainTab.EXPLORE ||
             uiState.isSearchActive ||
             uiState.activeZoneId != "explore" ||
@@ -791,15 +743,13 @@ private fun TrickA4ifTubeApp(
 
     val handleTopBackAction: () -> Unit = {
         when {
-            drawerState.isOpen -> scope.launch { drawerState.close() }
-            showSearchFilters -> showSearchFilters = false
+            showControlPanel -> showControlPanel = false
             // Minimize to live Floating Mini-Player instead of closing so playback NEVER stops while checking other videos!
             uiState.currentMedia != null && !isMiniPlayerMode -> {
                 isScrollFloatingMini = false
                 viewModel.setMiniPlayer(true)
             }
             uiState.isSearchActive -> {
-                showSearchFilters = false
                 viewModel.clearSearch()
             }
             uiState.activeTab != MainTab.EXPLORE -> viewModel.selectTab(MainTab.EXPLORE)
@@ -811,66 +761,66 @@ private fun TrickA4ifTubeApp(
         handleTopBackAction()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                SlideDrawerContent(
-                    activeZoneId = uiState.activeZoneId,
-                    customTopicLock = customTopicLock,
-                    safety = safety,
-                    playlists = playlists,
-                    selectedPlaylistId = uiState.selectedPlaylistId,
-                    aiConfig = aiConfig,
-                    aiMessages = uiState.aiMessages,
-                    isAiLoading = uiState.isAiLoading,
-                    aiError = uiState.aiError,
-                    onCloseDrawer = { scope.launch { drawerState.close() } },
-                    onSelectZone = { viewModel.selectZone(it) },
-                    onChangeCustomTopicLock = { viewModel.updateCustomTopicLock(it) },
-                    onUpdateSafety = { viewModel.updateSafety(it) },
-                    onPinSubmit = { viewModel.handlePinSubmit(it) },
-                    onCreatePlaylist = { viewModel.createPlaylist(it) },
-                    onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
-                    onDeletePlaylist = { viewModel.deletePlaylist(it) },
-                    onSelectPlaylist = { viewModel.openPlaylist(it) },
-                    onPlayPlaylistSequentially = { pl, idx -> viewModel.playPlaylistSequentially(pl, idx) },
-                    onPlayPlaylistShuffled = { pl -> viewModel.playPlaylistShuffled(pl) },
-                    onMovePlaylistItem = { pl, idx, dir -> viewModel.movePlaylistItem(pl, idx, dir) },
-                    onRemovePlaylistItem = { viewModel.removeItemFromPlaylist(it) },
-                    sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
-                    sleepTimerEndOfVideo = uiState.sleepTimerEndOfVideo,
-                    onSetSleepTimerMinutes = { viewModel.setSleepTimerMinutes(it) },
-                    onSetSleepTimerEndOfVideo = { viewModel.setSleepTimerEndOfVideo(it) },
-                    onExtendSleepTimer = { viewModel.extendSleepTimerMinutes(it) },
-                    onUpdateAiConfig = { viewModel.updateAiConfig(it) },
-                    onSendAiPrompt = { viewModel.sendAiPrompt(it) },
-                    onCancelAiRequest = { viewModel.cancelAiRequest() },
-                    onPlayMedia = { viewModel.playMedia(it) },
-                    onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
-                    onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
-                    onTogglePriorityChannel = { viewModel.togglePriorityChannel(it) },
-                    controllerConfig = controllerConfig,
-                    customLogoVersion = customLogoVersion,
-                    onTestAiApiKey = { cb -> viewModel.testAiApiKey(cb) },
-                    appUpdateState = appUpdateState,
-                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
-                    onOpenUpdateDownload = openTrustedUpdateUrl,
-                    onOpenUpdateDetails = {
-                        scope.launch { drawerState.close() }
-                        showUpdateDialog = true
-                    },
-                    onOpenHiddenController = {
-                        scope.launch { drawerState.close() }
-                        showHiddenAdminController = true
-                    }
-                )
+    // Fail-closed Activation & Permanent Ban Gate: main feed/player is NEVER composed unless allowed.
+    val isAccessAllowed = activationState is ActivationAccessState.Allowed && !clientBanStatus.isBanned
+    if (!isAccessAllowed && !showHiddenAdminController) {
+        ActivationGateScreen(
+            state = if (clientBanStatus.isBanned) ActivationAccessState.BlockedBan(clientBanStatus) else activationState,
+            controllerConfig = controllerConfig,
+            customLogoVersion = customLogoVersion,
+            activationRepo = activationRepo,
+            adminRepo = adminControllerRepo,
+            onAccessGranted = { allowed ->
+                activationState = allowed
+                clientBanStatus = ClientBanStatus(isBanned = false)
+            },
+            onRetryCheck = {
+                activationState = ActivationAccessState.Checking
+                activationCheckTrigger += 1
+                banCheckTrigger += 1
+            },
+            onOpenAdminPanel = {
+                showHiddenAdminController = true
             }
-        ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        )
+        return
+    }
+
+    if (!isAccessAllowed && showHiddenAdminController) {
+        HiddenAdminControllerDialog(
+            config = controllerConfig,
+            repository = adminControllerRepo,
+            mediaApiClient = viewModel.mediaApiClient,
+            aiAssistantClient = viewModel.freeAiClient,
+            liveDebugReport = adminLiveDebugReport,
+            isDebugRunning = isAdminDebugRunning,
+            onRunLiveDebug = { cfg -> viewModel.runAdminLiveDebugProbe(cfg, adminControllerRepo) },
+            onFixFeatureIssue = { issueId, cfg, onDone -> viewModel.fixAdminFeatureIssue(issueId, cfg, adminControllerRepo, onDone) },
+            onAutoFixAllIssues = { cfg, onDone -> viewModel.autoFixAllAdminFeatureIssues(cfg, adminControllerRepo, onDone) },
+            onFixMirror = { mirrorKey, onDone -> viewModel.fixDegradedMirror(mirrorKey, onDone) },
+            onConfigUpdated = { updated -> controllerConfig = updated },
+            onCustomLogoChanged = { ver -> customLogoVersion = ver },
+            onBanListChanged = {
+                banCheckTrigger += 1
+                activationCheckTrigger += 1
+            },
+            onDismiss = {
+                showHiddenAdminController = false
+                activationCheckTrigger += 1
+            }
+        )
+        return
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isWideScreen = maxWidth >= 720.dp
-                // Cap expanded player to ~50% of screen height so other videos in the feed stay visible & clickable below
-                val maxExpandedPlayerHeightDp = (maxHeight * 0.50f).coerceIn(280.dp, 460.dp)
+                val expandedPlayerBounds = com.example.util.PlayerLayoutUtils.computeExpandedBounds(
+                    viewportWidthDp = maxWidth.value,
+                    viewportHeightDp = maxHeight.value,
+                    isWideScreen = isWideScreen
+                )
+                val maxExpandedPlayerHeightDp = expandedPlayerBounds.maxTotalHeightDp.dp
                 val rawExpandedPlayerHeightDp = if (
                     uiState.currentMedia != null &&
                     !isMiniPlayerMode &&
@@ -917,17 +867,11 @@ private fun TrickA4ifTubeApp(
                                 appDisplayName = controllerConfig.appDisplayName,
                                 showTopBarLogo = safety.showTopBarLogo,
                                 aiEnabled = features.aiAssistant,
-                                themeMode = safety.themeMode,
-                                faceBlurLabel = safety.faceBlurMode.label,
-                                islamicMode = safety.islamicMode,
-                                kidsZone = safety.kidsZone,
                                 searchEnabled = features.search,
                                 searchQuery = uiState.searchQuery,
                                 liveSuggestions = uiState.liveSearchSuggestions,
                                 isFetchingSuggestions = uiState.isFetchingLiveSuggestions,
                                 isExploreTab = uiState.activeTab == MainTab.EXPLORE,
-                                showSearchFilters = showSearchFilters,
-                                hasUpdateAvailable = features.updateChecker && appUpdateState.isUpdateAvailable,
                                 durationFilter = uiState.durationFilter,
                                 searchSort = uiState.searchSort,
                                 countryFilter = safety.countryFilter,
@@ -937,7 +881,6 @@ private fun TrickA4ifTubeApp(
                                 onSearchFocus = { viewModel.refreshCountrySuggestions() },
                                 onSuggestionSelect = { suggestion ->
                                     keyboardController?.hide()
-                                    showSearchFilters = false
                                     viewModel.updateSearchQuery(suggestion)
                                     viewModel.submitSearch()
                                 },
@@ -946,48 +889,25 @@ private fun TrickA4ifTubeApp(
                                 },
                                 onSearchSubmit = {
                                     keyboardController?.hide()
-                                    showSearchFilters = false
                                     viewModel.submitSearch()
                                 },
                                 onVoiceSearch = {
                                     keyboardController?.hide()
-                                    showSearchFilters = false
                                     launchVoiceSearch()
                                 },
                                 onClearSearch = {
-                                    showSearchFilters = false
                                     viewModel.clearSearch()
                                 },
-                                onToggleSearchFilters = { showSearchFilters = !showSearchFilters },
-                                onDurationFilterChange = { viewModel.setDurationFilter(it) },
-                                onSortChange = { viewModel.setSearchSort(it) },
                                 onCountryFilterChange = { viewModel.updateCountryFilter(it) },
-                                onAppLanguageChange = { viewModel.updateAppLanguage(it) },
-                                onToggleVerifiedOnly = { viewModel.toggleVerifiedOnly() },
-                                onResetFilters = { viewModel.resetSearchFilters() },
                                 onOpenFullScreenAi = { viewModel.openFullScreenAi() },
-                                onToggleShowTopBarLogo = { viewModel.toggleShowTopBarLogo() },
-                                onCycleThemeMode = {
-                                    val modes = ThemeMode.entries
-                                    val next = modes[(modes.indexOf(safety.themeMode) + 1) % modes.size]
-                                    viewModel.updateSafety { it.copy(themeMode = next) }
-                                },
-                                onCycleFaceBlur = { viewModel.cycleFaceBlurMode() },
-                                onToggleIslamicMode = {
-                                    viewModel.updateSafety { it.copy(islamicMode = !it.islamicMode) }
-                                },
-                                onToggleKidsZone = {
-                                    viewModel.updateSafety { it.copy(kidsZone = !it.kidsZone) }
-                                },
-                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
-                                showBackButton = !drawerState.isOpen && (
+                                showBackButton = !showControlPanel && (
                                     uiState.isSearchActive ||
                                         uiState.activeTab != MainTab.EXPLORE ||
                                         uiState.activeZoneId != "explore" ||
                                         (uiState.currentMedia != null && !isMiniPlayerMode)
                                     ),
                                 onBackClick = handleTopBackAction,
-                                onOpenDrawer = { scope.launch { drawerState.open() } }
+                                onOpenDrawer = { showControlPanel = true }
                             )
                         }
                     },
@@ -1035,15 +955,6 @@ private fun TrickA4ifTubeApp(
                                                 modifier = Modifier.testTag("nav_tab_offline")
                                             )
                                         }
-                                        if (features.aiAssistant) {
-                                            NavigationBarItem(
-                                                selected = uiState.activeTab == MainTab.AI_BOT,
-                                                onClick = { viewModel.selectTab(MainTab.AI_BOT) },
-                                                icon = { Icon(Icons.Filled.SmartToy, contentDescription = null) },
-                                                label = { Text(AppStrings.aiBotTab(safety.appLanguage)) },
-                                                modifier = Modifier.testTag("nav_tab_ai")
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -1062,20 +973,24 @@ private fun TrickA4ifTubeApp(
                         if (isWideScreen) {
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxHeight()
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .testTag("desktop_navigation_rail")
                             ) {
                                 NavigationRailItem(
                                     selected = uiState.activeTab == MainTab.EXPLORE,
                                     onClick = { viewModel.selectTab(MainTab.EXPLORE) },
                                     icon = { Icon(Icons.Filled.Explore, contentDescription = null) },
-                                    label = { Text(AppStrings.exploreTab(safety.appLanguage)) }
+                                    label = { Text(AppStrings.exploreTab(safety.appLanguage)) },
+                                    modifier = Modifier.testTag("nav_rail_explore")
                                 )
                                 if (features.queue) {
                                     NavigationRailItem(
                                         selected = uiState.activeTab == MainTab.QUEUE,
                                         onClick = { viewModel.selectTab(MainTab.QUEUE) },
                                         icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
-                                        label = { Text(AppStrings.queueTab(safety.appLanguage)) }
+                                        label = { Text("${AppStrings.queueTab(safety.appLanguage)} (${uiState.upNextQueue.size})") },
+                                        modifier = Modifier.testTag("nav_rail_queue")
                                     )
                                 }
                                 if (features.offlineLibrary) {
@@ -1083,17 +998,18 @@ private fun TrickA4ifTubeApp(
                                         selected = uiState.activeTab == MainTab.OFFLINE,
                                         onClick = { viewModel.selectTab(MainTab.OFFLINE) },
                                         icon = { Icon(Icons.Filled.SdStorage, contentDescription = null) },
-                                        label = { Text(AppStrings.offlineTab(safety.appLanguage)) }
+                                        label = { Text(AppStrings.offlineTab(safety.appLanguage)) },
+                                        modifier = Modifier.testTag("nav_rail_offline")
                                     )
                                 }
-                                if (features.aiAssistant) {
-                                    NavigationRailItem(
-                                        selected = uiState.activeTab == MainTab.AI_BOT,
-                                        onClick = { viewModel.selectTab(MainTab.AI_BOT) },
-                                        icon = { Icon(Icons.Filled.SmartToy, contentDescription = null) },
-                                        label = { Text(AppStrings.aiBotTab(safety.appLanguage)) }
-                                    )
-                                }
+                                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                                NavigationRailItem(
+                                    selected = showControlPanel,
+                                    onClick = { showControlPanel = true },
+                                    icon = { Icon(Icons.Filled.MoreVert, contentDescription = "Control Panel") },
+                                    label = { Text("Controls") },
+                                    modifier = Modifier.testTag("nav_rail_controls")
+                                )
                             }
                         }
 
@@ -1188,38 +1104,6 @@ private fun TrickA4ifTubeApp(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(
-                                visible = features.updateChecker &&
-                                    appUpdateState.isUpdateAvailable &&
-                                    !appUpdateState.bannerDismissed &&
-                                    appUpdateState.manifest != null
-                            ) {
-                                appUpdateState.manifest?.let { manifest ->
-                                    AppUpdateAvailableBanner(
-                                        currentVersion = appUpdateState.currentVersion,
-                                        latestVersion = manifest.version,
-                                        highlightNote = manifest.releaseNotes.firstOrNull(),
-                                        mandatory = manifest.mandatory,
-                                        onDownloadApk = {
-                                            openTrustedUpdateUrl(
-                                                controllerConfig.apkDownloadUrl.ifBlank {
-                                                    manifest.apkUrl ?: AppUpdateService.DEFAULT_APK_URL
-                                                }
-                                            )
-                                        },
-                                        onDownloadExe = {
-                                            openTrustedUpdateUrl(
-                                                controllerConfig.exeDownloadUrl.ifBlank {
-                                                    manifest.exeUrl ?: AppUpdateService.DEFAULT_EXE_URL
-                                                }
-                                            )
-                                        },
-                                        onDetails = { showUpdateDialog = true },
-                                        onDismiss = { viewModel.dismissUpdateBanner() }
                                     )
                                 }
                             }
@@ -1374,6 +1258,8 @@ private fun TrickA4ifTubeApp(
                                     autoDubState = uiState.autoDubState,
                                     videoSummaryState = uiState.videoSummaryState,
                                     mirrorProbeStatus = uiState.mirrorProbeStatus,
+                                    streamStateFeedback = uiState.streamStateFeedback,
+                                    prebufferedVideoIds = uiState.prebufferedVideoIds,
                                     offlineMediaIds = offlineMediaIds,
                                     onSwitchPlaybackMode = triggerSwitchPlaybackMode,
                                     onToggleBgPlayPause = { viewModel.toggleBackgroundPlayPause() },
@@ -1403,6 +1289,14 @@ private fun TrickA4ifTubeApp(
                                     onAddToQueue = { viewModel.addToQueue(it) },
                                     onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
                                     onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
+                                    onDownloadToGallery = { item, fmt ->
+                                        viewModel.downloadMedia(
+                                            item = item,
+                                            format = fmt,
+                                            destinationOverride = com.example.model.DownloadDestination.GALLERY_FILES
+                                        )
+                                    },
+                                    unlistedDirectItem = uiState.unlistedDirectItem,
                                     onNext = { viewModel.playNext() },
                                     onVideoEnded = { viewModel.onVideoEnded() },
                                     onRetryDirectStream = { viewModel.retryDirectStream(it) },
@@ -1428,19 +1322,28 @@ private fun TrickA4ifTubeApp(
                                     bottomExtraPaddingDp = if (uiState.currentMedia != null && isMiniPlayerMode) 116.dp else 0.dp,
                                     scrollToTopNonce = feedScrollToTopNonce,
                                     onScrollAwayFromPlayerChanged = { scrolledAway ->
+                                        val nowMs = SystemClock.elapsedRealtime()
                                         if (uiState.currentMedia == null || isFullBleedOverlay) {
                                             isScrollFloatingMini = false
-                                        } else if (scrolledAway && !isScrollFloatingMini && !uiState.isMiniPlayer) {
+                                        } else if (
+                                            scrolledAway &&
+                                            !isScrollFloatingMini &&
+                                            !uiState.isMiniPlayer &&
+                                            nowMs - lastMediaSelectAtMs > 800L
+                                        ) {
                                             isScrollFloatingMini = true
-                                            lastAutoFloatAtMs = SystemClock.elapsedRealtime()
+                                            lastAutoFloatAtMs = nowMs
                                         } else if (
                                             !scrolledAway &&
                                             isScrollFloatingMini &&
                                             !uiState.isMiniPlayer &&
-                                            SystemClock.elapsedRealtime() - lastAutoFloatAtMs > 500L
+                                            nowMs - lastAutoFloatAtMs > 500L
                                         ) {
                                             isScrollFloatingMini = false
                                         }
+                                    },
+                                    onVisibleItemsChanged = { visibleItems ->
+                                        viewModel.prefetchVisibleFeedStreams(visibleItems)
                                     }
                                 )
 
@@ -1462,7 +1365,10 @@ private fun TrickA4ifTubeApp(
                                         onAddHistoryToQueue = { viewModel.addToQueue(it) },
                                         onAddHistoryToPlaylist = { viewModel.requestAddToPlaylist(it) },
                                         onRemoveHistory = { viewModel.removeHistoryItem(it) },
-                                        onClearHistory = { viewModel.clearWatchHistory() }
+                                        onClearHistory = { viewModel.clearWatchHistory() },
+                                        loadingMediaId = if (uiState.isDirectStreamLoading) uiState.currentMedia?.id else null,
+                                        streamStateFeedback = uiState.streamStateFeedback,
+                                        prebufferedVideoIds = uiState.prebufferedVideoIds
                                     )
                                 }
 
@@ -1495,35 +1401,7 @@ private fun TrickA4ifTubeApp(
                                     )
                                 }
 
-                                MainTab.AI_BOT -> Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = if (uiState.currentMedia != null && isMiniPlayerMode) 68.dp else 0.dp)
-                                ) {
-                                    PersonalAiBotPane(
-                                        config = aiConfig,
-                                        messages = uiState.aiMessages,
-                                        isLoading = uiState.isAiLoading,
-                                        errorMessage = uiState.aiError,
-                                        onUpdateConfig = { viewModel.updateAiConfig(it) },
-                                        onTestApiKey = { cb -> viewModel.testAiApiKey(cb) },
-                                        onSendPrompt = { viewModel.sendAiPrompt(it) },
-                                        onCancelRequest = { viewModel.cancelAiRequest() },
-                                        onClearChat = { viewModel.clearAiChat() },
-                                        onPlayMedia = { viewModel.playMedia(it) },
-                                        onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
-                                        onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
-                                        language = safety.appLanguage,
-                                        countryFilter = safety.countryFilter,
-                                        memoryProfile = userAiMemory,
-                                        onSendPromptWithMedia = { text, att -> viewModel.sendAiPrompt(text, att) },
-                                        onOpenFullScreen = { viewModel.openFullScreenAi() },
-                                        onOpenYouTubeVideoId = { ytId -> viewModel.playYouTubeUrlOrId(ytId) },
-                                        onAddMemoryFact = { viewModel.addAiMemoryFact(it) },
-                                        onRemoveMemoryFact = { viewModel.removeAiMemoryFact(it) },
-                                        onClearMemory = { viewModel.clearAiMemory() }
-                                    )
-                                }
+                                MainTab.AI_BOT -> Unit
                             }
                         }
                     }
@@ -1546,8 +1424,10 @@ private fun TrickA4ifTubeApp(
                                     .padding(end = 10.dp, bottom = 10.dp)
                                 else -> Modifier
                                     .align(Alignment.TopCenter)
+                                    .padding(start = expandedPlayerBounds.startRailOffsetDp.dp)
+                                    .widthIn(max = expandedPlayerBounds.maxWidthDp.dp)
                                     .fillMaxWidth()
-                                    .heightIn(max = maxExpandedPlayerHeightDp)
+                                    .heightIn(max = expandedPlayerBounds.maxTotalHeightDp.dp)
                                     .onSizeChanged { size -> expandedPlayerHeightPx = size.height }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             }
@@ -1574,6 +1454,7 @@ private fun TrickA4ifTubeApp(
                                     videoSummaryState = uiState.videoSummaryState,
                                     movieVerificationState = uiState.movieVerificationState,
                                     mirrorProbeStatus = uiState.mirrorProbeStatus,
+                                    streamStateFeedback = uiState.streamStateFeedback,
                                     externalPlayPauseToggleTick = pipPlayPauseToggleTick,
                                     onPlaybackProgress = { posMs, playing ->
                                         viewModel.reportPlaybackProgress(activeMedia.id, posMs, playing)
@@ -1638,6 +1519,12 @@ private fun TrickA4ifTubeApp(
                                         it.equals(activeMedia.channel, ignoreCase = true)
                                     },
                                     onToggleSubscribeChannel = { viewModel.toggleSubscribeChannel(it) },
+                                    thermalGuard = thermalGuard,
+                                    onToggleVideoFillCrop = { viewModel.toggleVideoFillCrop() },
+                                    currentRelayUrl = cloudflareRelayState.savedUserUrl.ifBlank {
+                                        cloudflareRelayState.activeUrl.ifBlank { controllerConfig.cloudflareWorkerUrl }
+                                    },
+                                    onSaveRelayUrl = { url -> viewModel.saveUserCloudflareRelay(url) },
                                     modifier = when {
                                         isFullBleedOverlay -> Modifier.fillMaxSize()
                                         isMiniPlayerMode -> Modifier
@@ -1650,6 +1537,68 @@ private fun TrickA4ifTubeApp(
                     }
                 }
             }
+
+        // Full-Screen 5-Tab Control Panel Overlay (Categories, Playlists, Safety, Playback, Downloads)
+        AnimatedVisibility(
+            visible = showControlPanel,
+            enter = slideInVertically(initialOffsetY = { it / 5 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 5 }) + fadeOut()
+        ) {
+            SlideDrawerContent(
+                activeZoneId = uiState.activeZoneId,
+                customTopicLock = customTopicLock,
+                safety = safety,
+                playlists = playlists,
+                selectedPlaylistId = uiState.selectedPlaylistId,
+                aiConfig = aiConfig,
+                aiMessages = uiState.aiMessages,
+                isAiLoading = uiState.isAiLoading,
+                aiError = uiState.aiError,
+                onCloseDrawer = { showControlPanel = false },
+                onSelectZone = { viewModel.selectZone(it) },
+                onChangeCustomTopicLock = { viewModel.updateCustomTopicLock(it) },
+                onUpdateSafety = { viewModel.updateSafety(it) },
+                onPinSubmit = { viewModel.handlePinSubmit(it) },
+                onCreatePlaylist = { viewModel.createPlaylist(it) },
+                onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
+                onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                onSelectPlaylist = { viewModel.openPlaylist(it) },
+                onPlayPlaylistSequentially = { pl, idx -> viewModel.playPlaylistSequentially(pl, idx) },
+                onPlayPlaylistShuffled = { pl -> viewModel.playPlaylistShuffled(pl) },
+                onMovePlaylistItem = { pl, idx, dir -> viewModel.movePlaylistItem(pl, idx, dir) },
+                onRemovePlaylistItem = { viewModel.removeItemFromPlaylist(it) },
+                sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+                sleepTimerEndOfVideo = uiState.sleepTimerEndOfVideo,
+                onSetSleepTimerMinutes = { viewModel.setSleepTimerMinutes(it) },
+                onSetSleepTimerEndOfVideo = { viewModel.setSleepTimerEndOfVideo(it) },
+                onExtendSleepTimer = { viewModel.extendSleepTimerMinutes(it) },
+                onUpdateAiConfig = { viewModel.updateAiConfig(it) },
+                onSendAiPrompt = { viewModel.sendAiPrompt(it) },
+                onCancelAiRequest = { viewModel.cancelAiRequest() },
+                onPlayMedia = { viewModel.playMedia(it) },
+                onAddToPlaylist = { viewModel.requestAddToPlaylist(it) },
+                onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
+                onTogglePriorityChannel = { viewModel.togglePriorityChannel(it) },
+                controllerConfig = controllerConfig,
+                customLogoVersion = customLogoVersion,
+                onTestAiApiKey = { cb -> viewModel.testAiApiKey(cb) },
+                appUpdateState = appUpdateState,
+                thermalGuard = thermalGuard,
+                deviceHealthAudit = deviceHealthAudit,
+                onRunDeviceHealthAudit = { viewModel.runDeviceHealthAudit() },
+                durationFilter = uiState.durationFilter,
+                searchSort = uiState.searchSort,
+                onDurationFilterChange = { viewModel.setDurationFilter(it) },
+                onSortChange = { viewModel.setSearchSort(it) },
+                onResetFilters = { viewModel.resetSearchFilters() },
+                onOpenHiddenController = {
+                    showControlPanel = false
+                    showHiddenAdminController = true
+                },
+                onOpenFullScreenAi = {
+                    viewModel.openFullScreenAi()
+                }
+            )
         }
 
         // Add-to-Playlist Picker Dialog
@@ -1687,18 +1636,6 @@ private fun TrickA4ifTubeApp(
             )
         }
 
-        // App Update Details & Direct APK/EXE Installer Dialog
-        if (showUpdateDialog && appUpdateState.manifest != null) {
-            AppUpdateDetailsDialog(
-                state = appUpdateState,
-                onDismiss = { showUpdateDialog = false },
-                onDownloadUrl = { url ->
-                    openTrustedUpdateUrl(url)
-                    showUpdateDialog = false
-                }
-            )
-        }
-
         // Hidden Firebase-Gated Admin App Controller Studio
         if (showHiddenAdminController) {
             HiddenAdminControllerDialog(
@@ -1706,6 +1643,20 @@ private fun TrickA4ifTubeApp(
                 repository = adminControllerRepo,
                 mediaApiClient = viewModel.mediaApiClient,
                 aiAssistantClient = viewModel.freeAiClient,
+                liveDebugReport = adminLiveDebugReport,
+                isDebugRunning = isAdminDebugRunning,
+                onRunLiveDebug = { cfg ->
+                    viewModel.runAdminLiveDebugProbe(cfg, adminControllerRepo)
+                },
+                onFixFeatureIssue = { issueId, cfg, onDone ->
+                    viewModel.fixAdminFeatureIssue(issueId, cfg, adminControllerRepo, onDone)
+                },
+                onAutoFixAllIssues = { cfg, onDone ->
+                    viewModel.autoFixAllAdminFeatureIssues(cfg, adminControllerRepo, onDone)
+                },
+                onFixMirror = { mirrorKey, onDone ->
+                    viewModel.fixDegradedMirror(mirrorKey, onDone)
+                },
                 onConfigUpdated = { updated -> controllerConfig = updated },
                 onCustomLogoChanged = { ver -> customLogoVersion = ver },
                 onBanListChanged = { banCheckTrigger += 1 },
@@ -1713,8 +1664,25 @@ private fun TrickA4ifTubeApp(
             )
         }
 
-        // Dedicated Full-Screen AI Bot Studio Overlay (Unlimited Chat + Photo/Video Upload + Self-Training Memory)
-        if (isFullScreenAiOpen && features.aiAssistant) {
+        // Dedicated Full-Screen AI Bot Studio Overlay sliding out smoothly like an extra tab from the drawer
+        AnimatedVisibility(
+            visible = isFullScreenAiOpen && features.aiAssistant,
+            enter = androidx.compose.animation.slideInHorizontally(
+                initialOffsetX = { -it },
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.9f,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            ) + androidx.compose.animation.fadeIn(
+                animationSpec = androidx.compose.animation.core.tween(180)
+            ),
+            exit = androidx.compose.animation.slideOutHorizontally(
+                targetOffsetX = { -it },
+                animationSpec = androidx.compose.animation.core.tween(210)
+            ) + androidx.compose.animation.fadeOut(
+                animationSpec = androidx.compose.animation.core.tween(150)
+            )
+        ) {
             FullScreenAiBotModal(
                 config = aiConfig,
                 messages = uiState.aiMessages,
@@ -1996,157 +1964,6 @@ private fun TrickA4ifTubeApp(
 }
 
 @Composable
-private fun AppUpdateAvailableBanner(
-    currentVersion: String,
-    latestVersion: String,
-    highlightNote: String?,
-    mandatory: Boolean,
-    onDownloadApk: () -> Unit,
-    onDownloadExe: () -> Unit,
-    onDetails: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shape = RoundedCornerShape(14.dp),
-        tonalElevation = 4.dp,
-        shadowElevation = 4.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("app_update_banner")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.SystemUpdate,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Update v$latestVersion Available",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = highlightNote?.takeIf { it.isNotBlank() }
-                            ?: "Installed v$currentVersion • Official GitHub Release",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (!mandatory) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("banner_update_dismiss_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Dismiss update notice",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onDetails,
-                    modifier = Modifier.testTag("banner_update_details_btn")
-                ) {
-                    Text("What's New", fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    text = "Installers available on Web",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppUpdateDetailsDialog(
-    state: AppUpdateState,
-    onDismiss: () -> Unit,
-    onDownloadUrl: (String) -> Unit
-) {
-    val manifest = state.manifest ?: return
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.SystemUpdate,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(
-                text = if (state.isUpdateAvailable) "Update v${manifest.version} Available"
-                else "${manifest.appName} v${manifest.version}",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Installed: v${state.currentVersion} (build ${state.currentVersionCode}) • Latest: v${manifest.version}" +
-                        if (manifest.releaseDate.isNotBlank()) " • ${manifest.releaseDate}" else "",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (manifest.releaseNotes.isNotEmpty()) {
-                    Text(
-                        text = "What's New:",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    manifest.releaseNotes.forEach { note ->
-                        Text(
-                            text = "• $note",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-                Text(
-                    text = "Android APK and Windows EXE installers are provided on the official Web version.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
-        }
-    )
-}
-
-@Composable
 private fun BackgroundAudioBar(
     state: BackgroundPlaybackState,
     onOpenPlayer: () -> Unit,
@@ -2186,7 +2003,7 @@ private fun BackgroundAudioBar(
                 Text(
                     text = when {
                         state.error != null -> state.error
-                        state.isPreparing -> "Connecting audio stream…"
+                        state.isPreparing -> "${state.channel} • Audio active in background"
                         state.isPlaying -> "${state.channel} • Playing in background (tap to open)"
                         else -> "${state.channel} • Paused (tap to open)"
                     },
@@ -2241,17 +2058,11 @@ private fun TubeTopBar(
     appDisplayName: String,
     showTopBarLogo: Boolean = true,
     aiEnabled: Boolean = true,
-    themeMode: ThemeMode = ThemeMode.OLED,
-    faceBlurLabel: String = "Blur Off",
-    islamicMode: Boolean = false,
-    kidsZone: Boolean = false,
     searchEnabled: Boolean,
     searchQuery: String,
     liveSuggestions: List<String> = emptyList(),
     isFetchingSuggestions: Boolean = false,
     isExploreTab: Boolean,
-    showSearchFilters: Boolean,
-    hasUpdateAvailable: Boolean,
     durationFilter: DurationFilter,
     searchSort: SearchSortOption,
     countryFilter: CountryFilter = CountryFilter.ALL,
@@ -2264,27 +2075,14 @@ private fun TubeTopBar(
     onSearchSubmit: () -> Unit,
     onVoiceSearch: () -> Unit,
     onClearSearch: () -> Unit,
-    onToggleSearchFilters: () -> Unit,
-    onDurationFilterChange: (DurationFilter) -> Unit,
-    onSortChange: (SearchSortOption) -> Unit,
     onCountryFilterChange: (CountryFilter) -> Unit = {},
-    onAppLanguageChange: (AppLanguage) -> Unit = {},
-    onToggleVerifiedOnly: () -> Unit = {},
-    onResetFilters: () -> Unit,
     onOpenFullScreenAi: () -> Unit = {},
-    onToggleShowTopBarLogo: () -> Unit = {},
-    onCycleThemeMode: () -> Unit = {},
-    onCycleFaceBlur: () -> Unit = {},
-    onToggleIslamicMode: () -> Unit = {},
-    onToggleKidsZone: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = {},
     showBackButton: Boolean = false,
     onBackClick: () -> Unit = {},
     onOpenDrawer: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
-    var topBarMenuExpanded by remember { mutableStateOf(false) }
 
     val activeFilterCount = (if (durationFilter != DurationFilter.ALL) 1 else 0) +
         (if (searchSort != SearchSortOption.MOST_RELEVANT) 1 else 0) +
@@ -2296,69 +2094,72 @@ private fun TubeTopBar(
         tonalElevation = 4.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .statusBarsPadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .widthIn(max = 1280.dp)
             ) {
-                if (showBackButton) {
-                    IconButton(
-                        onClick = onBackClick,
-                        modifier = Modifier
-                            .width(38.dp)
-                            .height(48.dp)
-                            .testTag("topbar_back_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .width(38.dp)
-                            .height(48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showBackButton) {
                         IconButton(
-                            onClick = onOpenDrawer,
+                            onClick = onBackClick,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("open_drawer_btn")
+                                .size(48.dp)
+                                .testTag("topbar_back_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = if (hasUpdateAvailable) {
-                                    "${stringResource(R.string.cd_open_drawer)} (Update available)"
-                                } else {
-                                    stringResource(R.string.cd_open_drawer)
-                                },
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        if (hasUpdateAvailable) {
-                            Box(
+                    } else {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            IconButton(
+                                onClick = onOpenDrawer,
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 10.dp, end = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
+                                    .fillMaxSize()
+                                    .testTag("open_drawer_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = stringResource(R.string.cd_open_drawer),
+                                    tint = if (activeFilterCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            if (activeFilterCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 10.dp, end = 10.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
                         }
                     }
-                }
 
                 // APK Mode Brand Logo Badge (toggleable Show/Remove from the Top-Right 3-dot menu)
                 if (showTopBarLogo && !isSearchFocused) {
@@ -2494,7 +2295,7 @@ private fun TubeTopBar(
                     )
                 }
 
-                // Dedicated Full-Screen AI Bot Studio launcher button (one tap -> Full-Screen AI)
+                // Dedicated Full-Screen AI Bot Studio launcher button (ONE single Gemini entry point)
                 if (aiEnabled) {
                     IconButton(
                         onClick = {
@@ -2503,152 +2304,23 @@ private fun TubeTopBar(
                             onOpenFullScreenAi()
                         },
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .size(48.dp)
                             .testTag("topbar_fullscreen_ai_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = "Open Full-Screen AI Bot Studio",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                // Proper APK Top-Right 3-Dot (⋮) Advanced Overflow Menu visible across ALL tabs
-                Box(
-                    modifier = Modifier
-                        .width(38.dp)
-                        .height(48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    IconButton(
-                        onClick = { topBarMenuExpanded = true },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("topbar_more_menu_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = "More app controls and filters",
-                            tint = if (showSearchFilters || activeFilterCount > 0 || topBarMenuExpanded) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    if (activeFilterCount > 0 || hasUpdateAvailable) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 10.dp, end = 6.dp)
-                                .size(7.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = topBarMenuExpanded,
-                        onDismissRequest = { topBarMenuExpanded = false }
-                    ) {
-                        if (aiEnabled) {
-                            DropdownMenuItem(
-                                text = { Text("Full-Screen AI Studio (Photo/Video)") },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    topBarMenuExpanded = false
-                                    onOpenFullScreenAi()
-                                }
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Open Full-Screen AI Bot Studio",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                        if (isExploreTab && searchEnabled) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (showSearchFilters) "Hide Search & Country Filters"
-                                        else "Search & Country Filters${if (activeFilterCount > 0) " ($activeFilterCount)" else ""}"
-                                    )
-                                },
-                                leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null) },
-                                onClick = {
-                                    topBarMenuExpanded = false
-                                    onToggleSearchFilters()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(if (showTopBarLogo) "Remove Top-Bar Logo" else "Show Top-Bar Logo") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (showTopBarLogo) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onToggleShowTopBarLogo()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Theme: ${themeMode.label}") },
-                            leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onCycleThemeMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Face Blur: $faceBlurLabel") },
-                            leadingIcon = { Icon(Icons.Filled.BlurOn, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onCycleFaceBlur()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (islamicMode) "Islamic Safe Mode: ON" else "Islamic Safe Mode: OFF") },
-                            leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onToggleIslamicMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (kidsZone) "Kids Zone: ON" else "Kids Zone: OFF") },
-                            leadingIcon = { Icon(Icons.Filled.ChildCare, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onToggleKidsZone()
-                            }
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(if (hasUpdateAvailable) "App Update Available!" else "Check APK Updates") },
-                            leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onCheckForUpdates()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Open All Controls & Zones") },
-                            leadingIcon = { Icon(Icons.Filled.Menu, contentDescription = null) },
-                            onClick = {
-                                topBarMenuExpanded = false
-                                onOpenDrawer()
-                            }
-                        )
                     }
                 }
             }
@@ -2804,199 +2476,7 @@ private fun TubeTopBar(
                     }
                 }
             }
-
-            // Smooth Top Slide-Down Filters Panel (Country/Region, Verified & Language, Duration, Sort)
-            AnimatedVisibility(
-                visible = searchEnabled && isExploreTab && showSearchFilters,
-                enter = slideInVertically(initialOffsetY = { -it / 2 }) +
-                    expandVertically(expandFrom = Alignment.Top) +
-                    fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { -it / 2 }) +
-                    shrinkVertically(shrinkTowards = Alignment.Top) +
-                    fadeOut()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                        .testTag("advanced_search_filters"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Section 1: Country / Region Lock + Reset + Collapse
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Public,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = AppStrings.regionLabel(appLanguage),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            if (activeFilterCount > 0) {
-                                TextButton(
-                                    onClick = onResetFilters,
-                                    modifier = Modifier.testTag("reset_search_filters_btn")
-                                ) {
-                                    Text("Reset ($activeFilterCount)", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            IconButton(
-                                onClick = onToggleSearchFilters,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .testTag("collapse_search_filters_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowUp,
-                                    contentDescription = "Hide filters",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CountryRegionFilterDropdown(
-                            selectedCountry = countryFilter,
-                            appLanguage = appLanguage,
-                            onSelectCountry = onCountryFilterChange,
-                            testTagPrefix = "topbar"
-                        )
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            item(key = "verified_only_chip") {
-                                FilterChip(
-                                    selected = verifiedOnly,
-                                    onClick = onToggleVerifiedOnly,
-                                    label = {
-                                        Text(
-                                            "✓ ${AppStrings.verifiedOnlyLabel(appLanguage)}",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier.testTag("topbar_verified_only_chip")
-                                )
-                            }
-                            items(AppLanguage.entries, key = { "l_${it.code}" }) { lang ->
-                                FilterChip(
-                                    selected = appLanguage == lang,
-                                    onClick = { onAppLanguageChange(lang) },
-                                    label = {
-                                        Text(lang.nativeLabel, style = MaterialTheme.typography.labelSmall)
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.tertiary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onTertiary
-                                    ),
-                                    modifier = Modifier.testTag("topbar_lang_${lang.code}")
-                                )
-                            }
-                        }
-                    }
-
-                    // Section 2: Duration
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FilterList,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Duration",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(DurationFilter.entries) { filter ->
-                            FilterChip(
-                                selected = durationFilter == filter,
-                                onClick = { onDurationFilterChange(filter) },
-                                label = { Text(filter.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier.testTag("duration_filter_${filter.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    // Section 3: Sort By
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Sort,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Sort By",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(SearchSortOption.entries) { sort ->
-                            FilterChip(
-                                selected = searchSort == sort,
-                                onClick = { onSortChange(sort) },
-                                label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                                ),
-                                modifier = Modifier.testTag("sort_filter_${sort.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
+        }
         }
     }
 }

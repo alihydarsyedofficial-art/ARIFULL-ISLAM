@@ -235,6 +235,9 @@ data class AppControllerConfig(
     val cloudflareBackupWorkerUrls: List<String> = emptyList(),
     val customAiTrainingNotes: String = "",
     val dailyAiChatLimit: Int = 5,
+    val supportEmail: String = "",
+    val supportWhatsapp: String = "",
+    val supportPhone: String = "",
     val features: AppFeatureFlags = AppFeatureFlags(),
     val platformControls: PlatformControls = PlatformControls(),
     val isSyncedFromFirebase: Boolean = false
@@ -461,6 +464,70 @@ class AdminControllerRepository(private val context: Context) {
         return ClientBanStatus(isBanned = false, ipAddress = ipAddress, deviceId = deviceId)
     }
 
+    /**
+     * Real-time Firestore listener on this device's and IP's deterministic ban keys.
+     * The instant Master Admin bans a suspicious device/IP, running clients receive the
+     * event immediately without waiting for app restart.
+     */
+    fun observeCurrentClientBan(knownIpAddress: String = ""): Flow<ClientBanStatus> = callbackFlow {
+        val db = firestore
+        val deviceId = getOrCreateDeviceId()
+        val deviceFingerprint = getDeviceFingerprint()
+        if (db == null) {
+            awaitClose { }
+            return@callbackFlow
+        }
+
+        val registrations = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
+        val candidates = mutableListOf<Triple<String, String, String>>()
+        listOf(deviceId, deviceFingerprint).distinct().filter { it.isNotBlank() }.forEach { target ->
+            candidates.add(Triple("DEVICE", computeBanKey("DEVICE", target), target))
+        }
+        val cleanIp = knownIpAddress.trim()
+        if (cleanIp.isNotBlank() && !cleanIp.equals("unknown", ignoreCase = true)) {
+            candidates.add(Triple("IP", computeBanKey("IP", cleanIp), cleanIp))
+        }
+
+        val activeBans = mutableMapOf<String, ClientBanStatus>()
+        fun emitState() {
+            val hit = activeBans.values.firstOrNull { it.isBanned }
+            if (hit != null) {
+                trySend(hit)
+            }
+        }
+
+        for ((banType, banKey, targetVal) in candidates) {
+            val reg = runCatching {
+                db.collection("banList")
+                    .document(banKey)
+                    .addSnapshotListener { snap, error ->
+                        if (error != null || snap == null) return@addSnapshotListener
+                        if (snap.exists() && snap.getBoolean("active") == true) {
+                            activeBans[banKey] = ClientBanStatus(
+                                isBanned = true,
+                                banKey = banKey,
+                                banType = banType,
+                                targetValue = snap.getString("targetValue").orEmpty().ifBlank { targetVal },
+                                reason = snap.getString("reason").orEmpty().ifBlank {
+                                    "Your device or network has been permanently blocked by Admin."
+                                },
+                                ipAddress = cleanIp.ifBlank { "unknown" },
+                                deviceId = deviceId
+                            )
+                            emitState()
+                        } else {
+                            activeBans.remove(banKey)
+                        }
+                    }
+            }.getOrNull()
+            if (reg != null) registrations.add(reg)
+        }
+
+        awaitClose {
+            registrations.forEach { reg -> runCatching { reg.remove() } }
+        }
+    }
+
     fun observeControllerConfig(): Flow<AppControllerConfig> = callbackFlow {
         trySend(loadCachedConfig())
 
@@ -539,6 +606,9 @@ class AdminControllerRepository(private val context: Context) {
                             ?: emptyList(),
                         customAiTrainingNotes = snapshot.getString("customAiTrainingNotes").orEmpty().trim().take(3000),
                         dailyAiChatLimit = (snapshot.getLong("dailyAiChatLimit")?.toInt() ?: 5).coerceIn(0, 500),
+                        supportEmail = snapshot.getString("supportEmail").orEmpty().trim().take(160),
+                        supportWhatsapp = snapshot.getString("supportWhatsapp").orEmpty().trim().take(40),
+                        supportPhone = snapshot.getString("supportPhone").orEmpty().trim().take(40),
                         features = AppFeatureFlags.fromMap(featuresMap),
                         platformControls = PlatformControls.fromMap(snapshot.get("platformControls") as? Map<*, *>),
                         isSyncedFromFirebase = true
@@ -930,6 +1000,9 @@ class AdminControllerRepository(private val context: Context) {
             val cleanCloudflareEnabled = draft.cloudflareEnabled && (cleanCloudflareUrl.isNotBlank() || cleanCloudflareBackups.isNotEmpty())
             val cleanCustomAiTraining = draft.customAiTrainingNotes.trim().take(3000)
             val cleanDailyAiChatLimit = draft.dailyAiChatLimit.coerceIn(0, 500)
+            val cleanSupportEmail = draft.supportEmail.trim().take(160)
+            val cleanSupportWhatsapp = draft.supportWhatsapp.trim().take(40)
+            val cleanSupportPhone = draft.supportPhone.trim().take(40)
 
             val effectiveAdminUid = current.adminUid.ifBlank { uid }
             val effectiveAdminEmail = draft.adminEmail.trim().lowercase()
@@ -966,7 +1039,10 @@ class AdminControllerRepository(private val context: Context) {
                 cloudflareEnabled = cleanCloudflareEnabled,
                 cloudflareBackupWorkerUrls = cleanCloudflareBackups,
                 customAiTrainingNotes = cleanCustomAiTraining,
-                dailyAiChatLimit = cleanDailyAiChatLimit
+                dailyAiChatLimit = cleanDailyAiChatLimit,
+                supportEmail = cleanSupportEmail,
+                supportWhatsapp = cleanSupportWhatsapp,
+                supportPhone = cleanSupportPhone
             )
 
             AppLogoManager.applyLogoPreset(context, activeLogoPreset)
@@ -1003,6 +1079,9 @@ class AdminControllerRepository(private val context: Context) {
                 "cloudflareBackupWorkerUrls" to cleanCloudflareBackups,
                 "customAiTrainingNotes" to cleanCustomAiTraining,
                 "dailyAiChatLimit" to cleanDailyAiChatLimit,
+                "supportEmail" to cleanSupportEmail,
+                "supportWhatsapp" to cleanSupportWhatsapp,
+                "supportPhone" to cleanSupportPhone,
                 "features" to updatedLocal.features.toFirestoreMap(),
                 "platformControls" to updatedLocal.platformControls.toFirestoreMap(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1140,6 +1219,9 @@ class AdminControllerRepository(private val context: Context) {
         inner.put("cloudflareBackupWorkerUrls", JSONArray(cfg.cloudflareBackupWorkerUrls))
         inner.put("customAiTrainingNotes", cfg.customAiTrainingNotes)
         inner.put("dailyAiChatLimit", cfg.dailyAiChatLimit.coerceIn(0, 500))
+        inner.put("supportEmail", cfg.supportEmail)
+        inner.put("supportWhatsapp", cfg.supportWhatsapp)
+        inner.put("supportPhone", cfg.supportPhone)
         val fObj = JSONObject()
         f.toFirestoreMap().forEach { (k, v) -> fObj.put(k, v) }
         inner.put("features", fObj)
@@ -1232,6 +1314,9 @@ class AdminControllerRepository(private val context: Context) {
                 } ?: base.cloudflareBackupWorkerUrls,
                 customAiTrainingNotes = obj.optString("customAiTrainingNotes", base.customAiTrainingNotes).trim().take(3000),
                 dailyAiChatLimit = obj.optInt("dailyAiChatLimit", base.dailyAiChatLimit).coerceIn(0, 500),
+                supportEmail = obj.optString("supportEmail", base.supportEmail).trim().take(160),
+                supportWhatsapp = obj.optString("supportWhatsapp", base.supportWhatsapp).trim().take(40),
+                supportPhone = obj.optString("supportPhone", base.supportPhone).trim().take(40),
                 features = parsedFeatures,
                 platformControls = parsedPlatformControls
             )
@@ -1308,6 +1393,9 @@ class AdminControllerRepository(private val context: Context) {
                 .take(5),
             customAiTrainingNotes = prefs.getString("customAiTrainingNotes", "").orEmpty(),
             dailyAiChatLimit = prefs.getInt("dailyAiChatLimit", 5).coerceIn(0, 500),
+            supportEmail = prefs.getString("supportEmail", "").orEmpty(),
+            supportWhatsapp = prefs.getString("supportWhatsapp", "").orEmpty(),
+            supportPhone = prefs.getString("supportPhone", "").orEmpty(),
             features = f,
             platformControls = runCatching {
                 val raw = prefs.getString("platformControlsJson", null)
@@ -1349,6 +1437,9 @@ class AdminControllerRepository(private val context: Context) {
             .putString("cloudflareBackupWorkerUrls", cfg.cloudflareBackupWorkerUrls.joinToString("\n"))
             .putString("customAiTrainingNotes", cfg.customAiTrainingNotes)
             .putInt("dailyAiChatLimit", cfg.dailyAiChatLimit.coerceIn(0, 500))
+            .putString("supportEmail", cfg.supportEmail)
+            .putString("supportWhatsapp", cfg.supportWhatsapp)
+            .putString("supportPhone", cfg.supportPhone)
             .putBoolean("f_apkDownloadInDrawer", f.apkDownloadInDrawer)
             .putBoolean("f_search", f.search)
             .putBoolean("f_zones", f.zones)

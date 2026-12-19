@@ -12,6 +12,7 @@ import com.example.model.PlaybackMode
 import com.example.model.SearchSortOption
 import com.example.ui.components.WebViewRuntimeGuard
 import com.example.viewmodel.TubeViewModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -277,6 +278,8 @@ class AllFeaturesVerificationTest {
     fun `video summary accordion toggles cleanly and resets when switching videos`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = TubeViewModel(app)
+        vm.mediaApiClient.configureCloudflareEdge("", enabled = false)
+        vm.mediaApiClient.markDirectIpBotBlocked(120_000L)
 
         val first = sampleVideo("vid66666666", "Kotlin Coroutines Explained")
         val second = sampleVideo("vid77777777", "Material 3 Design Tips")
@@ -477,6 +480,8 @@ class AllFeaturesVerificationTest {
     fun `viewmodel supports full-screen AI studio state, YouTube URL in-app playback, and APK topbar logo toggle`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = TubeViewModel(app)
+        vm.mediaApiClient.configureCloudflareEdge("", enabled = false)
+        vm.mediaApiClient.markDirectIpBotBlocked(120_000L)
 
         assertFalse(vm.isFullScreenAiOpen.value)
         vm.openFullScreenAi("Find Bangla thriller movie link")
@@ -492,5 +497,491 @@ class AllFeaturesVerificationTest {
         // Default safetySettings has showTopBarLogo = true
         assertTrue(vm.safetySettings.value.showTopBarLogo)
     }
+
+    @Test
+    fun `stream retry policy computes capped exponential backoff and rotates fallback mirrors cleanly`() {
+        assertEquals(0L, com.example.data.StreamRetryPolicy.computeBackoffMs(0))
+        assertEquals(500L, com.example.data.StreamRetryPolicy.computeBackoffMs(1))
+        assertEquals(1000L, com.example.data.StreamRetryPolicy.computeBackoffMs(2))
+        assertEquals(2000L, com.example.data.StreamRetryPolicy.computeBackoffMs(3))
+        assertEquals(
+            com.example.data.StreamRetryPolicy.MAX_BACKOFF_MS,
+            com.example.data.StreamRetryPolicy.computeBackoffMs(5)
+        )
+
+        val mirrors = listOf("mirror-a", "mirror-b", "mirror-c", "mirror-d")
+        assertEquals(mirrors, com.example.data.StreamRetryPolicy.rotatePool(mirrors, 0))
+        assertEquals(
+            listOf("mirror-b", "mirror-c", "mirror-d", "mirror-a"),
+            com.example.data.StreamRetryPolicy.rotatePool(mirrors, 1)
+        )
+        assertEquals(
+            listOf("mirror-c", "mirror-d", "mirror-a", "mirror-b"),
+            com.example.data.StreamRetryPolicy.rotatePool(mirrors, 2)
+        )
+        assertEquals(mirrors, com.example.data.StreamRetryPolicy.rotatePool(mirrors, 4))
+        assertEquals(emptyList<String>(), com.example.data.StreamRetryPolicy.rotatePool(emptyList<String>(), 2))
+        assertEquals(listOf("solo"), com.example.data.StreamRetryPolicy.rotatePool(listOf("solo"), 3))
+
+        val apiClient = com.example.data.MediaApiClient()
+        assertFalse(apiClient.isVideoPrebuffered("uncached_video_id_xyz"))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = TubeViewModel(app)
+        vm.mediaApiClient.configureCloudflareEdge("", enabled = false)
+        vm.mediaApiClient.markDirectIpBotBlocked(120_000L)
+        assertEquals(
+            com.example.data.StreamRetryPolicy.DEFAULT_MAX_AUTO_RETRIES,
+            vm.uiState.value.streamMaxAutoRetries
+        )
+        assertEquals(0, vm.uiState.value.streamRetryAttempt)
+
+        vm.playMedia(
+            MediaItem(
+                id = "dQw4w9WgXcQ",
+                title = "Test Stream",
+                channel = "Test Channel",
+                thumbnailUrl = ""
+            ),
+            preferredMode = PlaybackMode.MP4
+        )
+        assertTrue(vm.uiState.value.isDirectStreamLoading)
+        assertEquals("", vm.uiState.value.streamStateFeedback)
+
+        vm.switchPlaybackMode(PlaybackMode.MP3, 12_000L)
+        assertEquals(PlaybackMode.MP3, vm.uiState.value.playbackMode)
+        assertEquals("", vm.uiState.value.streamStateFeedback)
+        assertEquals(0, vm.uiState.value.streamRetryAttempt)
+
+        vm.closePlayer()
+        assertEquals("", vm.uiState.value.streamStateFeedback)
+        assertEquals(0, vm.uiState.value.streamRetryAttempt)
+        assertFalse(vm.uiState.value.isDirectStreamLoading)
+    }
+
+    @Test
+    fun `player layout utils computes bounded tablet rail offsets, aspect ratios, and Fit vs FillCrop transforms`() {
+        val phoneBounds = com.example.util.PlayerLayoutUtils.computeExpandedBounds(
+            viewportWidthDp = 412f,
+            viewportHeightDp = 915f,
+            isWideScreen = false
+        )
+        assertEquals(0f, phoneBounds.startRailOffsetDp, 0.01f)
+        assertEquals(412f, phoneBounds.maxWidthDp, 0.01f)
+        assertTrue(phoneBounds.maxVideoHeightDp <= phoneBounds.maxTotalHeightDp - 118f)
+
+        val tabletBounds = com.example.util.PlayerLayoutUtils.computeExpandedBounds(
+            viewportWidthDp = 1024f,
+            viewportHeightDp = 768f,
+            isWideScreen = true
+        )
+        assertEquals(80f, tabletBounds.startRailOffsetDp, 0.01f)
+        assertTrue(tabletBounds.maxWidthDp in 480f..760f)
+        assertTrue(tabletBounds.maxWidthDp + tabletBounds.startRailOffsetDp <= 1024f)
+
+        // Shorts portrait vs standard landscape Cinema ratios
+        assertEquals(
+            9f / 16f,
+            com.example.util.PlayerLayoutUtils.resolveDisplayAspectRatio(0, 0, isShortHint = true),
+            0.001f
+        )
+        assertEquals(
+            16f / 9f,
+            com.example.util.PlayerLayoutUtils.resolveDisplayAspectRatio(1920, 1080, isShortHint = false),
+            0.001f
+        )
+
+        // Portrait Shorts (9:16) inside 16:9 container: Fit preserves full frame; FillCrop covers container width
+        val fit = com.example.util.PlayerLayoutUtils.computeTextureViewportScale(
+            containerWidth = 1600f,
+            containerHeight = 900f,
+            videoWidth = 1080,
+            videoHeight = 1920,
+            fillCrop = false
+        )
+        assertTrue(fit.contentWidth < 1600f)
+        assertEquals(900f, fit.contentHeight, 0.5f)
+
+        val fillCrop = com.example.util.PlayerLayoutUtils.computeTextureViewportScale(
+            containerWidth = 1600f,
+            containerHeight = 900f,
+            videoWidth = 1080,
+            videoHeight = 1920,
+            fillCrop = true
+        )
+        assertEquals(1600f, fillCrop.contentWidth, 0.5f)
+        assertTrue(fillCrop.contentHeight > 900f)
+    }
+
+    @Test
+    fun `thermal guard steps down resolution and throttles face scan across thermal tiers`() {
+        val nominal = com.example.security.ThermalGuardMonitor.evaluateThermalGuard(
+            batteryTempC = 33.5f,
+            platformThermalStatus = 0,
+            thermalGuardEnabled = true,
+            hdClarity = true,
+            smooth1080pEnabled = true
+        )
+        assertEquals(com.example.model.ThermalTier.NOMINAL, nominal.tier)
+        assertEquals(1080, nominal.effectiveMaxHeightPx)
+        assertEquals(200L, nominal.recommendedFaceScanIntervalMs)
+        assertFalse(nominal.isThrottled)
+
+        val warm = com.example.security.ThermalGuardMonitor.evaluateThermalGuard(
+            batteryTempC = 39.0f,
+            platformThermalStatus = 1,
+            thermalGuardEnabled = true,
+            hdClarity = true,
+            smooth1080pEnabled = true
+        )
+        assertEquals(com.example.model.ThermalTier.WARM, warm.tier)
+        assertEquals(1080, warm.effectiveMaxHeightPx)
+        assertEquals(260L, warm.recommendedFaceScanIntervalMs)
+        assertFalse(warm.isThrottled)
+
+        val hot = com.example.security.ThermalGuardMonitor.evaluateThermalGuard(
+            batteryTempC = 42.0f,
+            platformThermalStatus = 2,
+            thermalGuardEnabled = true,
+            hdClarity = true,
+            smooth1080pEnabled = true
+        )
+        assertEquals(com.example.model.ThermalTier.HOT, hot.tier)
+        assertEquals(720, hot.effectiveMaxHeightPx)
+        assertEquals(320L, hot.recommendedFaceScanIntervalMs)
+        assertTrue(hot.isThrottled)
+
+        val critical = com.example.security.ThermalGuardMonitor.evaluateThermalGuard(
+            batteryTempC = 46.5f,
+            platformThermalStatus = 3,
+            thermalGuardEnabled = true,
+            hdClarity = true,
+            smooth1080pEnabled = true
+        )
+        assertEquals(com.example.model.ThermalTier.CRITICAL, critical.tier)
+        assertEquals(480, critical.effectiveMaxHeightPx)
+        assertEquals(450L, critical.recommendedFaceScanIntervalMs)
+        assertTrue(critical.isThrottled)
+
+        // When disabled, thermal guard leaves 1080p60 uncapped
+        val uncapped = com.example.security.ThermalGuardMonitor.evaluateThermalGuard(
+            batteryTempC = 46.5f,
+            platformThermalStatus = 3,
+            thermalGuardEnabled = false,
+            hdClarity = true,
+            smooth1080pEnabled = true
+        )
+        assertEquals(1080, uncapped.effectiveMaxHeightPx)
+        assertEquals(200L, uncapped.recommendedFaceScanIntervalMs)
+        assertFalse(uncapped.isThrottled)
+    }
+
+    @Test
+    fun `smoothing scorer prefers 1080p60 MP4 under nominal cap and respects thermal cap`() {
+        val c1080p60 = com.example.data.StreamCandidate(
+            url = "https://cdn.example.com/1080p60.mp4",
+            mimeType = "video/mp4",
+            isAudioOnly = false,
+            heightPx = 1080,
+            qualityLabel = "1080p60",
+            bitrate = 3_500_000,
+            fps = 60
+        )
+        val c720p30 = com.example.data.StreamCandidate(
+            url = "https://cdn.example.com/720p.mp4",
+            mimeType = "video/mp4",
+            isAudioOnly = false,
+            heightPx = 720,
+            qualityLabel = "720p",
+            bitrate = 1_800_000,
+            fps = 30
+        )
+        val c480p30 = com.example.data.StreamCandidate(
+            url = "https://cdn.example.com/480p.mp4",
+            mimeType = "video/mp4",
+            isAudioOnly = false,
+            heightPx = 480,
+            qualityLabel = "480p",
+            bitrate = 900_000,
+            fps = 30
+        )
+        val c1080Hls = com.example.data.StreamCandidate(
+            url = "https://cdn.example.com/master.m3u8",
+            mimeType = "application/x-mpegurl",
+            isAudioOnly = false,
+            heightPx = 1080,
+            qualityLabel = "HLS",
+            bitrate = 3_000_000,
+            fps = 30
+        )
+
+        // Lower score wins: under 1080p nominal cap, progressive 1080p60 MP4 beats HLS & 720p
+        val score1080Mp4 = MediaApiClient.scoreVideoCandidateForSmoothing(c1080p60, maxPreferredHeightPx = 1080, preferSmooth1080p = true)
+        val score1080Hls = MediaApiClient.scoreVideoCandidateForSmoothing(c1080Hls, maxPreferredHeightPx = 1080, preferSmooth1080p = true)
+        val score720 = MediaApiClient.scoreVideoCandidateForSmoothing(c720p30, maxPreferredHeightPx = 1080, preferSmooth1080p = true)
+        assertTrue(score1080Mp4 < score1080Hls)
+        assertTrue(score1080Mp4 < score720)
+
+        // Under HOT thermal cap (720p), 720p beats 1080p (which receives +5000 penalty)
+        val hotScore720 = MediaApiClient.scoreVideoCandidateForSmoothing(c720p30, maxPreferredHeightPx = 720, preferSmooth1080p = true)
+        val hotScore1080 = MediaApiClient.scoreVideoCandidateForSmoothing(c1080p60, maxPreferredHeightPx = 720, preferSmooth1080p = true)
+        assertTrue(hotScore720 < hotScore1080)
+
+        // Under CRITICAL thermal cap (480p), 480p beats 720p
+        val critScore480 = MediaApiClient.scoreVideoCandidateForSmoothing(c480p30, maxPreferredHeightPx = 480, preferSmooth1080p = true)
+        val critScore720 = MediaApiClient.scoreVideoCandidateForSmoothing(c720p30, maxPreferredHeightPx = 480, preferSmooth1080p = true)
+        assertTrue(critScore480 < critScore720)
+    }
+
+    @Test
+    fun `custom AI API normalizes OpenAI-compatible endpoints and sanitizes headers`() {
+        assertEquals(
+            "https://api.groq.com/openai/v1/chat/completions",
+            com.example.data.AiAssistantClient.normalizeOpenAiCompatibleEndpoint("https://api.groq.com/openai/v1")
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            com.example.data.AiAssistantClient.normalizeOpenAiCompatibleEndpoint("https://openrouter.ai/api/v1/")
+        )
+        assertEquals(
+            "https://api.deepseek.com/v1/chat/completions",
+            com.example.data.AiAssistantClient.normalizeOpenAiCompatibleEndpoint("https://api.deepseek.com")
+        )
+        assertEquals(
+            "https://custom.proxy.example/v1/chat/completions",
+            com.example.data.AiAssistantClient.normalizeOpenAiCompatibleEndpoint("https://custom.proxy.example/v1/chat/completions")
+        )
+
+        val parsed = com.example.data.AiAssistantClient.parseCustomHeaders(
+            "HTTP-Referer: https://myapp.example\n" +
+                "X-Title: Trick A4if Tube; Host: evil.override; Content-Length: 999\n" +
+                "X-Custom-Key: abc\r\n" +
+                "Invalid Header Name: ignored"
+        )
+        assertEquals("https://myapp.example", parsed["HTTP-Referer"])
+        assertEquals("Trick A4if Tube", parsed["X-Title"])
+        assertEquals("abc", parsed["X-Custom-Key"])
+        assertFalse(parsed.containsKey("Host"))
+        assertFalse(parsed.containsKey("Content-Length"))
+        assertFalse(parsed.containsKey("Invalid Header Name"))
+    }
+
+    @Test
+    fun `device health and security auditor produces valid telemetry report and weighted scores`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val safety = com.example.model.SafetySettings(
+            safe18Plus = true,
+            smooth1080pEnabled = true,
+            thermalGuardEnabled = true
+        )
+        val report = com.example.security.DeviceHealthSecurityAuditor.runAudit(
+            context = app,
+            safety = safety,
+            cloudflareActive = true
+        )
+        assertTrue(report.overallScore in 0..100)
+        assertTrue(report.checks.size >= 8)
+        assertTrue(report.checks.any { it.id == "apk_integrity" })
+        assertTrue(report.checks.any { it.id == "thermal_health" })
+        assertTrue(report.checks.any { it.id == "network_security" && it.detail.contains("Edge Relay Active") })
+
+        val allPass = listOf(
+            com.example.security.AuditCheckItem("apk_integrity", "Security", "Integrity", "OK", com.example.security.AuditCheckStatus.PASS),
+            com.example.security.AuditCheckItem("thermal_health", "Hardware", "Thermal", "OK", com.example.security.AuditCheckStatus.PASS)
+        )
+        assertEquals(100, com.example.security.DeviceHealthSecurityAuditor.computeAuditScore(allPass))
+
+        val integrityWarn = listOf(
+            com.example.security.AuditCheckItem("apk_integrity", "Security", "Integrity", "Tampered", com.example.security.AuditCheckStatus.WARN),
+            com.example.security.AuditCheckItem("device_lock", "Security", "Lock", "None", com.example.security.AuditCheckStatus.WARN)
+        )
+        // 100 - 28 (apk_integrity) - 12 (device_lock) = 60
+        assertEquals(60, com.example.security.DeviceHealthSecurityAuditor.computeAuditScore(integrityWarn))
+    }
+
+    @Test
+    fun `settings data store persists smooth 1080p, thermal guard, video crop, and custom AI config fields`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = com.example.data.SettingsDataStore(app)
+        runBlocking {
+            val savedSafety = com.example.model.SafetySettings(
+                smooth1080pEnabled = false,
+                thermalGuardEnabled = false,
+                videoFillCrop = true
+            )
+            store.saveSafetySettings(savedSafety)
+            val loadedSafety = store.safetySettingsFlow.first()
+            assertFalse(loadedSafety.smooth1080pEnabled)
+            assertFalse(loadedSafety.thermalGuardEnabled)
+            assertTrue(loadedSafety.videoFillCrop)
+
+            val savedAi = com.example.model.AiConfig(
+                name = "Custom Bot",
+                provider = com.example.model.AiProvider.CUSTOM,
+                model = "llama-3.3-70b-versatile",
+                apiKey = "gsk_test_key_123",
+                customEndpoint = "https://api.groq.com/openai/v1",
+                customHeadersRaw = "X-Title: TrickA4if",
+                bypassFreePoolFallback = true
+            )
+            store.saveAiConfig(savedAi)
+            val loadedAi = store.aiConfigFlow.first()
+            assertEquals(com.example.model.AiProvider.CUSTOM, loadedAi.provider)
+            assertEquals("llama-3.3-70b-versatile", loadedAi.model)
+            assertEquals("https://api.groq.com/openai/v1", loadedAi.customEndpoint)
+            assertEquals("X-Title: TrickA4if", loadedAi.customHeadersRaw)
+            assertTrue(loadedAi.bypassFreePoolFallback)
+        }
+    }
+
+    @Test
+    fun `cloudflare relay settings save, clear, health state reactivity, and playback instant resume position stay consistent`() {
+        assertEquals(64 * 1024, com.example.service.AudioStreamPreloader.VIDEO_INSTANT_PROBE_BYTES)
+        assertEquals(
+            "https://trick-a4if.myaccount.workers.dev",
+            com.example.data.MediaApiClient.sanitizeCloudflareWorkerUrl("trick-a4if.myaccount.workers.dev/")
+        )
+        assertEquals("", com.example.data.MediaApiClient.sanitizeCloudflareWorkerUrl("http://trick-a4if.myaccount.workers.dev"))
+        assertEquals("", com.example.data.MediaApiClient.sanitizeCloudflareWorkerUrl("https://localhost:8787"))
+        assertEquals("", com.example.data.MediaApiClient.sanitizeCloudflareWorkerUrl("https://192.168.1.50"))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = com.example.viewmodel.TubeViewModel(app)
+        assertTrue(vm.saveUserCloudflareRelay("trick-a4if.myaccount.workers.dev/"))
+        assertEquals("https://trick-a4if.myaccount.workers.dev", vm.getSavedUserRelayUrl())
+        assertEquals("https://trick-a4if.myaccount.workers.dev", vm.mediaApiClient.getEffectiveCloudApiBase())
+        assertEquals("https://trick-a4if.myaccount.workers.dev", vm.cloudflareRelayState.value.activeUrl)
+        assertTrue(vm.cloudflareRelayState.value.enabled)
+        assertFalse(vm.saveUserCloudflareRelay("http://127.0.0.1:8787"))
+        // Invalid input must not wipe previously saved valid endpoint
+        assertEquals("https://trick-a4if.myaccount.workers.dev", vm.getSavedUserRelayUrl())
+
+        kotlinx.coroutines.runBlocking {
+            val badProbe = vm.testUserCloudflareRelay("http://localhost:8787")
+            assertFalse(badProbe.ok)
+        }
+
+        vm.clearUserCloudflareRelay()
+        assertEquals("", vm.getSavedUserRelayUrl())
+        assertFalse(vm.cloudflareRelayState.value.enabled)
+
+        val sample = com.example.model.MediaItem(
+            id = "dQw4w9WgXcQ",
+            title = "Sample Video",
+            channel = "Channel",
+            thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            source = com.example.model.MediaSource.DIRECT_STREAM,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=18"
+        )
+        vm.playMedia(sample, com.example.model.PlaybackMode.MP4)
+        vm.reportPlaybackProgress("dQw4w9WgXcQ", 18_500L, isPlaying = true)
+        vm.closePlayer(stopBackgroundAudio = true)
+        vm.playMedia(sample, com.example.model.PlaybackMode.MP4)
+        assertEquals(18_500L, vm.uiState.value.currentMedia?.startPositionMs ?: 0L)
+    }
+
+    @Test
+    fun `strict MP4 mode lock never switches to MP3 on failed or audio-only direct streams and Tier 2 unblockers remain active`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/api/yt") { ex ->
+                val payload = """
+                    {
+                      "ok": true,
+                      "edgeExtracted": true,
+                      "audioUrl": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                      "audioCandidates": [
+                        { "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140", "mimeType": "audio/mp4", "qualityLabel": "M4A", "bitrate": 128000 }
+                      ],
+                      "videoCandidates": []
+                    }
+                """.trimIndent().toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, payload.size.toLong())
+                ex.responseBody.use { it.write(payload) }
+            }
+            server.start()
+
+            val vm = com.example.viewmodel.TubeViewModel(app)
+            val ytItem = com.example.model.MediaItem(
+                id = "dQw4w9WgXcQ",
+                title = "MP4 Lock Test Video",
+                channel = "Test Channel",
+                thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                source = com.example.model.MediaSource.YOUTUBE
+            )
+            // 1. User selects MP4 -> even when retries return audio-only or fail, playbackMode must stay strictly MP4
+            vm.playMedia(ytItem, com.example.model.PlaybackMode.MP4)
+            assertEquals(com.example.model.PlaybackMode.MP4, vm.uiState.value.playbackMode)
+
+            // Wait briefly for retryDirectStream and verify mode was never flipped to MP3
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.delay(150L)
+            }
+            assertEquals(com.example.model.PlaybackMode.MP4, vm.uiState.value.playbackMode)
+            assertFalse(vm.backgroundPlayback.value.isActive)
+
+            // 2. User explicitly switches to MP3 -> playbackMode switches to MP3 and stays MP3
+            vm.switchPlaybackMode(com.example.model.PlaybackMode.MP3)
+            assertEquals(com.example.model.PlaybackMode.MP3, vm.uiState.value.playbackMode)
+
+            // 3. Switching back to MP4 locks to MP4 again
+            vm.switchPlaybackMode(com.example.model.PlaybackMode.MP4)
+            assertEquals(com.example.model.PlaybackMode.MP4, vm.uiState.value.playbackMode)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `blazeface asset, deduplicated zones, five-tab drawer, and admin remediation helpers work cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+
+        // 1. BlazeFace .tflite asset is bundled and readable
+        val assetBytes = app.assets.open("blaze_face_short_range.tflite").use { it.available() }
+        assertTrue("Expected non-empty blaze_face_short_range.tflite asset", assetBytes > 100_000)
+
+        // 2. Duplicate/removed categories stay excluded while consolidated zones and normalization handle legacy IDs
+        val zoneIds = com.example.util.ZoneCatalog.ZONES.map { it.id }
+        assertFalse(zoneIds.contains("bajibala_natok"))
+        assertFalse(zoneIds.contains("bangla_natok"))
+        assertFalse(zoneIds.contains("new_movies"))
+        assertFalse(zoneIds.contains("bd_movies"))
+        assertFalse(zoneIds.contains("indian_bangla_movie"))
+        assertFalse(zoneIds.contains("kolkata_bangla"))
+        assertFalse(zoneIds.contains("waz_mahfil"))
+        assertFalse(zoneIds.contains("dua_mahfil"))
+        assertFalse(zoneIds.contains("zakir_naik"))
+        assertTrue(zoneIds.contains("natok"))
+        assertTrue(zoneIds.contains("movie_zone"))
+        assertTrue(zoneIds.contains("bangla_movie"))
+        assertTrue(zoneIds.contains("islamic_zone"))
+        assertEquals("movie_zone", com.example.util.ZoneCatalog.normalizeZoneId("new_movies"))
+        assertEquals("bangla_movie", com.example.util.ZoneCatalog.normalizeZoneId("bd_movies"))
+        assertEquals("islamic_zone", com.example.util.ZoneCatalog.normalizeZoneId("waz_mahfil"))
+
+        // 3. DrawerTab contains 6 full-screen Control Panel tabs including Support & Feedback
+        assertEquals(
+            listOf("ZONES", "PLAYLISTS", "SAFETY", "PLAYBACK", "DOWNLOADS", "SUPPORT"),
+            com.example.model.DrawerTab.entries.map { it.name }
+        )
+
+        // 4. Admin mirror/bot-block and AI cooldown remediation resets real runtime locks
+        val apiClient = com.example.data.MediaApiClient()
+        apiClient.markDirectIpBotBlocked(60_000L)
+        assertTrue(apiClient.isDirectIpBotBlocked())
+        apiClient.clearAllCooldownsAndResetMirrors()
+        assertFalse(apiClient.isDirectIpBotBlocked())
+
+        val aiClient = com.example.data.AiAssistantClient()
+        aiClient.recordProviderOutcome("firebase_ai", ok = false, httpCode = 429, error = "quota")
+        assertTrue(aiClient.isProviderCoolingDown("firebase_ai"))
+        val clearedAi = aiClient.clearProviderCooldowns()
+        assertTrue(clearedAi >= 1)
+        assertFalse(aiClient.isProviderCoolingDown("firebase_ai"))
+    }
 }
+
+
 

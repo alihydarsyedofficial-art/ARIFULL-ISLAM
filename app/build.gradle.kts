@@ -21,7 +21,9 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val cfWorkerUrl = (System.getenv("CLOUDFLARE_WORKER_URL") ?: "").trim().replace("\"", "\\\"")
+    val cfWorkerUrl = (System.getenv("CLOUDFLARE_WORKER_URL")
+        ?: project.findProperty("CLOUDFLARE_WORKER_URL")?.toString()
+        ?: "").trim().replace("\"", "\\\"")
     buildConfigField("String", "CLOUDFLARE_WORKER_URL", "\"$cfWorkerUrl\"")
   }
 
@@ -75,6 +77,9 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  androidResources {
+    noCompress += listOf("tflite")
   }
 }
 
@@ -135,7 +140,14 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.exoplayer.dash)
+  implementation(libs.androidx.media3.datasource.okhttp)
+  implementation(libs.androidx.media3.ui)
   implementation(libs.mlkit.face.detection)
+  implementation(libs.mediapipe.tasks.vision)
+  implementation(libs.tensorflow.lite)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -140,18 +140,23 @@ class ExampleUnitTest {
         )
 
         val defaultSafety = SafetySettings(safe18Plus = true)
-        assertTrue(ZoneCatalog.matchesZoneCategory(wazVideo, "waz_mahfil", "", defaultSafety))
-        assertFalse(ZoneCatalog.matchesZoneCategory(wazVideo, "dua_mahfil", "", defaultSafety))
-        assertTrue(ZoneCatalog.matchesZoneCategory(duaVideo, "dua_mahfil", "", defaultSafety))
-        assertFalse(ZoneCatalog.matchesZoneCategory(musicVideo, "waz_mahfil", "", defaultSafety))
-        assertFalse(ZoneCatalog.matchesZoneCategory(musicVideo, "dua_mahfil", "", defaultSafety))
+        assertEquals("islamic_zone", ZoneCatalog.normalizeZoneId("waz_mahfil"))
+        assertEquals("islamic_zone", ZoneCatalog.normalizeZoneId("dua_mahfil"))
+        assertEquals("islamic_zone", ZoneCatalog.normalizeZoneId("zakir_naik"))
+        assertEquals("movie_zone", ZoneCatalog.normalizeZoneId("new_movies"))
+        assertEquals("bangla_movie", ZoneCatalog.normalizeZoneId("bd_movies"))
+        assertEquals("bangla_movie", ZoneCatalog.normalizeZoneId("indian_bangla_movie"))
+
+        assertTrue(ZoneCatalog.matchesZoneCategory(wazVideo, "islamic_zone", "", defaultSafety))
+        assertTrue(ZoneCatalog.matchesZoneCategory(duaVideo, "islamic_zone", "", defaultSafety))
+        assertFalse(ZoneCatalog.matchesZoneCategory(musicVideo, "islamic_zone", "", defaultSafety))
         assertTrue(IslamicModeFilter.isAllowed(akbarNasheed))
         assertTrue(ZoneCatalog.matchesZoneCategory(chhotaBheem, "cartoon_zone", "", SafetySettings(kidsZone = true)))
         assertTrue(ZoneCatalog.matchesZoneCategory(bPraakSong, "b_praak", "", defaultSafety))
 
-        val lockedWazSafety = SafetySettings(safe18Plus = true, lockedCategoryId = "waz_mahfil")
-        assertTrue(ZoneCatalog.matchesZoneCategory(wazVideo, "explore", "", lockedWazSafety))
-        assertFalse(ZoneCatalog.matchesZoneCategory(bPraakSong, "b_praak", "", lockedWazSafety))
+        val lockedIslamicSafety = SafetySettings(safe18Plus = true, lockedCategoryId = "islamic_zone")
+        assertTrue(ZoneCatalog.matchesZoneCategory(wazVideo, "explore", "", lockedIslamicSafety))
+        assertFalse(ZoneCatalog.matchesZoneCategory(bPraakSong, "b_praak", "", lockedIslamicSafety))
     }
 
     @Test

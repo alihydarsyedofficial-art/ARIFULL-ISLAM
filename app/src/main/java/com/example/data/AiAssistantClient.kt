@@ -40,6 +40,14 @@ enum class AiIntent {
     MEDIA_SEARCH
 }
 
+data class CustomAiEndpointPreset(
+    val id: String,
+    val label: String,
+    val endpointUrl: String,
+    val defaultModel: String,
+    val sampleHeaders: String = ""
+)
+
 data class FreeAiReply(
     val text: String,
     val provider: String,
@@ -173,6 +181,27 @@ class AiAssistantClient(
         discoveredPollinationsModels.set(emptyList())
         discoveredOvhModels.set(emptyList())
         lastDiscoveryAtMs = 0L
+    }
+
+    /**
+     * Clears temporary rate-limit/timeout backoff cooldowns so Admin remediation can
+     * immediately re-enable AI providers and force fresh model discovery.
+     */
+    fun clearProviderCooldowns(): Int {
+        var resetCount = 0
+        providerHealth.keys.toList().forEach { key ->
+            val rec = providerHealth[key]
+            if (rec != null && (rec.cooldownUntilMs > 0L || rec.failCount > 0)) {
+                providerHealth[key] = rec.copy(
+                    cooldownUntilMs = 0L,
+                    consecutiveFailures = 0,
+                    lastError = ""
+                )
+                resetCount++
+            }
+        }
+        lastDiscoveryAtMs = 0L
+        return resetCount
     }
 
     internal fun setDiscoveredModelsForTesting(
@@ -543,7 +572,7 @@ class AiAssistantClient(
                 model = "$PRIMARY_GEMINI_MODEL / $FAST_GEMINI_MODEL",
                 requiresKey = true,
                 ready = resolved.gemini.isNotEmpty(),
-                note = if (resolved.gemini.isNotEmpty()) "${resolved.gemini.size} key(s) active" else "Optional Gemini key (aistudio.google.com)",
+                note = if (resolved.gemini.isNotEmpty()) "${resolved.gemini.size} key(s) active" else "Optional Gemini API key",
                 nowMs = nowMs
             ),
             statusWithTelemetry(
@@ -1747,6 +1776,92 @@ class AiAssistantClient(
             RegexOption.IGNORE_CASE
         )
 
+        val CUSTOM_ENDPOINT_PRESETS: List<CustomAiEndpointPreset> = listOf(
+            CustomAiEndpointPreset(
+                id = "groq",
+                label = "Groq",
+                endpointUrl = "https://api.groq.com/openai/v1/chat/completions",
+                defaultModel = "llama-3.3-70b-versatile"
+            ),
+            CustomAiEndpointPreset(
+                id = "openrouter",
+                label = "OpenRouter",
+                endpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+                defaultModel = "meta-llama/llama-3.3-70b-instruct:free",
+                sampleHeaders = "HTTP-Referer: https://trick-a4if.vercel.app\nX-Title: TRICK A4IF TUBE"
+            ),
+            CustomAiEndpointPreset(
+                id = "deepseek",
+                label = "DeepSeek",
+                endpointUrl = "https://api.deepseek.com/chat/completions",
+                defaultModel = "deepseek-chat"
+            ),
+            CustomAiEndpointPreset(
+                id = "together",
+                label = "Together AI",
+                endpointUrl = "https://api.together.xyz/v1/chat/completions",
+                defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+            ),
+            CustomAiEndpointPreset(
+                id = "openai_compat",
+                label = "OpenAI-Compat",
+                endpointUrl = "https://api.openai.com/v1/chat/completions",
+                defaultModel = "gpt-4o-mini"
+            )
+        )
+
+        fun normalizeOpenAiCompatibleEndpoint(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val validation = UrlSecurity.validateStrictHttpsUrl(trimmed)
+            if (!validation.valid || validation.normalizedUrl.isNullOrBlank()) return trimmed
+            val clean = validation.normalizedUrl.trimEnd('/')
+            val lower = clean.lowercase()
+            return when {
+                lower.endsWith("/chat/completions") ||
+                    lower.endsWith("/responses") ||
+                    lower.endsWith("/messages") ||
+                    lower.endsWith(":generatecontent") -> clean
+                lower.endsWith("/v1") || lower.endsWith("/openai") -> "$clean/chat/completions"
+                else -> {
+                    val path = runCatching { java.net.URI(clean).path.orEmpty().trimEnd('/') }.getOrDefault("")
+                    if (path.isEmpty()) "$clean/v1/chat/completions" else "$clean/chat/completions"
+                }
+            }
+        }
+
+        private val BLOCKED_CUSTOM_HEADER_NAMES = setOf(
+            "host",
+            "content-length",
+            "transfer-encoding",
+            "connection"
+        )
+        private val VALID_HEADER_NAME_REGEX = Regex("^[A-Za-z0-9-]+$")
+
+        fun parseCustomHeaders(raw: String): Map<String, String> {
+            if (raw.isBlank()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            raw.split('\n', ';').forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@forEach
+                val colonIdx = trimmed.indexOf(':')
+                if (colonIdx <= 0) return@forEach
+                val key = trimmed.substring(0, colonIdx).trim()
+                val value = trimmed.substring(colonIdx + 1)
+                    .replace("\r", "")
+                    .replace("\n", "")
+                    .trim()
+                if (key.isNotEmpty() &&
+                    value.isNotEmpty() &&
+                    VALID_HEADER_NAME_REGEX.matches(key) &&
+                    key.lowercase() !in BLOCKED_CUSTOM_HEADER_NAMES
+                ) {
+                    out[key] = value.take(512)
+                }
+            }
+            return out
+        }
+
         fun extractUrlsFromText(text: String): List<String> {
             return URL_EXTRACT_REGEX.findAll(text)
                 .map { it.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'') }
@@ -2072,7 +2187,7 @@ class AiAssistantClient(
     }
 
     suspend fun testConnection(config: AiConfig): Result<String> = withContext(Dispatchers.IO) {
-        if (config.apiKey.isBlank()) {
+        if (config.apiKey.isBlank() && !(config.provider == AiProvider.CUSTOM && config.bypassFreePoolFallback)) {
             val freeRes = askFreeAi(
                 prompt = "Reply with only: Connected OK",
                 systemPrompt = "You are a connection verifier.",
@@ -2083,32 +2198,40 @@ class AiAssistantClient(
             }
         }
         runCatching {
+            val startedNs = System.nanoTime()
             val testPrompt = "Reply with only: Connected OK"
+            val resolvedModel = config.model.ifBlank { config.provider.defaultModel }
+            var verifiedTargetLabel = resolvedModel
             when (config.provider) {
                 AiProvider.GEMINI -> callGemini(config, testPrompt)
                 AiProvider.CLAUDE -> callClaude(config, testPrompt)
                 AiProvider.OPENAI -> callOpenAiCompatible(
                     endpoint = "https://api.openai.com/v1/chat/completions",
                     apiKey = config.apiKey,
-                    model = config.model.ifBlank { AiProvider.OPENAI.defaultModel },
+                    model = resolvedModel,
                     systemPrompt = "You are a connection verifier.",
                     userContent = testPrompt
                 )
                 AiProvider.CUSTOM -> {
-                    val validation = UrlSecurity.validateStrictHttpsUrl(config.customEndpoint)
+                    val normalizedEndpoint = normalizeOpenAiCompatibleEndpoint(config.customEndpoint)
+                    val validation = UrlSecurity.validateStrictHttpsUrl(normalizedEndpoint)
                     if (!validation.valid) {
                         throw IllegalArgumentException(validation.reason ?: "Invalid custom endpoint URL.")
                     }
+                    val headers = parseCustomHeaders(config.customHeadersRaw)
                     callOpenAiCompatible(
                         endpoint = validation.normalizedUrl!!,
                         apiKey = config.apiKey,
-                        model = config.model.ifBlank { AiProvider.CUSTOM.defaultModel },
+                        model = resolvedModel,
                         systemPrompt = "You are a connection verifier.",
-                        userContent = testPrompt
+                        userContent = testPrompt,
+                        extraHeaders = headers
                     )
+                    verifiedTargetLabel = "$resolvedModel • ${validation.normalizedUrl}"
                 }
             }
-            "API key verified (${config.model.ifBlank { config.provider.defaultModel }})."
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            "Verified in ${elapsedMs}ms ($verifiedTargetLabel)."
         }
     }
 
@@ -2118,7 +2241,7 @@ class AiAssistantClient(
         userContent: String
     ): Pair<String, String> {
         val combinedPrompt = "$systemPrompt\n\n$userContent"
-        if (config.apiKey.isBlank()) {
+        if (config.apiKey.isBlank() && !(config.provider == AiProvider.CUSTOM && config.bypassFreePoolFallback)) {
             val res = askFreeAi(
                 prompt = userContent,
                 systemPrompt = systemPrompt,
@@ -2127,34 +2250,41 @@ class AiAssistantClient(
             return res.text to "${res.provider} • ${res.model}"
         }
         return try {
+            val resolvedModel = config.model.ifBlank { config.provider.defaultModel }
             val text = when (config.provider) {
                 AiProvider.GEMINI -> callGemini(config, combinedPrompt)
                 AiProvider.CLAUDE -> callClaude(config, combinedPrompt)
                 AiProvider.OPENAI -> callOpenAiCompatible(
                     endpoint = "https://api.openai.com/v1/chat/completions",
                     apiKey = config.apiKey,
-                    model = config.model.ifBlank { AiProvider.OPENAI.defaultModel },
+                    model = resolvedModel,
                     systemPrompt = systemPrompt,
                     userContent = userContent
                 )
                 AiProvider.CUSTOM -> {
-                    val validation = UrlSecurity.validateStrictHttpsUrl(config.customEndpoint)
+                    val normalizedEndpoint = normalizeOpenAiCompatibleEndpoint(config.customEndpoint)
+                    val validation = UrlSecurity.validateStrictHttpsUrl(normalizedEndpoint)
                     if (!validation.valid) {
                         throw IllegalArgumentException(validation.reason ?: "Invalid custom endpoint URL.")
                     }
+                    val headers = parseCustomHeaders(config.customHeadersRaw)
                     callOpenAiCompatible(
                         endpoint = validation.normalizedUrl!!,
                         apiKey = config.apiKey,
-                        model = config.model.ifBlank { AiProvider.CUSTOM.defaultModel },
+                        model = resolvedModel,
                         systemPrompt = systemPrompt,
-                        userContent = userContent
+                        userContent = userContent,
+                        extraHeaders = headers
                     )
                 }
             }
-            text to "${config.provider.label} • ${config.model.ifBlank { config.provider.defaultModel }}"
+            text to "${config.provider.label} • $resolvedModel"
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (config.bypassFreePoolFallback) {
+                throw e
+            }
             val res = askFreeAi(
                 prompt = userContent,
                 systemPrompt = systemPrompt,

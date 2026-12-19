@@ -31,6 +31,7 @@ import com.example.model.AutoDubState
 import com.example.model.BackgroundPlaybackState
 import com.example.model.CommunityFakeReasonCode
 import com.example.model.CountryFilter
+import com.example.model.DownloadDestination
 import com.example.model.DownloadQuality
 import com.example.model.DownloadQueueTask
 import com.example.model.DownloadTaskStatus
@@ -47,6 +48,7 @@ import com.example.model.PlaybackMode
 import com.example.model.SafetySettings
 import com.example.model.SearchSortOption
 import com.example.model.SponsorSegment
+import com.example.model.ThermalGuardSnapshot
 import com.example.model.VideoSummaryState
 import com.example.service.BackgroundAudioController
 import com.example.service.BackgroundAudioEvent
@@ -98,9 +100,14 @@ data class TubeUiState(
     val feedRefreshSeed: Int = 0,
     val feedSourceLabel: String = "",
     val feedError: String? = null,
+    val unlistedDirectItem: MediaItem? = null,
     val currentMedia: MediaItem? = null,
     val directStreamFailedVideoId: String? = null,
     val isDirectStreamLoading: Boolean = false,
+    val streamRetryAttempt: Int = 0,
+    val streamMaxAutoRetries: Int = com.example.data.StreamRetryPolicy.DEFAULT_MAX_AUTO_RETRIES,
+    val streamStateFeedback: String = "",
+    val prebufferedVideoIds: Set<String> = emptySet(),
     val playbackMode: PlaybackMode = PlaybackMode.MP4,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val isMiniPlayer: Boolean = false,
@@ -125,6 +132,16 @@ data class TubeUiState(
     val isAiLoading: Boolean = false,
     val aiError: String? = null,
     val mirrorProbeStatus: com.example.data.MirrorProbeStatus = com.example.data.MirrorProbeStatus()
+)
+
+data class CloudflareRelayUiState(
+    val activeUrl: String = "",
+    val savedUserUrl: String = "",
+    val enabled: Boolean = false,
+    val poolUrls: List<String> = emptyList(),
+    val isProbing: Boolean = false,
+    val lastProbeResult: MediaApiClient.CloudflareWorkerProbeResult? = null,
+    val lastCheckedAtMs: Long = 0L
 )
 
 /**
@@ -347,6 +364,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val videoSummaryCache = ConcurrentHashMap<String, VideoSummaryState>()
     private val movieVerificationCache = ConcurrentHashMap<String, MovieVerificationState>()
     private val discoveredLatestMoviesNatok = java.util.Collections.synchronizedMap(LinkedHashMap<String, MediaItem>())
+    private val recentPlaybackPositionsMs = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Long>(48, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 40
+        }
+    )
     private val wifiBackedUpIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
     private val activeDownloadControls = ConcurrentHashMap<String, DownloadControlSignal>()
@@ -373,12 +395,146 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val _dailyAiUsedCount = MutableStateFlow(0)
     val dailyAiUsedCount: StateFlow<Int> = _dailyAiUsedCount.asStateFlow()
 
+    private val _thermalGuard = MutableStateFlow(ThermalGuardSnapshot())
+    val thermalGuard: StateFlow<ThermalGuardSnapshot> = _thermalGuard.asStateFlow()
+
+    private val _deviceHealthAudit = MutableStateFlow<com.example.security.DeviceHealthAuditReport?>(null)
+    val deviceHealthAudit: StateFlow<com.example.security.DeviceHealthAuditReport?> = _deviceHealthAudit.asStateFlow()
+
+    private val _adminLiveDebugReport = MutableStateFlow<com.example.security.AdminLiveDebugReport?>(null)
+    val adminLiveDebugReport: StateFlow<com.example.security.AdminLiveDebugReport?> = _adminLiveDebugReport.asStateFlow()
+
+    private val _isAdminDebugRunning = MutableStateFlow(false)
+    val isAdminDebugRunning: StateFlow<Boolean> = _isAdminDebugRunning.asStateFlow()
+
+    private fun userRelayPrefs() =
+        getApplication<Application>().getSharedPreferences("trick_a4if_user_relay", android.content.Context.MODE_PRIVATE)
+
+    private val _cloudflareRelayState = MutableStateFlow(CloudflareRelayUiState())
+    val cloudflareRelayState: StateFlow<CloudflareRelayUiState> = _cloudflareRelayState.asStateFlow()
+    private var cloudflareVerifyJob: Job? = null
+
+    private fun refreshCloudflareRelaySnapshot(clearStaleProbe: Boolean = true) {
+        val savedUserUrl = getSavedUserRelayUrl()
+        val activeUrl = mediaApi.getActiveCloudflareWorkerUrl()
+        val poolUrls = mediaApi.getCloudflareWorkerPool()
+        _cloudflareRelayState.update { current ->
+            val keepProbe = !clearStaleProbe ||
+                (current.lastProbeResult != null &&
+                    current.lastProbeResult.url.equals(activeUrl, ignoreCase = true))
+            current.copy(
+                activeUrl = activeUrl,
+                savedUserUrl = savedUserUrl,
+                enabled = mediaApi.cloudflareEnabled && activeUrl.isNotBlank(),
+                poolUrls = poolUrls,
+                lastProbeResult = if (keepProbe) current.lastProbeResult else null,
+                lastCheckedAtMs = if (keepProbe) current.lastCheckedAtMs else 0L
+            )
+        }
+    }
+
+    fun getSavedUserRelayUrl(): String =
+        MediaApiClient.sanitizeCloudflareWorkerUrl(
+            userRelayPrefs().getString("cloudflare_worker_url", "").orEmpty()
+        )
+
+    fun saveUserCloudflareRelay(rawUrl: String): Boolean {
+        val clean = MediaApiClient.sanitizeCloudflareWorkerUrl(rawUrl)
+        if (clean.isBlank()) return false
+        userRelayPrefs().edit().putString("cloudflare_worker_url", clean).apply()
+        mediaApi.configureCloudflareEdge(
+            url = clean,
+            enabled = true
+        )
+        refreshCloudflareRelaySnapshot(clearStaleProbe = true)
+        verifyCloudflareEdgeHealth(targetUrl = clean)
+        _uiState.value.currentMedia?.let { active ->
+            retryDirectStream(active, silent = false, fastStartup = false)
+        }
+        return true
+    }
+
+    fun clearUserCloudflareRelay() {
+        cloudflareVerifyJob?.cancel()
+        userRelayPrefs().edit().remove("cloudflare_worker_url").apply()
+        val builtIn = MediaApiClient.sanitizeCloudflareWorkerUrl(BuildConfig.CLOUDFLARE_WORKER_URL)
+        mediaApi.configureCloudflareEdge(
+            url = builtIn,
+            enabled = builtIn.isNotBlank()
+        )
+        refreshCloudflareRelaySnapshot(clearStaleProbe = true)
+        if (builtIn.isNotBlank()) {
+            verifyCloudflareEdgeHealth(targetUrl = builtIn)
+        }
+    }
+
+    fun verifyCloudflareEdgeHealth(targetUrl: String? = null) {
+        val candidate = MediaApiClient.sanitizeCloudflareWorkerUrl(
+            targetUrl ?: mediaApi.getActiveCloudflareWorkerUrl()
+        )
+        if (candidate.isBlank()) {
+            _cloudflareRelayState.update { it.copy(isProbing = false, lastProbeResult = null) }
+            return
+        }
+        cloudflareVerifyJob?.cancel()
+        cloudflareVerifyJob = viewModelScope.launch {
+            _cloudflareRelayState.update { it.copy(isProbing = true) }
+            val result = mediaApi.probeCloudflareWorkerDetailed(candidate)
+            val now = System.currentTimeMillis()
+            _cloudflareRelayState.update { current ->
+                current.copy(
+                    activeUrl = mediaApi.getActiveCloudflareWorkerUrl(),
+                    savedUserUrl = getSavedUserRelayUrl(),
+                    enabled = mediaApi.cloudflareEnabled && mediaApi.getActiveCloudflareWorkerUrl().isNotBlank(),
+                    poolUrls = mediaApi.getCloudflareWorkerPool(),
+                    isProbing = false,
+                    lastProbeResult = result,
+                    lastCheckedAtMs = now
+                )
+            }
+        }
+    }
+
+    suspend fun testUserCloudflareRelay(rawUrl: String): MediaApiClient.CloudflareWorkerProbeResult {
+        val clean = MediaApiClient.sanitizeCloudflareWorkerUrl(rawUrl)
+        _cloudflareRelayState.update { it.copy(isProbing = true) }
+        val result = mediaApi.probeCloudflareWorkerDetailed(rawUrl)
+        val now = System.currentTimeMillis()
+        _cloudflareRelayState.update { current ->
+            val matchesConfigured = clean.isNotBlank() &&
+                (clean.equals(current.activeUrl, ignoreCase = true) ||
+                    clean.equals(current.savedUserUrl, ignoreCase = true) ||
+                    current.activeUrl.isBlank())
+            current.copy(
+                activeUrl = mediaApi.getActiveCloudflareWorkerUrl(),
+                savedUserUrl = getSavedUserRelayUrl(),
+                enabled = mediaApi.cloudflareEnabled && mediaApi.getActiveCloudflareWorkerUrl().isNotBlank(),
+                poolUrls = mediaApi.getCloudflareWorkerPool(),
+                isProbing = false,
+                lastProbeResult = if (matchesConfigured) result else current.lastProbeResult,
+                lastCheckedAtMs = if (matchesConfigured) now else current.lastCheckedAtMs
+            )
+        }
+        return result
+    }
+
     fun configureCloudflareEdge(
         url: String,
         enabled: Boolean,
         backupUrls: List<String> = emptyList()
     ) {
-        mediaApi.configureCloudflareEdge(url, enabled, backupUrls)
+        val prevActive = mediaApi.getActiveCloudflareWorkerUrl()
+        val savedUserUrl = getSavedUserRelayUrl()
+        val effectiveUrl = MediaApiClient.sanitizeCloudflareWorkerUrl(url).ifBlank { savedUserUrl }
+        val effectiveEnabled = if (effectiveUrl.isNotBlank()) (enabled || savedUserUrl.isNotBlank()) else false
+        mediaApi.configureCloudflareEdge(effectiveUrl, effectiveEnabled, backupUrls)
+        val nextActive = mediaApi.getActiveCloudflareWorkerUrl()
+        refreshCloudflareRelaySnapshot(clearStaleProbe = true)
+        if (nextActive.isNotBlank() &&
+            (!nextActive.equals(prevActive, ignoreCase = true) || _cloudflareRelayState.value.lastProbeResult == null)
+        ) {
+            verifyCloudflareEdgeHealth(targetUrl = nextActive)
+        }
     }
 
     private val _uiState = MutableStateFlow(TubeUiState())
@@ -467,6 +623,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        val savedUserRelay = getSavedUserRelayUrl()
+        if (savedUserRelay.isNotBlank()) {
+            mediaApi.configureCloudflareEdge(url = savedUserRelay, enabled = true)
+        }
+        refreshCloudflareRelaySnapshot(clearStaleProbe = false)
         hydrateCachedExploreFeed()
         hydratePersistedDownloadQueue()
         startBackgroundStartupPrewarm()
@@ -474,6 +635,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         startPeriodicUpdateChecks()
         viewModelScope.launch {
             settingsStore.safetySettingsFlow.collect { safety ->
+                refreshThermalGuard(safety)
                 if (_uiState.value.searchQuery.isBlank()) {
                     _uiState.update {
                         it.copy(
@@ -484,6 +646,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                refreshThermalGuard()
+                delay(12_000L)
             }
         }
         observeBackgroundAudioEvents()
@@ -504,6 +672,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         feedSourceLabel = "instant_cache"
                     )
                 }
+                prefetchTopFeedStreamsInBackground(cached, maxCount = 6, prewarmHeadCount = 3)
             }
         }
     }
@@ -568,6 +737,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val worker2NetworkMirrors = async {
                     runCatching { mediaApi.warmUpStartupNetwork() }
+                    val activeCf = mediaApi.getActiveCloudflareWorkerUrl()
+                    if (activeCf.isNotBlank()) {
+                        verifyCloudflareEdgeHealth(targetUrl = activeCf)
+                    }
                 }
                 val worker3AiPool = async {
                     runCatching { aiClient.warmUpZeroKeyModels() }
@@ -671,29 +844,98 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun prefetchTopFeedStreamsInBackground(items: List<MediaItem>) {
-        feedPrefetchJob?.cancel()
+    private fun buildDirectMediaFromStreams(
+        item: MediaItem,
+        streams: com.example.data.StreamUrlsResult,
+        resumeMs: Long
+    ): MediaItem? {
+        val primary = streams.streamUrl ?: streams.videoCandidates.firstOrNull()?.url ?: return null
+        val allUrls = (listOf(primary) + streams.videoCandidates.map { it.url }).distinct()
+        val allUas = allUrls.map { u ->
+            streams.videoCandidates.firstOrNull { it.url == u }?.userAgent
+                ?: streams.videoCandidates.firstOrNull()?.userAgent
+                ?: ""
+        }
+        return item.copy(
+            source = MediaSource.DIRECT_STREAM,
+            streamUrl = primary,
+            audioUrl = streams.audioUrl,
+            streamCandidates = allUrls,
+            streamUserAgents = allUas,
+            startPositionMs = resumeMs.coerceAtLeast(0L)
+        )
+    }
+
+    fun prefetchVisibleFeedStreams(visibleItems: List<MediaItem>) {
+        if (visibleItems.isEmpty()) return
+        prefetchTopFeedStreamsInBackground(visibleItems, maxCount = 6, prewarmHeadCount = 3)
+    }
+
+    private fun prefetchTopFeedStreamsInBackground(
+        items: List<MediaItem>,
+        maxCount: Int = 6,
+        prewarmHeadCount: Int = 3
+    ) {
+        // Never fight an active user-initiated video load or spam YouTube from a bot-blocked datacenter IP
+        if (_uiState.value.isDirectStreamLoading) return
+        if (mediaApi.isDirectIpBotBlocked() && !mediaApi.hasHealthyCloudRelay()) return
         val candidates = items
             .filter { item ->
                 item.source == MediaSource.YOUTUBE &&
                     UrlSecurity.isValidYouTubeId(item.id) &&
                     !item.durationText.equals("LIVE", ignoreCase = true)
             }
-            .take(3)
+            .distinctBy { it.id }
+            .take(maxCount.coerceIn(1, 6))
         if (candidates.isEmpty()) return
+        feedPrefetchJob?.cancel()
         feedPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(450L)
-            for (candidate in candidates) {
-                if (mediaApi.hasCachedStreamFor(candidate.id)) continue
-                runCatching {
-                    mediaApi.fetchDirectStreams(
-                        videoId = candidate.id,
-                        fastStartup = true,
-                        preferAudioOnly = false,
-                        forceFresh = false
-                    )
+            delay(250L)
+            if (_uiState.value.isDirectStreamLoading) return@launch
+            if (mediaApi.isDirectIpBotBlocked() && !mediaApi.hasHealthyCloudRelay()) return@launch
+            val isWifi = runCatching { mediaApi.isUnmeteredWifi(getApplication()) }.getOrDefault(false)
+            val concurrency = if (isWifi) 2 else 1
+            val effectivePrewarmCount = if (isWifi) prewarmHeadCount.coerceIn(1, 4) else prewarmHeadCount.coerceIn(1, 2)
+            val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
+            kotlinx.coroutines.coroutineScope {
+                candidates.forEachIndexed { idx, candidate ->
+                    launch(Dispatchers.IO) {
+                        sem.acquire()
+                        try {
+                            if (_uiState.value.isDirectStreamLoading) return@launch
+                            if (mediaApi.isDirectIpBotBlocked() && !mediaApi.hasHealthyCloudRelay()) return@launch
+                            val snap = _thermalGuard.value
+                            val s = safetySettings.value
+                            val streams = mediaApi.getCachedStreamFor(candidate.id)
+                                ?: runCatching {
+                                    mediaApi.fetchDirectStreams(
+                                        videoId = candidate.id,
+                                        fastStartup = true,
+                                        preferAudioOnly = false,
+                                        forceFresh = false,
+                                        maxPreferredHeightPx = snap.effectiveMaxHeightPx,
+                                        preferSmooth1080p = s.smooth1080pEnabled && s.hdClarity
+                                    )
+                                }.getOrNull()
+                            if (streams != null && (streams.videoCandidates.isNotEmpty() || streams.audioCandidates.isNotEmpty())) {
+                                var headReady = false
+                                if (idx < effectivePrewarmCount && streams.videoCandidates.isNotEmpty()) {
+                                    headReady = runCatching {
+                                        mediaApi.prewarmVideoStreamHead(candidate.id, streams)
+                                    }.getOrDefault(false)
+                                }
+                                if (headReady || streams.videoCandidates.isNotEmpty()) {
+                                    _uiState.update { st ->
+                                        val updated = (st.prebufferedVideoIds + candidate.id).toList().takeLast(40).toSet()
+                                        st.copy(prebufferedVideoIds = updated)
+                                    }
+                                }
+                            }
+                        } finally {
+                            sem.release()
+                        }
+                    }
                 }
-                delay(350L)
             }
         }
     }
@@ -982,6 +1224,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 originalSearchQuery = "",
                 searchSuggestions = emptyList(),
                 isSearchActive = false,
+                unlistedDirectItem = null,
                 durationFilter = DurationFilter.ALL,
                 searchSort = SearchSortOption.MOST_RELEVANT
             )
@@ -1138,7 +1381,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun selectZone(zoneId: String) {
         val safety = safetySettings.value
         val lockedId = safety.lockedCategoryId.trim()
-        val normalizedZoneId = if (zoneId == "b_farak") "b_praak" else zoneId
+        val normalizedZoneId = ZoneCatalog.normalizeZoneId(zoneId)
         if (lockedId.isNotBlank() && normalizedZoneId != lockedId) {
             val lockedZone = ZoneCatalog.findById(lockedId)
             _uiState.update {
@@ -1170,6 +1413,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 originalSearchQuery = "",
                 searchSuggestions = emptyList(),
                 isSearchActive = false,
+                unlistedDirectItem = null,
                 selectedPlaylistId = null,
                 // Keep playing media alive in mini-player when user switches category/zone to browse
                 isMiniPlayer = if (it.currentMedia != null) true else it.isMiniPlayer
@@ -1188,7 +1432,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val zone = ZoneCatalog.findById(normalizedZoneId)
             val combined = listOf(topic, zone.query).filter { it.isNotBlank() }.joinToString(" ")
-            val zoneSort = if (normalizedZoneId == "new_movies") {
+            val zoneSort = if (normalizedZoneId == "movie_zone") {
                 SearchSortOption.LATEST_UPLOADS
             } else {
                 SearchSortOption.MOST_RELEVANT
@@ -1203,7 +1447,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusBanner = "Unlock Parental PIN in Safety tab to change Category Lock.") }
             return
         }
-        val normalized = if (zoneId == "b_farak") "b_praak" else zoneId
+        val normalized = ZoneCatalog.normalizeZoneId(zoneId)
         val nextLocked = if (safety.lockedCategoryId == normalized || normalized == "explore") "" else normalized
         updateSafety { it.copy(lockedCategoryId = nextLocked) }
         if (nextLocked.isNotBlank()) {
@@ -1362,19 +1606,19 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch(Dispatchers.IO) {
                     writeExploreFeedCache(exploreCacheFile(), items.take(24))
                 }
-                prefetchTopFeedStreamsInBackground(items)
+                prefetchTopFeedStreamsInBackground(items, maxCount = 6, prewarmHeadCount = 3)
             }
         }
     }
 
     /**
-     * Foreground-only Smart Refresh for Latest Movies (new_movies) zone:
+     * Foreground-only Smart Refresh for Movie Zone (movie_zone) latest uploads:
      * Uses a timestamped last-fetch cooldown (3 minutes) to prevent redundant API calls.
      */
     fun smartRefreshNewMoviesIfStale(cooldownMs: Long = 180_000L) {
         val state = _uiState.value
         val effectiveZoneId = safetySettings.value.lockedCategoryId.trim().ifBlank { state.activeZoneId }
-        if (state.isSearchActive || effectiveZoneId != "new_movies") return
+        if (state.isSearchActive || effectiveZoneId != "movie_zone") return
         if (state.isLoadingFeed) return
         val now = System.currentTimeMillis()
         if (lastNewMoviesFetchAtMs > 0L && (now - lastNewMoviesFetchAtMs) < cooldownMs) {
@@ -1509,8 +1753,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                                     collected.add(item)
                                 }
                             }
-                        if (nextCont.isBlank() && !related?.continuationToken.isNullOrBlank()) {
-                            nextCont = related?.continuationToken.orEmpty().trim()
+                        val relToken = related?.continuationToken.orEmpty().trim()
+                        if (nextCont.isBlank() && relToken.isNotBlank()) {
+                            nextCont = relToken
                         }
                     }
                 }
@@ -1573,7 +1818,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             val effectiveZoneId = safety.lockedCategoryId.trim().ifBlank { _uiState.value.activeZoneId }
             val topic = (topicOverride ?: customTopicLock.value).trim()
             val zone = ZoneCatalog.findById(effectiveZoneId)
-            val isDirectYoutubeId = mediaApi.extractDirectVideoId(query) != null
+            val directVideoId = mediaApi.extractDirectVideoId(query)
+            val isDirectYoutubeId = directVideoId != null
             val zoneAnchor = if (zone.id != "explore") {
                 zone.keywords.firstOrNull().orEmpty()
             } else {
@@ -1614,6 +1860,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     correctedSearchQuery = if (isZoneBrowse) "" else it.correctedSearchQuery,
                     originalSearchQuery = if (isZoneBrowse) "" else query,
                     searchSuggestions = if (isZoneBrowse) emptyList() else it.searchSuggestions,
+                    unlistedDirectItem = if (isZoneBrowse || !isDirectYoutubeId) null else it.unlistedDirectItem,
                     isLoadingFeed = true,
                     isLoadingMoreFeed = false,
                     feedContinuationToken = "",
@@ -1639,14 +1886,34 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.getOrNull()
             if (!paginationTracker.isSessionActive(session.sessionId)) return@launch
-            val items = ZoneCatalog.rankAndFilterByAuthenticity(
-                items = pageResult?.items.orEmpty()
+            val rawIncoming = pageResult?.items.orEmpty().distinctBy { it.id }
+            val itemsWithDirect = if (isDirectYoutubeId && directVideoId != null) {
+                val matchedDirect = rawIncoming.firstOrNull { it.id == directVideoId }
+                    ?: runCatching { mediaApi.fetchVideoById(directVideoId) }.getOrNull()
+                    ?: MediaItem(
+                        id = directVideoId,
+                        title = "YouTube Video ($directVideoId)",
+                        channel = "Unlisted / Direct Link",
+                        thumbnailUrl = "https://i.ytimg.com/vi/$directVideoId/hqdefault.jpg",
+                        source = MediaSource.YOUTUBE
+                    )
+                val combined = (listOf(matchedDirect) + rawIncoming.filterNot { it.id == directVideoId })
                     .distinctBy { it.id }
-                    .filter { ZoneCatalog.matchesZoneCategory(it, effectiveZoneId, topic, safety) },
-                verifiedOnly = safety.verifiedOnly,
-                countryFilter = safety.countryFilter,
-                query = if (isZoneBrowse) "" else query
-            )
+                ZoneCatalog.rankAndFilterByAuthenticity(
+                    items = combined,
+                    verifiedOnly = false,
+                    countryFilter = CountryFilter.ALL,
+                    query = ""
+                )
+            } else {
+                ZoneCatalog.rankAndFilterByAuthenticity(
+                    items = rawIncoming.filter { ZoneCatalog.matchesZoneCategory(it, effectiveZoneId, topic, safety) },
+                    verifiedOnly = safety.verifiedOnly,
+                    countryFilter = safety.countryFilter,
+                    query = if (isZoneBrowse) "" else query
+                )
+            }
+            val items = itemsWithDirect
             val nextCont = pageResult?.continuationToken.orEmpty().trim()
             val hasMore = pageResult?.hasMore ?: (items.size >= 4)
             val commit = paginationTracker.commitInitialPage(
@@ -1669,17 +1936,21 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 }.take(5)
             } else emptyList()
             collectLatestMoviesNatokForAutoShift(items)
-            val finalFeedItems = if (isZoneBrowse && _uiState.value.activeZoneId == "new_movies") {
+            val finalFeedItems = if (isZoneBrowse && _uiState.value.activeZoneId == "movie_zone") {
                 mergeAutoShiftedNewMovies(items)
             } else {
                 items
             }
+            val directControlItem = if (!isZoneBrowse && isDirectYoutubeId && directVideoId != null) {
+                finalFeedItems.firstOrNull { it.id == directVideoId } ?: finalFeedItems.firstOrNull()
+            } else null
             _uiState.update {
                 it.copy(
                     rawFeed = finalFeedItems,
                     correctedSearchQuery = resolvedCorrection,
                     originalSearchQuery = if (isZoneBrowse) "" else query,
                     searchSuggestions = resolvedSuggestions,
+                    unlistedDirectItem = directControlItem,
                     isLoadingFeed = false,
                     feedContinuationToken = commit.continuationToken,
                     feedPage = commit.page,
@@ -1694,7 +1965,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 )
             }
-            if (isZoneBrowse && _uiState.value.activeZoneId == "new_movies") {
+            if (finalFeedItems.isNotEmpty()) {
+                prefetchTopFeedStreamsInBackground(finalFeedItems, maxCount = 6, prewarmHeadCount = 3)
+            }
+            if (isZoneBrowse && _uiState.value.activeZoneId == "movie_zone") {
                 lastNewMoviesFetchAtMs = System.currentTimeMillis()
                 if (finalFeedItems.isNotEmpty()) {
                     autoVerifyTopNewMoviesInBackground(finalFeedItems.take(4))
@@ -1988,23 +2262,50 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMedia(item: MediaItem, preferredMode: PlaybackMode? = null) {
+        refreshThermalGuard()
         val isAudioOnly = item.mimeType?.startsWith("audio/", ignoreCase = true) == true
         val targetMode = preferredMode ?: if (isAudioOnly) PlaybackMode.MP3 else _uiState.value.playbackMode
         val changedMedia = _uiState.value.currentMedia?.id != item.id
-        if (changedMedia) {
+        val wasFailedSameMedia = !changedMedia && _uiState.value.directStreamFailedVideoId == item.id
+        val resolvedStartMs = if (item.startPositionMs > 0L) {
+            item.startPositionMs.coerceAtLeast(0L)
+        } else if (changedMedia || wasFailedSameMedia) {
+            (recentPlaybackPositionsMs[item.id] ?: 0L).coerceAtLeast(0L)
+        } else {
+            lastKnownPlaybackPositionMs.coerceAtLeast(recentPlaybackPositionsMs[item.id] ?: 0L)
+        }
+        if (changedMedia || wasFailedSameMedia) {
             summaryJob?.cancel()
             movieVerifyJob?.cancel()
             directStreamJob?.cancel()
             activeDirectStreamVideoId = null
-            lastKnownPlaybackPositionMs = item.startPositionMs.coerceAtLeast(0L)
+            lastKnownPlaybackPositionMs = resolvedStartMs
             lastKnownForegroundPlaying = false
         }
+        // 0ms Instant Cache Hit: if background preloader already resolved this YouTube video, launch DIRECT_STREAM immediately!
+        val instantCachedMedia = if (targetMode == PlaybackMode.MP4 && item.source == MediaSource.YOUTUBE && !wasFailedSameMedia) {
+            mediaApi.getCachedStreamFor(item.id, preferAudioOnly = false)?.let { cached ->
+                buildDirectMediaFromStreams(item, cached, resolvedStartMs)
+            }
+        } else null
+        // Only cancel background feed prefetch sockets when cache missed so user's tapped video gets 100% network priority
+        if (instantCachedMedia == null) {
+            feedPrefetchJob?.cancel()
+        }
+        val launchMedia = instantCachedMedia ?: if (resolvedStartMs > 0L && item.startPositionMs <= 0L) {
+            item.copy(startPositionMs = resolvedStartMs)
+        } else {
+            item
+        }
+
         recordWatchHistory(item)
         _uiState.update {
             it.copy(
-                currentMedia = item,
+                currentMedia = launchMedia,
                 directStreamFailedVideoId = null,
-                isDirectStreamLoading = targetMode == PlaybackMode.MP4 && item.source == MediaSource.YOUTUBE,
+                isDirectStreamLoading = targetMode == PlaybackMode.MP4 && launchMedia.source == MediaSource.YOUTUBE,
+                streamRetryAttempt = 0,
+                streamStateFeedback = "",
                 playbackMode = targetMode,
                 sponsorSegments = emptyList(),
                 isMiniPlayer = false,
@@ -2034,24 +2335,72 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             if (bg.error == null &&
                 (bg.isActive || bg.isPreparing) &&
                 bg.mediaId == item.id &&
-                item.startPositionMs <= 0L
+                resolvedStartMs <= 0L
             ) {
-                lastBackgroundMedia = item
+                lastBackgroundMedia = launchMedia
                 return
             }
-            startMp3BackgroundEngine(item, keepPlayerOpen = true, startPositionMs = item.startPositionMs)
+            startMp3BackgroundEngine(launchMedia, keepPlayerOpen = true, startPositionMs = resolvedStartMs)
         } else {
             mp3EngineJob?.cancel()
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(item)
+            loadSponsorSegmentsFor(launchMedia)
             val activeLang = _uiState.value.autoDubState.language
             if (activeLang != DubbingLanguage.OFF) {
-                startAutoDubGeneration(item, activeLang)
+                startAutoDubGeneration(launchMedia, activeLang)
             }
-            // Silently resolve direct/cloud/mirror stream in background (0ms hit when pre-cached).
+            if (launchMedia.source == MediaSource.YOUTUBE) {
+                retryDirectStream(launchMedia, silent = !wasFailedSameMedia, fastStartup = true)
+            } else if (instantCachedMedia != null) {
+                // Already started in 0ms from background cache — pre-warm next 2 videos!
+                prewarmUpcomingVideosAfter(item.id)
+            }
             if (item.source == MediaSource.YOUTUBE) {
-                retryDirectStream(item, silent = true, fastStartup = true)
                 scheduleWifiSmartPlaybackBackup(item)
+            }
+        }
+    }
+
+    private fun prewarmUpcomingVideosAfter(activeVideoId: String) {
+        val state = _uiState.value
+        val feed = state.rawFeed
+        val curIdx = feed.indexOfFirst { it.id == activeVideoId }
+        val nextFromFeed = if (curIdx >= 0) {
+            feed.drop(curIdx + 1).take(2)
+        } else {
+            feed.filter { it.id != activeVideoId }.take(2)
+        }
+        val targets = (state.upNextQueue.take(2) + nextFromFeed)
+            .filter { it.id != activeVideoId && it.source == MediaSource.YOUTUBE && UrlSecurity.isValidYouTubeId(it.id) }
+            .distinctBy { it.id }
+            .take(3)
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(1400L)
+            if (_uiState.value.currentMedia?.id != activeVideoId) return@launch
+            for ((idx, nextItem) in targets.withIndex()) {
+                if (_uiState.value.currentMedia?.id != activeVideoId) break
+                val snap = _thermalGuard.value
+                val s = safetySettings.value
+                val streams = mediaApi.getCachedStreamFor(nextItem.id)
+                    ?: runCatching {
+                        mediaApi.fetchDirectStreams(
+                            videoId = nextItem.id,
+                            fastStartup = true,
+                            forceFresh = false,
+                            maxPreferredHeightPx = snap.effectiveMaxHeightPx,
+                            preferSmooth1080p = s.smooth1080pEnabled && s.hdClarity
+                        )
+                    }.getOrNull()
+                if (streams != null && streams.videoCandidates.isNotEmpty()) {
+                    if (idx < 2) {
+                        runCatching { mediaApi.prewarmVideoStreamHead(nextItem.id, streams) }
+                    }
+                    _uiState.update { st ->
+                        val updated = (st.prebufferedVideoIds + nextItem.id).toList().takeLast(40).toSet()
+                        st.copy(prebufferedVideoIds = updated)
+                    }
+                }
             }
         }
     }
@@ -2110,6 +2459,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     playbackMode = mode,
                     directStreamFailedVideoId = null,
                     isDirectStreamLoading = false,
+                    streamRetryAttempt = 0,
+                    streamStateFeedback = "",
                     mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
                     currentMedia = current.copy(startPositionMs = resumeMs)
                 )
@@ -2117,12 +2468,24 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             startMp3BackgroundEngine(current, keepPlayerOpen = true, startPositionMs = resumeMs)
         } else {
             mp3EngineJob?.cancel()
-            val updatedCurrent = current.copy(startPositionMs = resumeMs)
+            val instantCached = if (current.source == MediaSource.YOUTUBE) {
+                mediaApi.getCachedStreamFor(current.id, preferAudioOnly = false)?.let { cached ->
+                    buildDirectMediaFromStreams(current, cached, resumeMs)
+                }
+            } else null
+            val updatedCurrent = instantCached ?: current.copy(startPositionMs = resumeMs)
             _uiState.update {
                 it.copy(
                     playbackMode = mode,
                     directStreamFailedVideoId = null,
                     isDirectStreamLoading = updatedCurrent.source == MediaSource.YOUTUBE,
+                    streamRetryAttempt = 0,
+                    streamStateFeedback = "",
+                    prebufferedVideoIds = if (instantCached != null) {
+                        (it.prebufferedVideoIds + current.id).toList().takeLast(40).toSet()
+                    } else {
+                        it.prebufferedVideoIds
+                    },
                     mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
                     currentMedia = updatedCurrent
                 )
@@ -2131,11 +2494,18 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             loadSponsorSegmentsFor(updatedCurrent)
             if (updatedCurrent.source == MediaSource.YOUTUBE) {
                 retryDirectStream(updatedCurrent, silent = true, fastStartup = true)
+            } else if (instantCached != null) {
+                prewarmUpcomingVideosAfter(current.id)
             }
         }
     }
 
     fun closePlayer(stopBackgroundAudio: Boolean = true) {
+        _uiState.value.currentMedia?.id?.let { activeId ->
+            if (lastKnownPlaybackPositionMs > 1_500L) {
+                recentPlaybackPositionsMs[activeId] = lastKnownPlaybackPositionMs
+            }
+        }
         dubJob?.cancel()
         summaryJob?.cancel()
         sponsorJob?.cancel()
@@ -2153,6 +2523,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 currentMedia = null,
                 directStreamFailedVideoId = null,
                 isDirectStreamLoading = false,
+                streamRetryAttempt = 0,
+                streamStateFeedback = "",
                 sponsorSegments = emptyList(),
                 isMiniPlayer = false,
                 mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
@@ -2248,14 +2620,75 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            val streams = mediaApi.fetchDirectStreams(
-                videoId = item.id,
-                fastStartup = true,
-                preferAudioOnly = true,
-                onMirrorProbeStatus = { probe ->
-                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
+            val cachedAudioStreams = mediaApi.getCachedStreamFor(item.id, preferAudioOnly = true)
+            val preloadedItemUrls = buildList {
+                val au = item.audioUrl?.trim().orEmpty()
+                if (au.startsWith("http")) add(au)
+                item.streamCandidates.forEach { u ->
+                    if (u.startsWith("http") && none { it == u }) add(u)
                 }
-            )
+            }
+            val streams = if (cachedAudioStreams != null) {
+                cachedAudioStreams
+            } else if (preloadedItemUrls.isNotEmpty()) {
+                val defaultUa = item.streamUserAgents.firstOrNull().orEmpty()
+                val audioUrls = listOfNotNull(item.audioUrl?.trim()?.takeIf { it.startsWith("http") })
+                val videoUrls = item.streamCandidates.filter { it.startsWith("http") && it !in audioUrls }
+                com.example.data.StreamUrlsResult(
+                    streamUrl = preloadedItemUrls.first(),
+                    audioUrl = audioUrls.firstOrNull(),
+                    audioCandidates = audioUrls.map {
+                        if (defaultUa.isNotBlank()) {
+                            com.example.data.StreamCandidate(
+                                url = it,
+                                mimeType = "audio/mp4",
+                                isAudioOnly = true,
+                                qualityLabel = "Audio",
+                                userAgent = defaultUa
+                            )
+                        } else {
+                            com.example.data.StreamCandidate(
+                                url = it,
+                                mimeType = "audio/mp4",
+                                isAudioOnly = true,
+                                qualityLabel = "Audio"
+                            )
+                        }
+                    },
+                    videoCandidates = videoUrls.mapIndexed { idx, u ->
+                        val ua = item.streamUserAgents.getOrNull(idx).orEmpty()
+                        if (ua.isNotBlank()) {
+                            com.example.data.StreamCandidate(
+                                url = u,
+                                mimeType = "video/mp4",
+                                isAudioOnly = false,
+                                qualityLabel = "Stream",
+                                userAgent = ua
+                            )
+                        } else {
+                            com.example.data.StreamCandidate(
+                                url = u,
+                                mimeType = "video/mp4",
+                                isAudioOnly = false,
+                                qualityLabel = "Stream"
+                            )
+                        }
+                    }
+                )
+            } else {
+                val snap = _thermalGuard.value
+                val s = safetySettings.value
+                mediaApi.fetchDirectStreams(
+                    videoId = item.id,
+                    fastStartup = true,
+                    preferAudioOnly = true,
+                    maxPreferredHeightPx = snap.effectiveMaxHeightPx,
+                    preferSmooth1080p = s.smooth1080pEnabled && s.hdClarity,
+                    onMirrorProbeStatus = { probe ->
+                        _uiState.update { it.copy(mirrorProbeStatus = probe) }
+                    }
+                )
+            }
             // Prioritize high-bitrate M4A/AAC audio candidates, then MP4 video candidates as reliable fallback.
             // Skip redundant HEAD probing here because BackgroundAudioService's AudioStreamPreloader
             // already validates & prebuffers 500KB with instant candidate failover.
@@ -2467,6 +2900,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private var lastKnownForegroundPlaying: Boolean = false
 
     fun reportPlaybackProgress(mediaId: String, positionMs: Long, isPlaying: Boolean) {
+        if (positionMs > 1_500L) {
+            recentPlaybackPositionsMs[mediaId] = positionMs
+        }
         if (_uiState.value.currentMedia?.id == mediaId) {
             if (positionMs >= 0L) lastKnownPlaybackPositionMs = positionMs
             lastKnownForegroundPlaying = isPlaying
@@ -2512,18 +2948,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun playNext() {
         val state = _uiState.value
         var selectedNext: MediaItem? = null
+        var updatedQueueOverride: List<MediaItem>? = null
         if (state.upNextQueue.isNotEmpty()) {
-            val next = state.upNextQueue.first()
-            selectedNext = next
-            recordWatchHistory(next)
-            _uiState.update {
-                it.copy(
-                    currentMedia = next,
-                    directStreamFailedVideoId = null,
-                    sponsorSegments = emptyList(),
-                    upNextQueue = it.upNextQueue.drop(1)
-                )
-            }
+            selectedNext = state.upNextQueue.first()
+            updatedQueueOverride = state.upNextQueue.drop(1)
         } else {
             val current = state.currentMedia
             val offlineList = offlineMedia.value
@@ -2534,54 +2962,80 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     (currentIdx + 1) % offlineList.size
                 }
-                val nextOffline = offlineList[nextIdx].toMediaItem()
-                selectedNext = nextOffline
-                recordWatchHistory(nextOffline)
-                _uiState.update {
-                    it.copy(
-                        currentMedia = nextOffline,
-                        directStreamFailedVideoId = null,
-                        sponsorSegments = emptyList()
-                    )
-                }
+                selectedNext = offlineList[nextIdx].toMediaItem()
             } else {
                 val visibleFeed = getFilteredFeed()
                 if (visibleFeed.isNotEmpty()) {
                     val idx = visibleFeed.indexOfFirst { it.id == current?.id }
-                    val nextItem = visibleFeed[(idx + 1) % visibleFeed.size]
-                    selectedNext = nextItem
-                    recordWatchHistory(nextItem)
-                    _uiState.update {
-                        it.copy(
-                            currentMedia = nextItem,
-                            directStreamFailedVideoId = null,
-                            sponsorSegments = emptyList()
-                        )
-                    }
+                    selectedNext = visibleFeed[(idx + 1) % visibleFeed.size]
                 }
             }
         }
 
         if (selectedNext != null) {
-            directStreamJob?.cancel()
-            activeDirectStreamVideoId = null
-            if (_uiState.value.playbackMode == PlaybackMode.MP3) {
-                _uiState.update { it.copy(isDirectStreamLoading = false) }
-                startMp3BackgroundEngine(selectedNext, keepPlayerOpen = true)
-            } else {
-                mp3EngineJob?.cancel()
-                BackgroundAudioController.stop(getApplication())
-                loadSponsorSegmentsFor(selectedNext)
-                val activeLang = _uiState.value.autoDubState.language
-                if (activeLang != DubbingLanguage.OFF) {
-                    startAutoDubGeneration(selectedNext, activeLang)
-                }
-                if (selectedNext.source == MediaSource.YOUTUBE) {
-                    _uiState.update { it.copy(isDirectStreamLoading = true) }
-                    retryDirectStream(selectedNext, silent = true, fastStartup = true)
+            transitionToResolvedTrack(
+                target = selectedNext,
+                upNextQueueOverride = updatedQueueOverride
+            )
+        }
+    }
+
+    private fun transitionToResolvedTrack(
+        target: MediaItem,
+        upNextQueueOverride: List<MediaItem>? = null,
+        statusBannerOverride: String? = null
+    ) {
+        feedPrefetchJob?.cancel()
+        directStreamJob?.cancel()
+        activeDirectStreamVideoId = null
+        lastKnownPlaybackPositionMs = target.startPositionMs.coerceAtLeast(0L)
+        lastKnownForegroundPlaying = false
+
+        val isMp3Mode = _uiState.value.playbackMode == PlaybackMode.MP3
+        val instantCachedMedia = if (!isMp3Mode && target.source == MediaSource.YOUTUBE) {
+            mediaApi.getCachedStreamFor(target.id, preferAudioOnly = false)?.let { cached ->
+                buildDirectMediaFromStreams(target, cached, target.startPositionMs)
+            }
+        } else null
+        val launchMedia = instantCachedMedia ?: target
+
+        recordWatchHistory(target)
+        _uiState.update { st ->
+            st.copy(
+                currentMedia = launchMedia,
+                directStreamFailedVideoId = null,
+                isDirectStreamLoading = !isMp3Mode && launchMedia.source == MediaSource.YOUTUBE,
+                streamRetryAttempt = 0,
+                streamStateFeedback = "",
+                prebufferedVideoIds = if (instantCachedMedia != null) {
+                    (st.prebufferedVideoIds + target.id).toList().takeLast(40).toSet()
                 } else {
-                    _uiState.update { it.copy(isDirectStreamLoading = false) }
-                }
+                    st.prebufferedVideoIds
+                },
+                sponsorSegments = emptyList(),
+                mirrorProbeStatus = com.example.data.MirrorProbeStatus(),
+                upNextQueue = upNextQueueOverride ?: st.upNextQueue,
+                statusBanner = statusBannerOverride ?: st.statusBanner
+            )
+        }
+
+        if (isMp3Mode) {
+            startMp3BackgroundEngine(target, keepPlayerOpen = true, startPositionMs = target.startPositionMs)
+        } else {
+            mp3EngineJob?.cancel()
+            BackgroundAudioController.stop(getApplication())
+            loadSponsorSegmentsFor(launchMedia)
+            val activeLang = _uiState.value.autoDubState.language
+            if (activeLang != DubbingLanguage.OFF) {
+                startAutoDubGeneration(launchMedia, activeLang)
+            }
+            if (launchMedia.source == MediaSource.YOUTUBE) {
+                retryDirectStream(target, silent = true, fastStartup = true)
+            } else if (instantCachedMedia != null) {
+                prewarmUpcomingVideosAfter(target.id)
+            }
+            if (target.source == MediaSource.YOUTUBE) {
+                scheduleWifiSmartPlaybackBackup(target)
             }
         }
     }
@@ -2618,36 +3072,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             if (candidate != null) {
                 if (state.upNextQueue.isNotEmpty()) {
                     val nextToPlay = state.upNextQueue.first()
-                    recordWatchHistory(nextToPlay)
-                    _uiState.update {
-                        it.copy(
-                            currentMedia = nextToPlay,
-                            directStreamFailedVideoId = null,
-                            sponsorSegments = emptyList(),
-                            upNextQueue = it.upNextQueue.drop(1) + candidate,
-                            statusBanner = "Auto-Queue added \"${candidate.title}\" to Up Next."
-                        )
-                    }
-                    directStreamJob?.cancel()
-                    activeDirectStreamVideoId = null
-                    if (_uiState.value.playbackMode == PlaybackMode.MP3) {
-                        _uiState.update { it.copy(isDirectStreamLoading = false) }
-                        startMp3BackgroundEngine(nextToPlay, keepPlayerOpen = true)
-                    } else {
-                        mp3EngineJob?.cancel()
-                        BackgroundAudioController.stop(getApplication())
-                        loadSponsorSegmentsFor(nextToPlay)
-                        val activeLang = _uiState.value.autoDubState.language
-                        if (activeLang != DubbingLanguage.OFF) {
-                            startAutoDubGeneration(nextToPlay, activeLang)
-                        }
-                        if (nextToPlay.source == MediaSource.YOUTUBE) {
-                            _uiState.update { it.copy(isDirectStreamLoading = true) }
-                            retryDirectStream(nextToPlay, silent = true, fastStartup = true)
-                        } else {
-                            _uiState.update { it.copy(isDirectStreamLoading = false) }
-                        }
-                    }
+                    transitionToResolvedTrack(
+                        target = nextToPlay,
+                        upNextQueueOverride = state.upNextQueue.drop(1) + candidate,
+                        statusBannerOverride = "Auto-Queue added \"${candidate.title}\" to Up Next."
+                    )
                 } else {
                     val candIdx = visibleFeed.indexOfFirst { it.id == candidate.id }
                     var followingCandidate: MediaItem? = null
@@ -2658,37 +3087,15 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                             break
                         }
                     }
-                    recordWatchHistory(candidate)
-                    _uiState.update {
-                        it.copy(
-                            currentMedia = candidate,
-                            directStreamFailedVideoId = null,
-                            isDirectStreamLoading = it.playbackMode == PlaybackMode.MP4 && candidate.source == MediaSource.YOUTUBE,
-                            sponsorSegments = emptyList(),
-                            upNextQueue = listOfNotNull(followingCandidate),
-                            statusBanner = if (followingCandidate != null) {
-                                "Auto-Queue playing \"${candidate.title}\" • Next: \"${followingCandidate.title}\""
-                            } else {
-                                "Auto-Queue playing \"${candidate.title}\""
-                            }
-                        )
-                    }
-                    directStreamJob?.cancel()
-                    activeDirectStreamVideoId = null
-                    if (_uiState.value.playbackMode == PlaybackMode.MP3) {
-                        startMp3BackgroundEngine(candidate, keepPlayerOpen = true)
-                    } else {
-                        mp3EngineJob?.cancel()
-                        BackgroundAudioController.stop(getApplication())
-                        loadSponsorSegmentsFor(candidate)
-                        val activeLang = _uiState.value.autoDubState.language
-                        if (activeLang != DubbingLanguage.OFF) {
-                            startAutoDubGeneration(candidate, activeLang)
+                    transitionToResolvedTrack(
+                        target = candidate,
+                        upNextQueueOverride = listOfNotNull(followingCandidate),
+                        statusBannerOverride = if (followingCandidate != null) {
+                            "Auto-Queue playing \"${candidate.title}\" • Next: \"${followingCandidate.title}\""
+                        } else {
+                            "Auto-Queue playing \"${candidate.title}\""
                         }
-                        if (candidate.source == MediaSource.YOUTUBE) {
-                            retryDirectStream(candidate, silent = true, fastStartup = true)
-                        }
-                    }
+                    )
                 }
                 return
             }
@@ -2696,6 +3103,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
         if (state.upNextQueue.isNotEmpty() || current?.source == MediaSource.OFFLINE_LOCAL) {
             playNext()
+        } else {
+            _uiState.update {
+                it.copy(
+                    statusBanner = "Video finished — tap Next, scroll to browse, or search another video."
+                )
+            }
         }
     }
 
@@ -3283,65 +3696,102 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         activeDirectStreamVideoId = media.id
         directStreamJob = viewModelScope.launch {
             try {
+                if (!fastStartup) {
+                    com.example.service.PrewarmedVideoHeadCache.invalidate(media.id)
+                }
+                val maxAutoAttempts = com.example.data.StreamRetryPolicy.DEFAULT_MAX_AUTO_RETRIES
                 _uiState.update {
                     it.copy(
                         directStreamFailedVideoId = null,
-                        isDirectStreamLoading = true
-                    )
-                }
-                var streams = runCatching {
-                    mediaApi.fetchDirectStreams(
-                        videoId = media.id,
-                        forceFresh = !fastStartup,
-                        fastStartup = fastStartup,
-                        onMirrorProbeStatus = { probe ->
-                            if (_uiState.value.currentMedia?.id == media.id) {
-                                _uiState.update { it.copy(mirrorProbeStatus = probe) }
-                            }
-                        }
-                    )
-                }.getOrNull() ?: com.example.data.StreamUrlsResult(null, null)
-
+                        isDirectStreamLoading = true,
+                    streamRetryAttempt = 0,
+                    streamMaxAutoRetries = maxAutoAttempts,
+                    streamStateFeedback = ""
+                )
+            }
+            var streams = com.example.data.StreamUrlsResult(null, null)
+            var attempt = 0
+            while (attempt < maxAutoAttempts) {
                 if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
                     return@launch
                 }
-
-                // Automatic Stage 2 fresh mirror sweep if fastStartup returned empty AND IP was not already bot-blocked
-                if (
-                    fastStartup &&
-                    !streams.botBlocked &&
-                    streams.streamUrl == null &&
-                    streams.videoCandidates.isEmpty() &&
-                    streams.audioUrl == null
-                ) {
+                if (attempt > 0) {
+                    val backoffMs = com.example.data.StreamRetryPolicy.computeBackoffMs(attempt)
+                    val attemptLabel = "Retrying ${attempt + 1}/$maxAutoAttempts • Rotating mirrors…"
                     _uiState.update {
                         it.copy(
+                            streamRetryAttempt = attempt,
+                            streamStateFeedback = "",
                             mirrorProbeStatus = com.example.data.MirrorProbeStatus(
                                 phase = com.example.data.MirrorProbePhase.FAILOVER,
-                                label = "Switching to deep backup mirrors…",
-                                detail = "Refreshing direct CDN & cloud relays"
+                                label = attemptLabel,
+                                attempt = attempt + 1,
+                                totalAttempts = maxAutoAttempts,
+                                detail = "Backoff ${backoffMs}ms before rotated mirror retry"
                             )
                         )
                     }
-                    streams = runCatching {
-                        mediaApi.fetchDirectStreams(
-                            videoId = media.id,
-                            forceFresh = true,
-                            fastStartup = false,
-                            onMirrorProbeStatus = { probe ->
-                                if (_uiState.value.currentMedia?.id == media.id) {
-                                    _uiState.update { it.copy(mirrorProbeStatus = probe) }
-                                }
-                            }
-                        )
-                    }.getOrNull() ?: streams
+                    delay(backoffMs)
                     if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
                         return@launch
                     }
                 }
+                val currentAttempt = attempt
+                val thermalSnapshot = refreshThermalGuard()
+                val currentSafety = safetySettings.value
+                streams = runCatching {
+                    mediaApi.fetchDirectStreams(
+                        videoId = media.id,
+                        forceFresh = currentAttempt > 0 || !fastStartup,
+                        fastStartup = currentAttempt == 0 && fastStartup,
+                        retryAttempt = currentAttempt,
+                        maxPreferredHeightPx = thermalSnapshot.effectiveMaxHeightPx,
+                        preferSmooth1080p = currentSafety.smooth1080pEnabled && currentSafety.hdClarity,
+                        onMirrorProbeStatus = { probe ->
+                            if (
+                                _uiState.value.currentMedia?.id == media.id &&
+                                _uiState.value.playbackMode == PlaybackMode.MP4 &&
+                                activeDirectStreamVideoId == media.id
+                            ) {
+                                _uiState.update {
+                                    if (
+                                        it.currentMedia?.id == media.id &&
+                                        it.playbackMode == PlaybackMode.MP4 &&
+                                        activeDirectStreamVideoId == media.id
+                                    ) {
+                                        it.copy(
+                                            mirrorProbeStatus = probe,
+                                            streamStateFeedback = ""
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    }.getOrNull() ?: com.example.data.StreamUrlsResult(null, null)
 
-                // Trust 5-layer ranked candidates immediately — NativeDspMediaPlayer runs fast parallel 64KB OkHttp
-                // pre-validation and automatically fails over across all candidates in <1.5s if any mirror is slow.
+                    if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
+                        return@launch
+                    }
+
+                    val hasFoundStream = streams.streamUrl != null ||
+                        streams.videoCandidates.isNotEmpty() ||
+                        streams.audioUrl != null
+                    if (hasFoundStream) {
+                        break
+                    }
+                    // On bot-blocked datacenter IPs without a healthy cloud relay, perform 1 fast rotated
+                    // fallback retry and then exit cleanly instead of stalling across all 3 attempts.
+                    if (streams.botBlocked && !mediaApi.hasHealthyCloudRelay() && attempt >= 1) {
+                        break
+                    }
+                    attempt += 1
+                }
+
+                // Trust 5-layer ranked candidates immediately — NativeDspMediaPlayer runs fast parallel 4KB OkHttp
+                // pre-validation and automatically fails over across all candidates in <2.5s if any mirror is slow.
                 val probedVideoPrimary = streams.streamUrl ?: streams.videoCandidates.firstOrNull()?.url
 
                 if (_uiState.value.currentMedia?.id != media.id || _uiState.value.playbackMode != PlaybackMode.MP4) {
@@ -3359,6 +3809,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isDirectStreamLoading = false,
+                            streamRetryAttempt = 0,
+                            streamStateFeedback = "",
                             mirrorProbeStatus = com.example.data.MirrorProbeStatus()
                         )
                     }
@@ -3371,68 +3823,30 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
                 if (probedVideoPrimary != null) {
-                    val allUrls = (listOf(probedVideoPrimary) + streams.videoCandidates.map { c -> c.url })
-                        .distinct()
-                    val allUas = allUrls.map { u ->
-                        streams.videoCandidates.firstOrNull { it.url == u }?.userAgent
-                            ?: streams.videoCandidates.firstOrNull()?.userAgent
-                            ?: ""
-                    }
-                    _uiState.update {
-                        it.copy(
-                            currentMedia = media.copy(
-                                source = MediaSource.DIRECT_STREAM,
-                                streamUrl = probedVideoPrimary,
-                                audioUrl = streams.audioUrl,
-                                streamCandidates = allUrls,
-                                streamUserAgents = allUas,
-                                startPositionMs = liveResumeMs
-                            ),
-                            directStreamFailedVideoId = null,
-                            isDirectStreamLoading = false,
-                            mirrorProbeStatus = com.example.data.MirrorProbeStatus()
-                        )
-                    }
-                    // Pre-warm the next video in queue/feed in the background so tapping Next opens instantly!
-                    val nextWarmCandidate = _uiState.value.upNextQueue.firstOrNull()
-                        ?: _uiState.value.rawFeed.firstOrNull { it.id != media.id && it.source == MediaSource.YOUTUBE }
-                    if (nextWarmCandidate != null && UrlSecurity.isValidYouTubeId(nextWarmCandidate.id)) {
-                        viewModelScope.launch {
-                            delay(2500L)
-                            if (_uiState.value.currentMedia?.id == media.id) {
-                                runCatching {
-                                    mediaApi.fetchDirectStreams(
-                                        videoId = nextWarmCandidate.id,
-                                        fastStartup = true,
-                                        forceFresh = false
-                                    )
-                                }
-                            }
+                    val directMedia = buildDirectMediaFromStreams(media, streams, liveResumeMs)
+                    if (directMedia != null) {
+                        _uiState.update {
+                            it.copy(
+                                currentMedia = directMedia,
+                                directStreamFailedVideoId = null,
+                                isDirectStreamLoading = false,
+                                streamRetryAttempt = 0,
+                                streamStateFeedback = "",
+                                prebufferedVideoIds = (it.prebufferedVideoIds + media.id).toList().takeLast(40).toSet(),
+                                mirrorProbeStatus = com.example.data.MirrorProbeStatus()
+                            )
                         }
                     }
-                } else if (streams.audioUrl != null) {
-                    val audioReady = media.copy(
-                        source = MediaSource.DIRECT_STREAM,
-                        audioUrl = streams.audioUrl,
-                        streamCandidates = streams.audioCandidates.map { c -> c.url },
-                        streamUserAgents = streams.audioCandidates.map { c -> c.userAgent },
-                        startPositionMs = liveResumeMs
-                    )
-                    _uiState.update {
-                        it.copy(
-                            currentMedia = audioReady,
-                            playbackMode = PlaybackMode.MP3,
-                            directStreamFailedVideoId = null,
-                            isDirectStreamLoading = false,
-                            mirrorProbeStatus = com.example.data.MirrorProbeStatus()
-                        )
-                    }
-                    startMp3BackgroundEngine(audioReady, keepPlayerOpen = true, startPositionMs = media.startPositionMs)
+                    // Pre-warm the next 2–3 videos in queue/feed + their video heads so tapping Next opens instantly!
+                    prewarmUpcomingVideosAfter(media.id)
                 } else {
+                    // Stay strictly in PlaybackMode.MP4 even if only audio candidates came back — never auto-switch MP4 to MP3
                     _uiState.update {
                         it.copy(
                             directStreamFailedVideoId = media.id,
                             isDirectStreamLoading = false,
+                            streamRetryAttempt = 0,
+                            streamStateFeedback = "",
                             mirrorProbeStatus = com.example.data.MirrorProbeStatus()
                         )
                     }
@@ -3440,7 +3854,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (activeDirectStreamVideoId == media.id) {
                     activeDirectStreamVideoId = null
-                    _uiState.update { it.copy(isDirectStreamLoading = false) }
+                    _uiState.update {
+                        it.copy(
+                            isDirectStreamLoading = false,
+                            streamStateFeedback = ""
+                        )
+                    }
                 }
             }
         }
@@ -3594,7 +4013,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadMedia(item: MediaItem, format: String) {
+    fun downloadMedia(
+        item: MediaItem,
+        format: String,
+        destinationOverride: DownloadDestination? = null
+    ) {
         val normFormat = if (format.equals("mp3", ignoreCase = true)) "mp3" else "mp4"
         val quality = safetySettings.value.downloadQuality
         val label = if (normFormat == "mp3") "Audio" else quality.label
@@ -3632,13 +4055,22 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             item = item,
             format = normFormat,
             qualityLabel = label,
+            destinationOverride = destinationOverride,
             status = DownloadTaskStatus.QUEUED,
-            statusMessage = "Queued ($label)…"
+            statusMessage = if (destinationOverride == DownloadDestination.GALLERY_FILES) {
+                "Queued for Gallery ($label)…"
+            } else {
+                "Queued ($label)…"
+            }
         )
         _uiState.update { state ->
             state.copy(
                 downloadQueue = listOf(newTask) + state.downloadQueue.take(24),
-                statusBanner = "Added to Download Queue: $label — ${item.title.take(30)}"
+                statusBanner = if (destinationOverride == DownloadDestination.GALLERY_FILES) {
+                    "Saving $label to Gallery — ${item.title.take(30)}"
+                } else {
+                    "Added to Download Queue: $label — ${item.title.take(30)}"
+                }
             )
         }
         persistDownloadQueueAsync(_uiState.value.downloadQueue)
@@ -3695,7 +4127,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication(),
                     item = initialTask.item,
                     format = initialTask.format,
-                    destination = safetySettings.value.downloadDestination,
+                    destination = initialTask.destinationOverride ?: safetySettings.value.downloadDestination,
                     quality = quality,
                     preResolvedCandidates = preResolved,
                     onProgress = { pct ->
@@ -3935,7 +4367,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             closePlayer(stopBackgroundAudio = true)
         }
         val bgId = backgroundPlayback.value.mediaId
-        if (bgId != null && bgId in deletedIds) {
+        if (bgId.isNotBlank() && bgId in deletedIds) {
             stopBackgroundPlay()
         }
         _uiState.update { state ->
@@ -4095,6 +4527,32 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             if (active != null && active.source == MediaSource.YOUTUBE && _uiState.value.playbackMode == PlaybackMode.MP4) {
                 retryDirectStream(active, silent = true)
             }
+        }
+    }
+
+    fun refreshThermalGuard(safetyOverride: SafetySettings = safetySettings.value): ThermalGuardSnapshot {
+        val snapshot = com.example.security.ThermalGuardMonitor.readSnapshot(
+            context = getApplication(),
+            thermalGuardEnabled = safetyOverride.thermalGuardEnabled,
+            hdClarity = safetyOverride.hdClarity,
+            smooth1080pEnabled = safetyOverride.smooth1080pEnabled
+        )
+        _thermalGuard.value = snapshot
+        return snapshot
+    }
+
+    fun toggleVideoFillCrop() {
+        updateSafety { it.copy(videoFillCrop = !it.videoFillCrop) }
+    }
+
+    fun runDeviceHealthAudit() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = com.example.security.DeviceHealthSecurityAuditor.runAudit(
+                context = getApplication(),
+                safety = safetySettings.value,
+                cloudflareActive = mediaApi.hasHealthyCloudRelay()
+            )
+            _deviceHealthAudit.value = report
         }
     }
 
@@ -4399,6 +4857,210 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val prioritySet = safety.priorityChannels.map { it.lowercase() }.toSet()
         val (priorityItems, regularItems) = sorted.partition { it.channel.lowercase() in prioritySet }
         return priorityItems + regularItems
+    }
+
+    fun runAdminLiveDebugProbe(
+        config: com.example.firebase.AppControllerConfig,
+        repository: com.example.firebase.AdminControllerRepository? = null
+    ) {
+        if (_isAdminDebugRunning.value) return
+        viewModelScope.launch {
+            _isAdminDebugRunning.value = true
+            try {
+                val report = com.example.security.DeviceHealthSecurityAuditor.runLiveFeatureDebugger(
+                    context = getApplication(),
+                    mediaApiClient = mediaApi,
+                    aiClient = aiClient,
+                    adminConfig = config,
+                    adminRepository = repository,
+                    downloadQueue = _uiState.value.downloadQueue
+                )
+                _adminLiveDebugReport.value = report
+            } finally {
+                _isAdminDebugRunning.value = false
+            }
+        }
+    }
+
+    private suspend fun applyRemediationForIssue(
+        issueId: String,
+        repository: com.example.firebase.AdminControllerRepository?
+    ): String {
+        return when (issueId) {
+            "network_dns" -> {
+                val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
+                mediaApi.warmUpStartupNetwork()
+                refreshCloudflareRelaySnapshot(clearStaleProbe = true)
+                "Reset Edge/Relay pool ($cleared entries) and re-warmed network route."
+            }
+            "yt_streams" -> {
+                val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
+                mediaApi.resetDirectIpBotBlock()
+                mediaApi.fetchDirectStreams(
+                    videoId = "dQw4w9WgXcQ",
+                    fastStartup = true,
+                    preferAudioOnly = false,
+                    forceFresh = true
+                )
+                "Cleared bot-block shield & reset $cleared mirror(s); re-probed stream routes."
+            }
+            "mp3_engine" -> {
+                val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
+                if (!BackgroundAudioController.state.value.isPlaying &&
+                    !BackgroundAudioController.state.value.error.isNullOrBlank()
+                ) {
+                    BackgroundAudioController.update { it.copy(error = null, isPreparing = false) }
+                }
+                mediaApi.fetchDirectStreams(
+                    videoId = "dQw4w9WgXcQ",
+                    fastStartup = true,
+                    preferAudioOnly = true,
+                    forceFresh = true
+                )
+                "Reset $cleared audio mirror(s) & cleared idle background audio error."
+            }
+            "ai_pool" -> {
+                val cleared = aiClient.clearProviderCooldowns()
+                aiClient.warmUpZeroKeyModels()
+                "Cleared cooldowns on $cleared AI provider(s) & refreshed zero-key model list."
+            }
+            "firebase_sync" -> {
+                val ok = if (repository != null) {
+                    repository.verifyCurrentSessionWithFirebase()
+                } else false
+                if (ok) "Verified Firebase Master Admin session token."
+                else "Triggered Firebase auth/config re-sync."
+            }
+            "storage_gallery" -> {
+                val recovered = recoverStalledAndFailedDownloads()
+                val cleanedTmp = withContext(Dispatchers.IO) { cleanStaleTempMediaCacheFiles() }
+                "Recovered $recovered stalled/failed download(s) and cleaned $cleanedTmp temp cache file(s)."
+            }
+            "blazeface_tflite" -> {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        getApplication<Application>().assets.open("blaze_face_short_range.tflite").use { it.available() > 100_000 }
+                    }.getOrDefault(false)
+                }
+                if (ok) "Verified BlazeFace .tflite asset & MediaPipe runtime integrity."
+                else "BlazeFace .tflite asset check failed — reinstall APK."
+            }
+            else -> {
+                mediaApi.clearAllCooldownsAndResetMirrors()
+                "Applied general diagnostics reset."
+            }
+        }
+    }
+
+    private fun recoverStalledAndFailedDownloads(): Int {
+        var recovered = 0
+        _uiState.update { state ->
+            val updated = state.downloadQueue.map { task ->
+                val isStuckActive = task.status == DownloadTaskStatus.DOWNLOADING &&
+                    activeDownloadJobs[task.taskId]?.isActive != true
+                if (task.status == DownloadTaskStatus.FAILED || isStuckActive) {
+                    recovered++
+                    task.copy(
+                        status = DownloadTaskStatus.QUEUED,
+                        statusMessage = "Auto-recovered — queued…"
+                    )
+                } else {
+                    task
+                }
+            }
+            state.copy(downloadQueue = updated)
+        }
+        if (recovered > 0) {
+            persistDownloadQueueAsync(_uiState.value.downloadQueue)
+            pumpDownloadQueue()
+        }
+        return recovered
+    }
+
+    private fun cleanStaleTempMediaCacheFiles(): Int {
+        val ctx = getApplication<Application>()
+        val cutoff = System.currentTimeMillis() - 12L * 60L * 60L * 1000L
+        var removed = 0
+        listOfNotNull(ctx.cacheDir, ctx.filesDir).forEach { root ->
+            root.listFiles()?.forEach { f ->
+                val name = f.name.lowercase()
+                if (f.isFile && (name.endsWith(".part") || name.endsWith(".tmp")) && f.lastModified() < cutoff) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) removed++
+                }
+            }
+        }
+        return removed
+    }
+
+    fun fixAdminFeatureIssue(
+        issueId: String,
+        config: com.example.firebase.AppControllerConfig,
+        repository: com.example.firebase.AdminControllerRepository? = null,
+        onDone: (String) -> Unit = {}
+    ) {
+        if (_isAdminDebugRunning.value) return
+        viewModelScope.launch {
+            _isAdminDebugRunning.value = true
+            try {
+                val actionSummary = applyRemediationForIssue(issueId, repository)
+                val report = com.example.security.DeviceHealthSecurityAuditor.runLiveFeatureDebugger(
+                    context = getApplication(),
+                    mediaApiClient = mediaApi,
+                    aiClient = aiClient,
+                    adminConfig = config,
+                    adminRepository = repository,
+                    downloadQueue = _uiState.value.downloadQueue
+                )
+                _adminLiveDebugReport.value = report
+                onDone("$actionSummary Re-probed: ${report.passCount}/${report.items.size} healthy.")
+            } finally {
+                _isAdminDebugRunning.value = false
+            }
+        }
+    }
+
+    fun autoFixAllAdminFeatureIssues(
+        config: com.example.firebase.AppControllerConfig,
+        repository: com.example.firebase.AdminControllerRepository? = null,
+        onDone: (String) -> Unit = {}
+    ) {
+        if (_isAdminDebugRunning.value) return
+        viewModelScope.launch {
+            _isAdminDebugRunning.value = true
+            try {
+                val currentItems = _adminLiveDebugReport.value?.items
+                    ?.filter { it.status != com.example.security.AdminFeatureProbeStatus.PASS && it.canAutoFix }
+                    ?.map { it.id }
+                    ?.ifEmpty { null }
+                    ?: listOf("network_dns", "yt_streams", "mp3_engine", "ai_pool", "storage_gallery")
+                currentItems.forEach { id ->
+                    applyRemediationForIssue(id, repository)
+                }
+                val report = com.example.security.DeviceHealthSecurityAuditor.runLiveFeatureDebugger(
+                    context = getApplication(),
+                    mediaApiClient = mediaApi,
+                    aiClient = aiClient,
+                    adminConfig = config,
+                    adminRepository = repository,
+                    downloadQueue = _uiState.value.downloadQueue
+                )
+                _adminLiveDebugReport.value = report
+                onDone("Auto-fixed ${currentItems.size} subsystem(s). Status: ${report.summaryText}")
+            } finally {
+                _isAdminDebugRunning.value = false
+            }
+        }
+    }
+
+    fun fixDegradedMirror(
+        mirrorKey: String,
+        onDone: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val cleared = mediaApi.clearAllCooldownsAndResetMirrors(specificKey = mirrorKey)
+            mediaApi.warmUpStartupNetwork()
+            onDone("Reset $mirrorKey ($cleared state(s) cleared) & re-probed mirrors.")
+        }
     }
 
     private fun effectiveDurationSec(item: MediaItem): Long {

@@ -105,17 +105,59 @@ fun AdminAccessSecuritySection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Dynamic Firebase Admin Email Policy (Zero Hardcoding)
+        val connectedEmail = repository.currentAdminEmail().orEmpty().trim()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Firebase Admin Email Connection",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isMasterAdminSignedIn) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                modifier = Modifier.testTag("admin_firebase_email_status_badge")
+            ) {
+                Text(
+                    text = if (isMasterAdminSignedIn) "Firebase Connected" else "Sign In Required",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMasterAdminSignedIn) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
         Text(
-            text = "Dynamic Firebase Admin Accounts",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Managed directly from Firebase Firestore (zero hardcoded emails in app). Primary: ${
-                draft.adminEmail.ifBlank { repository.currentAdminEmail().orEmpty().ifBlank { "Resolved via Firebase" } }
+            text = "Verified directly via Firebase Auth & Firestore Rules. Active account: ${
+                connectedEmail.ifBlank { draft.adminEmail.ifBlank { "Resolved via Firebase" } }
             }",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = draft.adminEmail,
+            onValueChange = { raw ->
+                onDraftChange(draft.copy(adminEmail = raw.trim().lowercase().take(160)))
+            },
+            label = { Text("Primary Firebase Admin Email") },
+            placeholder = { Text(connectedEmail.ifBlank { "admin@gmail.com" }) },
+            singleLine = true,
+            enabled = isMasterAdminSignedIn,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_primary_email_input")
         )
         OutlinedTextField(
             value = allowedEmailsText,
@@ -131,6 +173,7 @@ fun AdminAccessSecuritySection(
             label = { Text("Authorized Admin Gmail List (comma-separated)") },
             placeholder = { Text("admin1@gmail.com, admin2@gmail.com") },
             maxLines = 2,
+            enabled = isMasterAdminSignedIn,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("admin_allowed_emails_input")

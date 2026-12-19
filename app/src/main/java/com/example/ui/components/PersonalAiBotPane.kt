@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -212,7 +214,7 @@ fun PersonalAiBotPane(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = config.name.ifBlank { "A4IF AI Studio" },
+                            text = config.name.ifBlank { "A4IF AI Assistant" },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -229,15 +231,15 @@ fun PersonalAiBotPane(
                     if (onOpenFullScreen != null) {
                         Button(
                             onClick = onOpenFullScreen,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(34.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_fullscreen_ai_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.OpenInFull,
                                 contentDescription = "Open Full Screen AI Bot",
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Full Screen", style = MaterialTheme.typography.labelSmall)
@@ -248,12 +250,13 @@ fun PersonalAiBotPane(
                             showMemory = !showMemory
                             if (showMemory) showConfig = false
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Psychology,
                             contentDescription = "AI Self-Training Memory",
-                            tint = if (showMemory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (showMemory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(
@@ -261,23 +264,25 @@ fun PersonalAiBotPane(
                             showConfig = !showConfig
                             if (showConfig) showMemory = false
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Settings,
                             contentDescription = "AI Settings",
-                            tint = if (showConfig) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (showConfig) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     if (messages.isNotEmpty()) {
                         IconButton(
                             onClick = onClearChat,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.DeleteSweep,
                                 contentDescription = "Clear AI Chat",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -320,7 +325,7 @@ fun PersonalAiBotPane(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 AiEmptyStudioWelcome(
-                    botName = config.name.ifBlank { "A4IF AI Studio" },
+                    botName = config.name.ifBlank { "A4IF AI Assistant" },
                     memoryProfile = memoryProfile,
                     countryFilter = countryFilter,
                     onQuickPrompt = { promptText = it },
@@ -452,9 +457,9 @@ fun PersonalAiBotPane(
                             )
                             IconButton(
                                 onClick = { pendingAttachment = null },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Close, contentDescription = "Remove attachment", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -474,10 +479,10 @@ fun PersonalAiBotPane(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(32.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Attach Photo", modifier = Modifier.size(15.dp))
+                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "Attach Photo", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Photo", style = MaterialTheme.typography.labelSmall)
             }
@@ -487,10 +492,10 @@ fun PersonalAiBotPane(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                     )
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(32.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Filled.VideoFile, contentDescription = "Attach Video", modifier = Modifier.size(15.dp))
+                Icon(Icons.Filled.VideoFile, contentDescription = "Attach Video", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Video", style = MaterialTheme.typography.labelSmall)
             }
@@ -501,7 +506,10 @@ fun PersonalAiBotPane(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { onOpenFullScreen() }
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { onOpenFullScreen() }
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
                 )
             }
         }

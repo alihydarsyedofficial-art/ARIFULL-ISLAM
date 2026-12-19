@@ -98,6 +98,34 @@ fun CloudflareEdgeManagerCard(
     var cfFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val probeResults = remember { mutableStateMapOf<String, MediaApiClient.CloudflareWorkerProbeResult>() }
 
+    androidx.compose.runtime.LaunchedEffect(cloudflareWorkerUrl, cloudflareEnabled, cloudflareBackupWorkerUrls) {
+        val cleanPrimary = MediaApiClient.sanitizeCloudflareWorkerUrl(cloudflareWorkerUrl)
+        val urlsToCheck = buildList {
+            if (cleanPrimary.isNotBlank()) add(cleanPrimary)
+            cloudflareBackupWorkerUrls.forEach { raw ->
+                val clean = MediaApiClient.sanitizeCloudflareWorkerUrl(raw)
+                if (clean.isNotBlank() && none { it.equals(clean, ignoreCase = true) }) add(clean)
+            }
+        }
+        if (cloudflareEnabled && urlsToCheck.isNotEmpty() && urlsToCheck.any { it !in probeResults }) {
+            cfProbingAll = true
+            val results = mediaApiClient.probeAllCloudflareWorkers(urlsToCheck)
+            results.forEach { r ->
+                val key = MediaApiClient.sanitizeCloudflareWorkerUrl(r.url).ifBlank { r.url }
+                probeResults[key] = r
+            }
+            cfProbingAll = false
+            val online = results.filter { it.ok }
+            val fastest = online.minByOrNull { it.latencyMs }
+            cfFeedback = if (online.isNotEmpty()) {
+                val popTag = fastest?.colo?.takeIf { it.isNotBlank() }?.let { " • POP $it" }.orEmpty()
+                true to "${online.size}/${results.size} Worker(s) Online • Fastest ${fastest?.latencyMs}ms$popTag"
+            } else {
+                false to (results.firstOrNull()?.message ?: "Cloudflare Worker unreachable")
+            }
+        }
+    }
+
     fun openExternalUrl(targetUrl: String) {
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
