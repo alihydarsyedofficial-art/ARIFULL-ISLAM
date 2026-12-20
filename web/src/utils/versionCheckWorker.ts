@@ -31,7 +31,7 @@ interface WorkerStopMessage {
 
 type IncomingWorkerMessage = WorkerStartMessage | WorkerCheckNowMessage | WorkerStopMessage;
 
-const DEFAULT_PUBLIC_API_BASE = 'https://trick-a4if.vercel.app';
+const DEFAULT_PUBLIC_API_BASE = '';
 
 const TRUSTED_GITHUB_HOSTS = new Set([
   'github.com',
@@ -40,9 +40,7 @@ const TRUSTED_GITHUB_HOSTS = new Set([
   'release-assets.githubusercontent.com',
 ]);
 
-const TRUSTED_PROXY_HOSTS = new Set([
-  'trick-a4if.vercel.app',
-]);
+const TRUSTED_PROXY_HOSTS = new Set<string>([]);
 
 const VERSION_EXTRACT_REGEX = /^[vV]?(\d+(?:\.\d+){1,3})(?:[-+][0-9A-Za-z.-]+)?$/;
 const MAX_MANIFEST_BYTES = 131072;
@@ -84,7 +82,9 @@ function sanitizeGitHubUrl(rawUrl: unknown): string | null {
       return parsed.pathname.length > 1 ? trimmed : null;
     }
     if (
-      (TRUSTED_PROXY_HOSTS.has(host) || host.endsWith('.vercel.app')) &&
+      (TRUSTED_PROXY_HOSTS.has(host) ||
+        host.endsWith('.workers.dev') ||
+        host.endsWith('.pages.dev')) &&
       parsed.pathname.startsWith('/api/download/')
     ) {
       return trimmed;

@@ -21,7 +21,6 @@ import com.example.model.DownloadTaskStatus
 import com.example.model.SafetySettings
 import com.example.model.ThermalGuardSnapshot
 import com.example.model.ThermalTier
-import com.example.service.AndroidAudioBufferLogger
 import com.example.service.BackgroundAudioController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -40,7 +39,8 @@ data class AuditCheckItem(
     val category: String,
     val title: String,
     val detail: String,
-    val status: AuditCheckStatus
+    val status: AuditCheckStatus,
+    val canAutoFix: Boolean = false
 )
 
 enum class SecurityHealthGrade(val label: String) {
@@ -265,7 +265,8 @@ object DeviceHealthSecurityAuditor {
             category = "Hardware",
             title = "Storage Headroom",
             detail = "${"%.1f".format(freeStorageGb)} GB free of ${"%.1f".format(totalStorageGb)} GB",
-            status = if (freeStorageGb in 0.01f..1.0f) AuditCheckStatus.WARN else AuditCheckStatus.PASS
+            status = if (freeStorageGb in 0.01f..1.0f) AuditCheckStatus.WARN else AuditCheckStatus.PASS,
+            canAutoFix = freeStorageGb in 0.01f..1.0f
         )
 
         // 9. Network Transport & TLS
@@ -276,7 +277,8 @@ object DeviceHealthSecurityAuditor {
             title = "TLS & Transport Posture",
             detail = "Transport: $transportLabel • Strict HTTPS enforced" +
                 if (cloudflareActive) " • Edge Relay Active" else "",
-            status = if (transportLabel == "Offline") AuditCheckStatus.WARN else AuditCheckStatus.PASS
+            status = if (transportLabel == "Offline") AuditCheckStatus.WARN else AuditCheckStatus.PASS,
+            canAutoFix = transportLabel == "Offline"
         )
 
         val score = computeAuditScore(checks)
@@ -319,11 +321,39 @@ object DeviceHealthSecurityAuditor {
 
         val items = coroutineScope {
             val netDeferred = async {
-                val edgeBase = mediaApiClient.getEffectiveCloudApiBase()
+                val edgeBase = mediaApiClient.getEffectiveCloudApiBase().trimEnd('/')
                 val (ytCode, ytMs) = mediaApiClient.probeNetworkEndpoint("https://www.youtube.com/generate_204", 3200L)
-                val (relayCode, relayMs) = mediaApiClient.probeNetworkEndpoint("$edgeBase/api/yt?action=health", 3600L)
                 val netOnline = transport != "Offline"
                 val ytOk = ytCode in 200..299 || ytCode == 204
+                if (edgeBase.isBlank()) {
+                    return@async when {
+                        !netOnline -> AdminFeatureDiagnosticItem(
+                            id = "network_dns",
+                            featureName = "Internet & Edge Relay",
+                            sourceModule = "MediaApiClient.kt",
+                            status = AdminFeatureProbeStatus.ERROR,
+                            summary = "Device reports Offline transport",
+                            errorDetail = "No active Wi-Fi/Cellular/VPN route; also Cloudflare Worker URL is not configured yet.",
+                            fixActionLabel = "Sync & Reset Network",
+                            latencyMs = ytMs
+                        )
+                        else -> AdminFeatureDiagnosticItem(
+                            id = "network_dns",
+                            featureName = "Internet & Edge Relay",
+                            sourceModule = "MediaApiClient.kt / EndpointsConfig.kt",
+                            status = AdminFeatureProbeStatus.WARN,
+                            summary = if (ytOk) {
+                                "YouTube reachable (${ytMs}ms) • Cloudflare Worker URL not set"
+                            } else {
+                                "YouTube HTTP $ytCode • Cloudflare Worker URL not set"
+                            },
+                            errorDetail = "Vercel fallback is disabled. Configure activeWorkerUrl in Firestore app_config/endpoints, then tap Sync Worker URL.",
+                            fixActionLabel = "Sync Worker URL",
+                            latencyMs = ytMs
+                        )
+                    }
+                }
+                val (relayCode, relayMs) = mediaApiClient.probeNetworkEndpoint("$edgeBase/api/yt?action=health", 3600L)
                 val relayOk = relayCode in 200..299
                 when {
                     !netOnline -> AdminFeatureDiagnosticItem(
@@ -342,7 +372,7 @@ object DeviceHealthSecurityAuditor {
                         sourceModule = "MediaApiClient.kt",
                         status = AdminFeatureProbeStatus.ERROR,
                         summary = "YouTube HTTP $ytCode • Relay HTTP $relayCode",
-                        errorDetail = "Both direct YouTube (HTTP $ytCode) and cloud relay (HTTP $relayCode) failed probe.",
+                        errorDetail = "Both direct YouTube (HTTP $ytCode) and Cloudflare relay ($edgeBase, HTTP $relayCode) failed probe.",
                         fixActionLabel = "Reset Edge Pool",
                         latencyMs = maxOf(ytMs, relayMs)
                     )
@@ -352,8 +382,8 @@ object DeviceHealthSecurityAuditor {
                         sourceModule = "MediaApiClient.kt",
                         status = AdminFeatureProbeStatus.WARN,
                         summary = "YouTube reachable (${ytMs}ms); Relay returned HTTP $relayCode",
-                        errorDetail = "Cloud relay $edgeBase returned HTTP $relayCode. Clear relay cooldowns & re-warm.",
-                        fixActionLabel = "Re-Warm Relay",
+                        errorDetail = "Cloudflare relay $edgeBase returned HTTP $relayCode. Tap Fix to sync endpoint & re-warm.",
+                        fixActionLabel = "Sync & Re-Warm Relay",
                         latencyMs = relayMs
                     )
                     else -> AdminFeatureDiagnosticItem(
@@ -511,8 +541,11 @@ object DeviceHealthSecurityAuditor {
 
             val blazefaceDeferred = async {
                 val t0 = System.nanoTime()
-                val assetSizeBytes = runCatching {
+                val faceAssetBytes = runCatching {
                     context.assets.open("blaze_face_short_range.tflite").use { it.available().toLong() }
+                }.getOrDefault(0L)
+                val genderAssetBytes = runCatching {
+                    context.assets.open("model_gender_q.tflite").use { it.available().toLong() }
                 }.getOrDefault(0L)
                 val sdkLoaded = runCatching {
                     Class.forName("com.google.mediapipe.tasks.vision.facedetector.FaceDetector")
@@ -520,14 +553,26 @@ object DeviceHealthSecurityAuditor {
                 }.getOrDefault(false)
                 val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 when {
-                    assetSizeBytes < 100_000L || !sdkLoaded -> AdminFeatureDiagnosticItem(
+                    faceAssetBytes < 100_000L || !sdkLoaded -> AdminFeatureDiagnosticItem(
                         id = "blazeface_tflite",
                         featureName = "BlazeFace TFLite Face Blur",
                         sourceModule = "PlayerStage.kt (FaceGenderBlurEngine)",
                         status = AdminFeatureProbeStatus.ERROR,
-                        summary = if (assetSizeBytes < 100_000L) "Missing blaze_face_short_range.tflite asset" else "MediaPipe FaceDetector runtime unavailable",
-                        errorDetail = "Asset bytes=$assetSizeBytes, MediaPipe loaded=$sdkLoaded.",
+                        summary = if (faceAssetBytes < 100_000L) "Missing blaze_face_short_range.tflite asset" else "MediaPipe FaceDetector runtime unavailable",
+                        errorDetail = "Cannot auto-fix missing APK asset/runtime (faceBytes=$faceAssetBytes, genderBytes=$genderAssetBytes, mediaPipe=$sdkLoaded) — reinstall app.",
                         fixActionLabel = "Re-Verify Model",
+                        canAutoFix = false,
+                        latencyMs = ms
+                    )
+                    genderAssetBytes < 10_000L -> AdminFeatureDiagnosticItem(
+                        id = "blazeface_tflite",
+                        featureName = "BlazeFace TFLite Face Blur",
+                        sourceModule = "PlayerStage.kt (FaceGenderBlurEngine)",
+                        status = AdminFeatureProbeStatus.WARN,
+                        summary = "Face model ready (${faceAssetBytes / 1024} KB); gender model missing",
+                        errorDetail = "model_gender_q.tflite not found (bytes=$genderAssetBytes); Female-only blur falls back to all-face or requires APK reinstall.",
+                        fixActionLabel = "Re-Verify Model",
+                        canAutoFix = false,
                         latencyMs = ms
                     )
                     else -> AdminFeatureDiagnosticItem(
@@ -535,7 +580,7 @@ object DeviceHealthSecurityAuditor {
                         featureName = "BlazeFace TFLite Face Blur",
                         sourceModule = "PlayerStage.kt (FaceGenderBlurEngine)",
                         status = AdminFeatureProbeStatus.PASS,
-                        summary = "Model (${assetSizeBytes / 1024} KB) & MediaPipe detector ready",
+                        summary = "Face (${faceAssetBytes / 1024} KB) + Gender (${genderAssetBytes / 1024} KB) & MediaPipe ready",
                         canAutoFix = false,
                         latencyMs = ms
                     )
@@ -600,7 +645,7 @@ object DeviceHealthSecurityAuditor {
                     sourceModule = "BackgroundAudioService.kt",
                     status = AdminFeatureProbeStatus.WARN,
                     summary = "No MP3 audio candidate resolved in live probe",
-                    errorDetail = "MP3 extraction failed or timed out; preload events=${AndroidAudioBufferLogger.snapshot.value.recentPreloadEvents.size}.",
+                    errorDetail = "MP3 audio extraction failed or timed out across available routes; tap Fix to reset mirrors and re-probe.",
                     fixActionLabel = "Reset Audio Mirrors"
                 )
                 else -> AdminFeatureDiagnosticItem(

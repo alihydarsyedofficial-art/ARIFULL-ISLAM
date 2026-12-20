@@ -284,6 +284,7 @@ data class BannedClientRecord(
 
 data class ClientBanStatus(
     val isBanned: Boolean = false,
+    val wasUnblockedByAdmin: Boolean = false,
     val banKey: String = "",
     val banType: String = "",
     val targetValue: String = "",
@@ -415,12 +416,22 @@ class AdminControllerRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Fetches the live Cloudflare Worker URL from Firestore `app_config/endpoints`
+     * and caches it in [com.example.config.EndpointsConfig]. Returns the synced URL or empty string.
+     */
+    suspend fun syncEndpointsFromFirestore(): String {
+        val db = firestore ?: return com.example.config.EndpointsConfig.getActiveWorkerUrl(context)
+        return com.example.config.EndpointsConfig.syncFromFirestore(context, db)
+    }
+
     suspend fun checkCurrentClientBan(): ClientBanStatus {
         val deviceId = getOrCreateDeviceId()
         val deviceFingerprint = getDeviceFingerprint()
         val ipAddress = fetchPublicIpAddress()
         val db = firestore ?: return ClientBanStatus(ipAddress = ipAddress, deviceId = deviceId)
 
+        var wasUnblocked = false
         for (candidateDevice in listOf(deviceId, deviceFingerprint).distinct().filter { it.isNotBlank() }) {
             val devKey = computeBanKey("DEVICE", candidateDevice)
             val devBan = runCatching {
@@ -428,16 +439,20 @@ class AdminControllerRepository(private val context: Context) {
             }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
                 db.collection("bannedClients").document(devKey).get().await()
             }.getOrNull()
-            if (devBan != null && devBan.exists() && devBan.getBoolean("active") == true) {
-                return ClientBanStatus(
-                    isBanned = true,
-                    banKey = devKey,
-                    banType = "DEVICE",
-                    targetValue = devBan.getString("targetValue").orEmpty().ifBlank { candidateDevice },
-                    reason = devBan.getString("reason").orEmpty().ifBlank { "This device has been restricted by Admin." },
-                    ipAddress = ipAddress,
-                    deviceId = deviceId
-                )
+            if (devBan != null && devBan.exists()) {
+                if (devBan.getBoolean("active") == true) {
+                    return ClientBanStatus(
+                        isBanned = true,
+                        banKey = devKey,
+                        banType = "DEVICE",
+                        targetValue = devBan.getString("targetValue").orEmpty().ifBlank { candidateDevice },
+                        reason = devBan.getString("reason").orEmpty().ifBlank { "This device has been restricted by Admin." },
+                        ipAddress = ipAddress,
+                        deviceId = deviceId
+                    )
+                } else if (devBan.getBoolean("active") == false) {
+                    wasUnblocked = true
+                }
             }
         }
 
@@ -448,20 +463,29 @@ class AdminControllerRepository(private val context: Context) {
             }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
                 db.collection("bannedClients").document(ipKey).get().await()
             }.getOrNull()
-            if (ipBan != null && ipBan.exists() && ipBan.getBoolean("active") == true) {
-                return ClientBanStatus(
-                    isBanned = true,
-                    banKey = ipKey,
-                    banType = "IP",
-                    targetValue = ipBan.getString("targetValue").orEmpty().ifBlank { ipAddress },
-                    reason = ipBan.getString("reason").orEmpty().ifBlank { "Your IP address has been restricted by Admin." },
-                    ipAddress = ipAddress,
-                    deviceId = deviceId
-                )
+            if (ipBan != null && ipBan.exists()) {
+                if (ipBan.getBoolean("active") == true) {
+                    return ClientBanStatus(
+                        isBanned = true,
+                        banKey = ipKey,
+                        banType = "IP",
+                        targetValue = ipBan.getString("targetValue").orEmpty().ifBlank { ipAddress },
+                        reason = ipBan.getString("reason").orEmpty().ifBlank { "Your IP address has been restricted by Admin." },
+                        ipAddress = ipAddress,
+                        deviceId = deviceId
+                    )
+                } else if (ipBan.getBoolean("active") == false) {
+                    wasUnblocked = true
+                }
             }
         }
 
-        return ClientBanStatus(isBanned = false, ipAddress = ipAddress, deviceId = deviceId)
+        return ClientBanStatus(
+            isBanned = false,
+            wasUnblockedByAdmin = wasUnblocked,
+            ipAddress = ipAddress,
+            deviceId = deviceId
+        )
     }
 
     /**
@@ -517,6 +541,18 @@ class AdminControllerRepository(private val context: Context) {
                             emitState()
                         } else {
                             activeBans.remove(banKey)
+                            if (activeBans.isEmpty() && snap.exists() && snap.getBoolean("active") == false) {
+                                trySend(
+                                    ClientBanStatus(
+                                        isBanned = false,
+                                        wasUnblockedByAdmin = true,
+                                        banKey = banKey,
+                                        banType = banType,
+                                        ipAddress = cleanIp.ifBlank { "unknown" },
+                                        deviceId = deviceId
+                                    )
+                                )
+                            }
                         }
                     }
             }.getOrNull()
@@ -863,7 +899,7 @@ class AdminControllerRepository(private val context: Context) {
                     )
                 )
             }
-            Result.success(merged.sortedByDescending { it.createdAtMs })
+            Result.success(merged.filter { it.active }.sortedByDescending { it.createdAtMs })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -925,8 +961,25 @@ class AdminControllerRepository(private val context: Context) {
     suspend fun unbanClient(banKey: String): Result<Unit> {
         return try {
             val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            val uid = auth?.currentUser?.uid.orEmpty()
             require(banKey.isNotBlank()) { "Invalid ban key." }
-            db.collection("banList").document(banKey).delete().await()
+            val primaryRef = db.collection("banList").document(banKey)
+            val existing = runCatching { primaryRef.get().await() }.getOrNull()
+            if (existing != null && existing.exists() && uid.isNotBlank()) {
+                val payload = hashMapOf<String, Any>(
+                    "banType" to (existing.getString("banType")?.takeIf { it == "DEVICE" || it == "IP" } ?: "DEVICE"),
+                    "targetValue" to (existing.getString("targetValue")?.takeIf { it.isNotBlank() } ?: banKey),
+                    "active" to false,
+                    "reason" to "Unblocked by Admin",
+                    "bannedByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                existing.getString("email")?.takeIf { it.isNotBlank() }?.let { payload["email"] = it.take(160) }
+                existing.getString("deviceInfo")?.takeIf { it.isNotBlank() }?.let { payload["deviceInfo"] = it.take(200) }
+                primaryRef.set(payload).await()
+            } else {
+                primaryRef.delete().await()
+            }
             runCatching { db.collection("bannedClients").document(banKey).delete().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {

@@ -44,9 +44,12 @@ import {
   type VideoSummaryResult,
 } from '../types';
 import { MovieVerifyCommentsPanel } from './MovieVerifyCommentsPanel';
-import { AdvancedFeaturesBar } from './AdvancedFeaturesBar';
 import { buildSafeShareUrl } from '../utils/advancedPlayerFeatures';
 import type { AdminFeatureFlags } from '../utils/firebaseAdmin';
+import { TURBO_HLS_CONFIG } from '../shared/player/turboPlayer';
+import { findActiveCue, type SubtitleCue } from '../shared/subtitles/parser';
+import { fetchVideoSubtitles, translateCueWindow } from '../shared/subtitles/translator';
+import { PlayerOverflowMenu } from './PlayerOverflowMenu';
 import {
   buildStreamProxyUrl,
   loadCloudflareEdgeConfig,
@@ -265,6 +268,9 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [vocalFilterOverride, setVocalFilterOverride] = useState<boolean>(
     Boolean(safety.islamicMode),
   );
+  const [brightnessBoosted, setBrightnessBoosted] = useState(false);
+  const [dataSaverOn, setDataSaverOn] = useState(false);
+  const [wifiOnlyOn, setWifiOnlyOn] = useState(false);
   const [miniDragOffset, setMiniDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const miniDragStartRef = useRef<{
     pointerX: number;
@@ -280,6 +286,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [blurredFaceCount, setBlurredFaceCount] = useState(0);
   const [forceProxyForBlur, setForceProxyForBlur] = useState(false);
   const [directCandidateIdx, setDirectCandidateIdx] = useState(0);
+  const [subtitleLang, setSubtitleLang] = useState('off');
+  const [subtitleSourceLang, setSubtitleSourceLang] = useState('en');
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [translatedCueMap, setTranslatedCueMap] = useState<Record<string, string>>({});
+  const [subtitleStatus, setSubtitleStatus] = useState('');
   const [startDraft, setStartDraft] = useState(safety.abLoopA?.toString() ?? '');
   const [endDraft, setEndDraft] = useState(safety.abLoopB?.toString() ?? '');
   const lastSpokenRef = useRef('');
@@ -339,7 +350,38 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     setVideoSummary(null);
     setSummaryError('');
     setSummaryBusy(false);
+    setSubtitleCues([]);
+    setTranslatedCueMap({});
+    setSubtitleStatus('');
   }, [media.id, media.source, media.streamUrl]);
+
+  useEffect(() => {
+    if (subtitleLang === 'off' || !subtitleCues.length) return;
+    if (subtitleSourceLang.slice(0, 2) === subtitleLang.slice(0, 2)) return;
+    const active = findActiveCue(subtitleCues, Math.round(currentSec * 1000));
+    if (active && translatedCueMap[active.id]) return;
+    const ctrl = new AbortController();
+    void translateCueWindow({
+      videoId: media.id,
+      sourceLang: subtitleSourceLang,
+      targetLang: subtitleLang,
+      cues: subtitleCues,
+      currentTimeMs: Math.round(currentSec * 1000),
+      signal: ctrl.signal,
+    }).then((tRes) => {
+      if (!ctrl.signal.aborted && Object.keys(tRes.translatedMap).length > 0) {
+        setTranslatedCueMap((prev) => ({ ...prev, ...tRes.translatedMap }));
+      }
+    });
+    return () => ctrl.abort();
+  }, [subtitleLang, subtitleSourceLang, subtitleCues, currentSec, media.id]);
+
+  const activeSubtitleText = useMemo(() => {
+    if (subtitleLang === 'off' || !subtitleCues.length) return '';
+    const cue = findActiveCue(subtitleCues, Math.round(currentSec * 1000));
+    if (!cue) return '';
+    return translatedCueMap[cue.id] || cue.text;
+  }, [subtitleLang, subtitleCues, currentSec, translatedCueMap]);
 
   useEffect(() => {
     return () => {
@@ -620,6 +662,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         const navConn = (navigator as unknown as { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
         const slowNet = Boolean(navConn?.saveData) || /(^|-)2g|3g/.test(String(navConn?.effectiveType || ''));
         hlsInstance = new Hls({
+          ...TURBO_HLS_CONFIG,
           enableWorker: true,
           lowLatencyMode: false,
           capLevelToPlayerSize: true,
@@ -1572,7 +1615,141 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             <ChevronDown size={20} />
           </button>
         )}
-        <div className={isMp3Mode ? 'player-stage mp3-mode-stage' : 'player-stage'}>
+        {!isMinimized && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 8,
+              right: 8,
+              zIndex: 35,
+            }}
+          >
+            <PlayerOverflowMenu
+              videoId={media.id}
+              videoRef={htmlMediaRef}
+              currentSec={currentSec}
+              subtitleLang={subtitleLang}
+              subtitleStatus={subtitleStatus}
+              playbackSpeed={safety.playbackSpeed}
+              sponsorSkipEnabled={safety.autoSponsorSkip}
+              sponsorCount={sponsorSegments.length}
+              abLoopA={safety.abLoopA}
+              abLoopB={safety.abLoopB}
+              vocalFilterOn={vocalFilterOverride}
+              brightnessBoosted={brightnessBoosted}
+              dataSaverOn={dataSaverOn}
+              wifiOnlyOn={wifiOnlyOn}
+              onSelectSubtitleLang={(code) => {
+                setSubtitleLang(code);
+                if (code === 'off') {
+                  setSubtitleCues([]);
+                  setTranslatedCueMap({});
+                  setSubtitleStatus('');
+                  return;
+                }
+                setSubtitleStatus('Loading captions…');
+                void fetchVideoSubtitles(media.id, code).then((res) => {
+                  if (!res.available) {
+                    setSubtitleCues([]);
+                    setTranslatedCueMap({});
+                    setSubtitleStatus(res.message || 'No captions available.');
+                    return;
+                  }
+                  setSubtitleSourceLang(res.activeLang || 'en');
+                  setSubtitleCues(res.cues);
+                  setSubtitleStatus('');
+                  if (res.activeLang.slice(0, 2) !== code.slice(0, 2)) {
+                    void translateCueWindow({
+                      videoId: media.id,
+                      sourceLang: res.activeLang || 'en',
+                      targetLang: code,
+                      cues: res.cues,
+                      currentTimeMs: Math.round(currentSec * 1000),
+                    }).then((tRes) => setTranslatedCueMap(tRes.translatedMap));
+                  } else {
+                    setTranslatedCueMap({});
+                  }
+                });
+              }}
+              onCycleSpeed={onCycleSpeed}
+              onSeekSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
+              onToggleSponsorSkip={onToggleAutoSponsorSkip}
+              onToggleBrightness={() => setBrightnessBoosted((v) => !v)}
+              onVolumeUp={() => {
+                const el = htmlMediaRef.current;
+                if (el) {
+                  el.muted = false;
+                  el.volume = Math.min(1, Math.round((el.volume + 0.15) * 100) / 100);
+                }
+              }}
+              onToggleAbLoop={() => {
+                if (safety.abLoopA === null) {
+                  onUpdateAbLoop(Math.floor(currentSec), null);
+                } else if (safety.abLoopB === null && currentSec > safety.abLoopA) {
+                  onUpdateAbLoop(safety.abLoopA, Math.floor(currentSec));
+                } else {
+                  onUpdateAbLoop(null, null);
+                }
+              }}
+              onToggleDataSaver={setDataSaverOn}
+              onToggleWifiOnly={setWifiOnlyOn}
+              onToggleVocalFilter={() => {
+                const next = !vocalFilterOverride;
+                setVocalFilterOverride(next);
+                return !isYouTube && !isMp3Mode && isCorsSafeDirectSrc;
+              }}
+              onTogglePiP={onMinimize}
+              isYouTube={isYouTube}
+              isMp3Mode={isMp3Mode}
+              noiseFilterOn={safety.noiseFilter}
+              womenBlurOn={womenBlurOn}
+              menBlurOn={menBlurOn}
+              faceBlurMode={safety.faceBlurMode}
+              sleepTimerActive={isSleepActive}
+              needsDirectStreamUnlock={
+                safety.noiseFilter ||
+                safety.eqPreset !== 'FLAT' ||
+                safety.audioBoost > 1.05 ||
+                needsAutoFaceDetection(safety.faceBlurMode)
+              }
+              onToggleNoiseFilter={
+                onToggleNoiseFilter
+                  ? () => {
+                      onToggleNoiseFilter();
+                      showHudToast(
+                        !safety.noiseFilter
+                          ? `${t(language, 'noiseFilter')}: ON`
+                          : `${t(language, 'noiseFilter')}: OFF`,
+                      );
+                    }
+                  : undefined
+              }
+              onToggleWomenFaceBlur={features.faceBlur ? onToggleWomenFaceBlur : undefined}
+              onToggleMenFaceBlur={features.faceBlur ? onToggleMenFaceBlur : undefined}
+              onCycleFaceBlur={features.faceBlur ? onCycleFaceBlur : undefined}
+              onOpenSleepTimer={onSetSleepTimerMinutes ? () => setShowSleepPanel((v) => !v) : undefined}
+              onOpenDubPanel={features.autoDub ? () => setShowDubPanel((v) => !v) : undefined}
+              onOpenSummarizer={
+                features.aiAssistant
+                  ? () => {
+                      if (!showSummarizer && !videoSummary && !summaryBusy) {
+                        void handleSummarizeVideo();
+                      } else {
+                        setShowSummarizer((v) => !v);
+                      }
+                    }
+                  : undefined
+              }
+              onRefreshPlayback={
+                media.source === 'YOUTUBE' ? () => onRetryDirectStream(media, currentSec) : undefined
+              }
+            />
+          </div>
+        )}
+        <div
+          className={isMp3Mode ? 'player-stage mp3-mode-stage' : 'player-stage'}
+          style={brightnessBoosted && !isMp3Mode ? { filter: 'brightness(1.25)' } : undefined}
+        >
           {isMp3Mode ? (
             <div className="mp3-audio-stage">
               <span className={`mp3-status-pill ${bgPlayback.error ? 'is-error' : ''}`}>
@@ -1891,6 +2068,31 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             </div>
           )}
 
+          {activeSubtitleText && !isMp3Mode && (
+            <div
+              role="region"
+              aria-live="polite"
+              style={{
+                position: 'absolute',
+                bottom: 54,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                maxWidth: '88%',
+                padding: '4px 10px',
+                borderRadius: 6,
+                background: 'rgba(0,0,0,0.72)',
+                color: '#ffffff',
+                fontSize: 13,
+                lineHeight: 1.35,
+                textAlign: 'center',
+                pointerEvents: 'none',
+                zIndex: 14,
+              }}
+            >
+              {activeSubtitleText}
+            </div>
+          )}
+
           {embedError && (
             <div className="player-error-overlay">
               <div style={{ fontSize: 14 }}>{embedError}</div>
@@ -2006,16 +2208,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       <div className="player-footer">
         <div className="player-footer-top">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-            <button
-              type="button"
-              className="icon-btn icon-only"
-              onClick={onMinimize}
-              title="Minimize to mini-player (browse other videos)"
-              aria-label="Minimize to mini-player"
-              style={{ flexShrink: 0 }}
-            >
-              <ChevronDown size={18} />
-            </button>
             <div className="player-title-block">
               <div className="player-title-text">{media.title}</div>
               <div className="card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -2130,30 +2322,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               <button
                 type="button"
                 className="icon-btn icon-only"
-                onClick={() => seekRelative(-10)}
-                title="Rewind 10s (J / ←)"
-                aria-label="Rewind 10 seconds"
-                data-testid="player-seek-back-10"
-              >
-                <RotateCcw size={15} />
-                <span className="icon-btn-tag">10</span>
-              </button>
-
-              <button
-                type="button"
-                className="icon-btn icon-only"
-                onClick={() => seekRelative(10)}
-                title="Forward 10s (L / →)"
-                aria-label="Forward 10 seconds"
-                data-testid="player-seek-forward-10"
-              >
-                <RotateCw size={15} />
-                <span className="icon-btn-tag">10</span>
-              </button>
-
-              <button
-                type="button"
-                className="icon-btn icon-only"
                 onClick={onNext}
                 title="Next Video"
                 aria-label="Next video"
@@ -2162,247 +2330,53 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               </button>
             </div>
 
-            <div className="player-control-group" role="group" aria-label="Viewing and safety tools">
-              {media.source === 'YOUTUBE' && !isMp3Mode && (
-                <button
-                  type="button"
-                  className="icon-btn icon-only"
-                  onClick={() => onRetryDirectStream(media, currentSec)}
-                  title="Refresh Playback"
-                  aria-label="Refresh Playback"
-                >
-                  <RefreshCw size={15} />
-                </button>
-              )}
-
-              {features.faceBlur && !isMp3Mode && (
-                <>
-                  <button
-                    type="button"
-                    className={`icon-btn icon-only ${womenBlurOn ? 'active' : ''}`}
-                    onClick={onToggleWomenFaceBlur}
-                    title={
-                      isYouTube
-                        ? 'Women Face Blur (requires Direct Stream — switches automatically)'
-                        : 'Auto-Detect & Blur Women Faces'
-                    }
-                    aria-label="Toggle Women Face Blur"
-                    aria-pressed={womenBlurOn}
-                  >
-                    <EyeOff size={15} />
-                    <span className="icon-btn-tag">W</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`icon-btn icon-only ${menBlurOn ? 'active' : ''}`}
-                    onClick={onToggleMenFaceBlur}
-                    title={
-                      isYouTube
-                        ? 'Men Face Blur (requires Direct Stream — switches automatically)'
-                        : 'Auto-Detect & Blur Men Faces'
-                    }
-                    aria-label="Toggle Men Face Blur"
-                    aria-pressed={menBlurOn}
-                  >
-                    <EyeOff size={15} />
-                    <span className="icon-btn-tag">M</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`icon-btn icon-only ${safety.faceBlurMode !== 'OFF' ? 'active' : ''}`}
-                    onClick={onCycleFaceBlur}
-                    title={`Blur Mode: ${blurLabel} (Tap to cycle Women / Men / All / Full / Off)`}
-                    aria-label={`Cycle blur mode (${blurLabel})`}
-                  >
-                    <EyeOff size={15} />
-                    <span className="icon-btn-tag">ALL</span>
-                  </button>
-                </>
-              )}
-
-              {onToggleNoiseFilter && !isMp3Mode && (
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={safety.noiseFilter}
-                  data-testid="player-noise-filter-switch"
-                  className={`icon-btn icon-only ${safety.noiseFilter ? 'active' : ''}`}
-                  disabled={isYouTube}
-                  onClick={() => {
-                    onToggleNoiseFilter();
-                    showHudToast(
-                      !safety.noiseFilter ? `${t(language, 'noiseFilter')}: ON` : `${t(language, 'noiseFilter')}: OFF`,
-                    );
-                  }}
-                  title={
-                    isYouTube
-                      ? `${t(language, 'noiseFilter')} requires Direct Stream (YouTube iframe blocks Web Audio DSP)`
-                      : `${t(language, 'noiseFilter')} (300Hz–3.4kHz Voice Gate): ${safety.noiseFilter ? 'ON' : 'OFF'}`
-                  }
-                  aria-label={t(language, 'noiseFilter')}
-                >
-                  <Volume2 size={15} />
-                  <span className="icon-btn-tag">NR</span>
-                </button>
-              )}
-
-              {isYouTube &&
-                !isMp3Mode &&
-                (safety.noiseFilter ||
-                  safety.eqPreset !== 'FLAT' ||
-                  safety.audioBoost > 1.05 ||
-                  needsAutoFaceDetection(safety.faceBlurMode)) && (
-                  <button
-                    type="button"
-                    className="mini-btn play"
-                    data-testid="unlock-direct-stream-dsp-btn"
-                    onClick={() => onRetryDirectStream(media, currentSec)}
-                    title="YouTube iframe restricts Web Audio EQ/Noise Gate & Canvas Face Blur. Click to switch to Direct Stream."
-                  >
-                    Unlock EQ &amp; Blur (Direct Stream)
-                  </button>
-                )}
-
-              {features.sponsorSkip && !isMp3Mode && (
-                <button
-                  type="button"
-                  className={`icon-btn icon-only ${safety.autoSponsorSkip ? 'active' : ''}`}
-                  onClick={onToggleAutoSponsorSkip}
-                  title={
-                    safety.autoSponsorSkip
-                      ? sponsorSegments.length
-                        ? `Auto Sponsor Skip ON (${sponsorSegments.length} segments)`
-                        : 'Auto Sponsor Skip ON'
-                      : 'Auto Sponsor Skip OFF'
-                  }
-                  aria-label="Toggle Auto Sponsor Skip"
-                  aria-pressed={safety.autoSponsorSkip}
-                >
-                  <FastForward size={15} />
-                  {safety.autoSponsorSkip && sponsorSegments.length > 0 && (
-                    <span className="icon-btn-tag">{sponsorSegments.length}</span>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="icon-btn icon-only speed-btn"
-                onClick={() => {
-                  const steps = [0.75, 1, 1.25, 1.5, 2];
-                  const next = steps.find((v) => v > safety.playbackSpeed + 0.01) || steps[0];
-                  showHudToast(`${next}x`);
-                  onCycleSpeed();
-                }}
-                title={`Playback Speed (${safety.playbackSpeed}x) — shortcut >`}
-                aria-label={`Cycle playback speed (${safety.playbackSpeed}x)`}
-              >
-                {safety.playbackSpeed}x
-              </button>
-
-              {onSetSleepTimerMinutes && (
-                <button
-                  type="button"
-                  className={`icon-btn icon-only ${showSleepPanel || isSleepActive ? 'active' : ''}`}
-                  onClick={() => setShowSleepPanel((v) => !v)}
-                  title={
-                    sleepTimerEndOfVideo
-                      ? `${t(language, 'sleepTimerTitle')}: ${t(language, 'sleepTimerEndOfVideo')}`
-                      : sleepTimerRemainingSec !== null
-                        ? `${t(language, 'sleepTimerTitle')}: ${fmtTime(sleepTimerRemainingSec)}`
-                        : t(language, 'sleepTimerTitle')
-                  }
-                  aria-label={t(language, 'sleepTimerTitle')}
-                  aria-pressed={showSleepPanel || isSleepActive}
-                  data-testid="player-sleep-timer-btn"
-                >
-                  <Moon size={15} />
-                </button>
-              )}
-
-              {!isMp3Mode && (
-                <button
-                  type="button"
-                  className={`icon-btn icon-only ${showAbOverlay || isAbActive ? 'active' : ''}`}
-                  onClick={() => setShowAbOverlay((v) => !v)}
-                  title="A-B Loop"
-                  aria-label="Toggle A-B Loop controls"
-                  aria-pressed={showAbOverlay || isAbActive}
-                >
-                  <Repeat size={15} />
-                </button>
-              )}
-
-              {features.autoDub && !isMp3Mode && (
-                <button
-                  type="button"
-                  className={`icon-btn icon-only ${isDubActive || showDubPanel ? 'active' : ''}`}
-                  onClick={() => setShowDubPanel((v) => !v)}
-                  title={
-                    isDubActive
-                      ? `Dub/CC: ${DUBBING_LANGUAGES.find((l) => l.code === autoDub.lang)?.shortLabel}`
-                      : 'Bilingual Captions & Auto Video Dubbing'
-                  }
-                  aria-label="Toggle Bilingual Captions and Dubbing"
-                  aria-pressed={isDubActive || showDubPanel}
-                >
-                  <Languages size={15} />
-                </button>
-              )}
-            </div>
-
             <div
               className="player-control-group"
               role="group"
-              aria-label="Downloads and window controls"
+              aria-label="Downloads and share controls"
             >
               {features.downloads && media.source !== 'OFFLINE_LOCAL' && (
                 <>
                   <button
                     type="button"
-                    className="icon-btn icon-only"
-                    onClick={() => onDownload(media, 'mp4')}
-                    title={`Download MP4 (${qualityLabel})`}
-                    aria-label={`Download MP4 (${qualityLabel})`}
+                    className="icon-btn"
+                    onClick={() => {
+                      const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+                      if (wifiOnlyOn && conn?.type === 'cellular') {
+                        showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
+                        return;
+                      }
+                      onDownload(media, 'mp4');
+                    }}
+                    title={`Download MP4 (${dataSaverOn ? 'Data Saver' : qualityLabel})`}
+                    aria-label={`Download MP4 (${dataSaverOn ? 'Data Saver' : qualityLabel})`}
                   >
                     <Download size={15} />
-                    <span className="icon-btn-tag">MP4</span>
+                    <span>Download MP4</span>
                   </button>
                   <button
                     type="button"
-                    className="icon-btn icon-only"
-                    onClick={() => onDownload(media, 'mp3')}
+                    className="icon-btn"
+                    onClick={() => {
+                      const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+                      if (wifiOnlyOn && conn?.type === 'cellular') {
+                        showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
+                        return;
+                      }
+                      onDownload(media, 'mp3');
+                    }}
                     title="Download MP3 Audio"
                     aria-label="Download MP3 Audio"
                   >
                     <Download size={15} />
-                    <span className="icon-btn-tag">MP3</span>
+                    <span>Download MP3</span>
                   </button>
                 </>
               )}
 
-              {features.aiAssistant && (
-                <button
-                  type="button"
-                  className={`icon-btn icon-only ${showSummarizer || Boolean(videoSummary) ? 'active' : ''}`}
-                  onClick={() => {
-                    if (!showSummarizer && !videoSummary && !summaryBusy) {
-                      void handleSummarizeVideo();
-                    } else {
-                      setShowSummarizer((v) => !v);
-                    }
-                  }}
-                  title={t(language, 'summarizerTitle')}
-                  aria-label={t(language, 'summarizerTitle')}
-                  aria-pressed={showSummarizer}
-                >
-                  <Sparkles size={15} />
-                </button>
-              )}
-
               <button
                 type="button"
-                className={`icon-btn icon-only ${shareCopied ? 'active' : ''}`}
+                className={`icon-btn ${shareCopied ? 'active' : ''}`}
                 data-testid="player-share-btn"
                 onClick={() => void handleCopyMediaLink()}
                 title={shareCopied ? 'Link copied!' : 'Copy direct media link'}
@@ -2413,6 +2387,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 }
               >
                 {shareCopied ? <Check size={15} /> : <Share2 size={15} />}
+                <span>{shareCopied ? 'Copied' : 'Share'}</span>
               </button>
 
               <button
@@ -2718,30 +2693,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             )}
           </div>
         )}
-
-        <AdvancedFeaturesBar
-          media={media}
-          currentSec={currentSec}
-          safety={safety}
-          apiBase={apiBase}
-          description={
-            videoSummary?.timestamps?.length
-              ? videoSummary.timestamps.map((ts) => `${ts.timeLabel} ${ts.text}`).join('\n')
-              : videoSummary?.overview || ''
-          }
-          videoRef={htmlMediaRef}
-          onSeekSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
-          onUpdateAbLoop={onUpdateAbLoop}
-          onCycleSpeed={onCycleSpeed}
-          onNext={onNext}
-          onTogglePlayPause={isMp3Mode ? onToggleMp3PlayPause : togglePlayPause}
-          vocalFilterOn={vocalFilterOverride}
-          onToggleVocalFilter={() => {
-            const next = !vocalFilterOverride;
-            setVocalFilterOverride(next);
-            return !isYouTube && !isMp3Mode && isCorsSafeDirectSrc;
-          }}
-        />
 
         <MovieVerifyCommentsPanel
           media={media}

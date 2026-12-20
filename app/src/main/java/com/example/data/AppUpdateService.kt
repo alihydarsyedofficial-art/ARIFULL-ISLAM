@@ -121,8 +121,8 @@ class AppUpdateService(
     companion object {
         const val GITHUB_OWNER = "alihydarsyedofficial-art"
         const val GITHUB_REPO = "TRICK-A4IF"
-        const val DEFAULT_PROXY_BASE_URL = "https://trick-a4if.vercel.app"
-        const val DEFAULT_PROXY_MANIFEST_URL = "$DEFAULT_PROXY_BASE_URL/api/yt?action=version"
+        const val DEFAULT_PROXY_BASE_URL = ""
+        const val DEFAULT_PROXY_MANIFEST_URL = ""
 
         const val DEFAULT_MANIFEST_URL =
             "https://raw.githubusercontent.com/$GITHUB_OWNER/$GITHUB_REPO/main/version-manifest.json"
@@ -131,11 +131,11 @@ class AppUpdateService(
         const val DEFAULT_RELEASES_PAGE_URL =
             "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/latest"
         const val DEFAULT_APK_URL =
-            "$DEFAULT_PROXY_BASE_URL/api/download/apk"
+            "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/latest/TRICK-A4IF-TUBE-Android.apk"
         const val DEFAULT_EXE_URL =
-            "$DEFAULT_PROXY_BASE_URL/api/download/exe"
+            "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/latest/TRICK-A4IF-TUBE-Setup.exe"
         const val DEFAULT_EXE_PORTABLE_URL =
-            "$DEFAULT_PROXY_BASE_URL/api/download/exe-portable"
+            "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/latest/TRICK-A4IF-TUBE-Portable.exe"
 
         private const val MAX_MANIFEST_BYTES = 64 * 1024
 
@@ -143,19 +143,17 @@ class AppUpdateService(
             "github.com",
             "raw.githubusercontent.com",
             "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "trick-a4if.vercel.app"
+            "release-assets.githubusercontent.com"
         )
 
         private val TRUSTED_MANIFEST_HOSTS = setOf(
             "raw.githubusercontent.com",
             "api.github.com",
-            "github.com",
-            "trick-a4if.vercel.app"
+            "github.com"
         )
 
         private fun isTrustedProxyHost(host: String): Boolean =
-            host == "trick-a4if.vercel.app" || host.endsWith(".vercel.app")
+            host.endsWith(".workers.dev")
 
         fun isTrustedManifestEndpoint(rawUrl: String?): Boolean {
             if (rawUrl.isNullOrBlank()) return false
@@ -188,6 +186,7 @@ class AppUpdateService(
         fun sanitizeDownloadUrl(rawUrl: String?): String? {
             val trimmed = rawUrl?.trim().takeUnless { it.isNullOrBlank() } ?: return null
             val candidate = if (trimmed.startsWith("/api/download/")) {
+                if (DEFAULT_PROXY_BASE_URL.isBlank()) return null
                 "$DEFAULT_PROXY_BASE_URL$trimmed"
             } else {
                 trimmed

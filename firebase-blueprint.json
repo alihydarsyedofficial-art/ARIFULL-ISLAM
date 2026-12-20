@@ -644,6 +644,48 @@
         "$ref": "#/entities/UserFeedback"
       },
       "description": "User feedback submissions with Master Admin reply and delete controls."
+    },
+    "/app_config/{configId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Public-read single 'endpoints' doc publishing active Cloudflare Worker URL and cutover flags (zero secrets)."
+    },
+    "/activation_codes/{codeId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only activation codes managed exclusively by Cloudflare Worker RS256 Service Account."
+    },
+    "/blocked_entities/{entityId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only permanent IP and Device ID blocklist enforced on Worker activation and security checks."
+    },
+    "/device_attempts/{attemptId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only device install/open/attempt counters, 2-strike lockout state, and silent QoE telemetry."
+    },
+    "/security_logs/{logId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only append-only security event audit trail."
+    },
+    "/admin_settings/{settingId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only dynamic security policy (maxWrongAttempts, vpnFailPolicy, allowlistedIps, translation provider)."
+    },
+    "/system_health/{docId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Server-only aggregated Worker, Firestore, VPN, translation, and QoE health snapshot."
     }
   }
 }

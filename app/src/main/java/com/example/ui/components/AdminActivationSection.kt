@@ -56,6 +56,7 @@ import com.example.firebase.ActivationCodeRecord
 import com.example.firebase.ActivationCodeRules
 import com.example.firebase.ActivationRepository
 import com.example.firebase.AdminControllerRepository
+import com.example.firebase.BannedClientRecord
 import com.example.firebase.TamperAlertRecord
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -87,6 +88,7 @@ fun AdminActivationSection(
 
     var codes by remember { mutableStateOf<List<ActivationCodeRecord>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<TamperAlertRecord>>(emptyList()) }
+    var bans by remember { mutableStateOf<List<BannedClientRecord>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
 
     var labelInput by remember { mutableStateOf("") }
@@ -100,11 +102,14 @@ fun AdminActivationSection(
         isLoading = true
         scope.launch {
             val codesRes = activationRepo.listActivationCodes(80)
-            val alertsRes = activationRepo.fetchTamperAlerts(50)
+            val alertsRes = activationRepo.fetchTamperAlerts(80)
+            val bansRes = adminRepo.fetchBannedClients()
             codesRes.onSuccess { codes = it }
                 .onFailure { onStatusMessage(it.message ?: "Could not load activation codes.") }
             alertsRes.onSuccess { alerts = it }
                 .onFailure { onStatusMessage(it.message ?: "Could not load tamper alerts.") }
+            bansRes.onSuccess { list -> bans = list.filter { it.active } }
+                .onFailure { onStatusMessage(it.message ?: "Could not load blocked list.") }
             isLoading = false
         }
     }
@@ -131,6 +136,52 @@ fun AdminActivationSection(
                 )
             }
             return@Column
+        }
+
+        // --- Live Security Summary Cards ---
+        val activeCodesCount = codes.count { it.active }
+        val vpnAlertCount = alerts.count { it.reason.contains("VPN", ignoreCase = true) }
+        val wrongAttemptCount = alerts.count {
+            it.reason.contains("WRONG_ATTEMPT", ignoreCase = true) ||
+                it.reason.contains("LOCKED_2_STRIKES", ignoreCase = true)
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_security_live_summary")
+        ) {
+            listOf(
+                Triple("Active Codes", activeCodesCount.toString(), MaterialTheme.colorScheme.primary),
+                Triple("VPN Alerts", vpnAlertCount.toString(), MaterialTheme.colorScheme.tertiary),
+                Triple("Bad Attempts", wrongAttemptCount.toString(), MaterialTheme.colorScheme.secondary),
+                Triple("Blocked", bans.size.toString(), MaterialTheme.colorScheme.error)
+            ).forEach { (label, value, color) ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = value,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = color
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
 
         // --- Create New Activation Code Card ---
@@ -216,19 +267,11 @@ fun AdminActivationSection(
 
                 OutlinedTextField(
                     value = customCodeInput,
-                    onValueChange = { customCodeInput = ActivationCodeRules.normalizeCode(it).take(32) },
-                    label = { Text("Custom Code (blank = auto generate)") },
-                    placeholder = { Text("TRK-ABCD-1234") },
+                    onValueChange = { customCodeInput = it.uppercase().filter(Char::isLetterOrDigit).take(6) },
+                    label = { Text("Code Prefix (server generates random code)") },
+                    placeholder = { Text("TA4") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     singleLine = true,
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { customCodeInput = ActivationCodeRules.generateCode() },
-                            modifier = Modifier.testTag("admin_code_generate_random_btn")
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Generate random code")
-                        }
-                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("admin_code_custom_input")
@@ -461,7 +504,98 @@ fun AdminActivationSection(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-        // --- Tamper & Reverse-Engineering Alerts ---
+        // --- Blocked Devices & IPs (1-Tap Unblock) ---
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Text(
+                text = "Blocked Devices & IPs (${bans.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = { refreshAll() },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("admin_security_refresh_btn")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh security telemetry")
+            }
+        }
+
+        if (bans.isEmpty()) {
+            Text(
+                text = "No permanently blocked devices or IPs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            bans.forEach { ban ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .testTag("admin_blocked_item_${ban.banKey}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "[${ban.banType}] ${ban.targetValue}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "${ban.reason.ifBlank { "Blocked by Admin" }} • ${formatLicenseDate(ban.createdAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (ban.deviceInfo.isNotBlank()) {
+                            Text(
+                                text = ban.deviceInfo,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    adminRepo.unbanClient(ban.banKey)
+                                        .onSuccess {
+                                            bans = bans.filterNot { it.banKey == ban.banKey }
+                                            onBanListChanged()
+                                            onStatusMessage("Unblocked ${ban.banType}: ${ban.targetValue}")
+                                        }
+                                        .onFailure {
+                                            onStatusMessage(it.message ?: "Could not unblock.")
+                                        }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_unblock_btn_${ban.banKey}")
+                        ) {
+                            Text("Unblock ${ban.banType}", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        // --- Attempt, VPN & Tamper Telemetry Log ---
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -469,7 +603,7 @@ fun AdminActivationSection(
         ) {
             Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             Text(
-                text = "Tamper / Modding Alerts (${alerts.size})",
+                text = "VPN, Attempt & Tamper Log (${alerts.size})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)

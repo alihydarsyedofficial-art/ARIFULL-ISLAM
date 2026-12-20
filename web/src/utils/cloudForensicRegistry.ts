@@ -58,11 +58,8 @@ function getOrCreateAnonymousReporterToken(): string {
     const existing = window.localStorage.getItem(ANON_REPORTER_TOKEN_KEY);
     if (existing && existing.length >= 16) return existing;
     const bytes = new Uint8Array(16);
-    if (window.crypto?.getRandomValues) {
-      window.crypto.getRandomValues(bytes);
-    } else {
-      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-    }
+    if (!window.crypto?.getRandomValues) return '';
+    window.crypto.getRandomValues(bytes);
     const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     window.localStorage.setItem(ANON_REPORTER_TOKEN_KEY, token);
     return token;
@@ -81,7 +78,7 @@ function resolveForensicApiBase(): string {
   } catch {
     // ignore
   }
-  return 'https://trick-a4if.vercel.app';
+  return '';
 }
 
 export interface LocalFakeReportEntry {
@@ -206,6 +203,7 @@ async function fetchServerForensicStatus(params: {
 }): Promise<{ movie?: CloudMovieForensicRecord | null; channel?: ChannelReputation | null } | null> {
   try {
     const base = resolveForensicApiBase();
+    if (!base) return null;
     const qs = new URLSearchParams({ action: 'forensic_status' });
     if (params.videoId) qs.set('videoId', params.videoId);
     if (params.channelName) qs.set('channelName', params.channelName);
@@ -578,6 +576,7 @@ export async function submitCloudCommunityFakeReport(
           : 'web';
       try {
         const base = resolveForensicApiBase();
+        if (!base) return { ok: false, syncedToCloud: false, communityFakeReports: 0, communityFlagged: false, error: 'Cloudflare Worker URL is not configured.' };
         const reporterToken = getOrCreateAnonymousReporterToken();
         const res = await fetch(`${base}/api/yt?action=report_fake`, {
           method: 'POST',

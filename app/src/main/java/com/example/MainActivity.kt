@@ -237,10 +237,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 0: Anti-Tamper, Anti-MT Manager & Anti-Reverse-Engineering Runtime Shield
+        // STEP 0: Initialize dynamic endpoint resolver + Anti-Tamper Runtime Shield
+        com.example.config.EndpointsConfig.init(this)
         AntiTamperGuard.enforceIntegrity(this)
-        val integrityBase = BuildConfig.CLOUDFLARE_WORKER_URL.trim().ifBlank { "https://trick-a4if.vercel.app" }
-        AntiTamperGuard.verifyIntegrityWithBackendAsync(this, integrityBase)
+        val integrityBase = BuildConfig.CLOUDFLARE_WORKER_URL.trim()
+            .ifBlank { com.example.config.EndpointsConfig.getActiveWorkerUrl(this) }
+        if (integrityBase.isNotBlank()) {
+            AntiTamperGuard.verifyIntegrityWithBackendAsync(this, integrityBase)
+        }
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
@@ -421,6 +425,8 @@ private fun TrickA4ifTubeApp(
     val dailyAiUsedCount by viewModel.dailyAiUsedCount.collectAsStateWithLifecycle()
     val thermalGuard by viewModel.thermalGuard.collectAsStateWithLifecycle()
     val deviceHealthAudit by viewModel.deviceHealthAudit.collectAsStateWithLifecycle()
+    val isUserHealthFixing by viewModel.isUserHealthFixing.collectAsStateWithLifecycle()
+    val userHealthFixFeedback by viewModel.userHealthFixFeedback.collectAsStateWithLifecycle()
     val adminLiveDebugReport by viewModel.adminLiveDebugReport.collectAsStateWithLifecycle()
     val isAdminDebugRunning by viewModel.isAdminDebugRunning.collectAsStateWithLifecycle()
     val cloudflareRelayState by viewModel.cloudflareRelayState.collectAsStateWithLifecycle()
@@ -508,6 +514,11 @@ private fun TrickA4ifTubeApp(
                 viewModel.closePlayer()
                 showHiddenAdminController = false
             }
+            is ActivationAccessState.VpnBlocked -> {
+                clientBanStatus = ClientBanStatus(isBanned = false, ipAddress = access.ipAddress, deviceId = access.deviceId)
+                viewModel.stopBackgroundPlay()
+                viewModel.closePlayer()
+            }
             is ActivationAccessState.RequiresActivation -> {
                 clientBanStatus = ClientBanStatus(ipAddress = access.ipAddress, deviceId = access.deviceId)
                 viewModel.stopBackgroundPlay()
@@ -529,6 +540,10 @@ private fun TrickA4ifTubeApp(
                 viewModel.stopBackgroundPlay()
                 viewModel.closePlayer()
                 showHiddenAdminController = false
+            } else if (liveBan.wasUnblockedByAdmin && activationState is ActivationAccessState.BlockedBan) {
+                activationRepo.clearLocalLock()
+                clientBanStatus = liveBan
+                activationState = activationRepo.checkStartupAccess(adminControllerRepo)
             }
         }
     }
@@ -1585,7 +1600,10 @@ private fun TrickA4ifTubeApp(
                 appUpdateState = appUpdateState,
                 thermalGuard = thermalGuard,
                 deviceHealthAudit = deviceHealthAudit,
+                isDeviceHealthFixing = isUserHealthFixing,
+                deviceHealthFixFeedback = userHealthFixFeedback,
                 onRunDeviceHealthAudit = { viewModel.runDeviceHealthAudit() },
+                onFixDeviceHealthIssues = { viewModel.fixUserDeviceHealthIssues() },
                 durationFilter = uiState.durationFilter,
                 searchSort = uiState.searchSort,
                 onDurationFilterChange = { viewModel.setDurationFilter(it) },

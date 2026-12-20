@@ -5,6 +5,7 @@ import android.media.audiofx.Equalizer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.graphics.SurfaceTexture
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -68,14 +69,17 @@ import com.example.util.PlayerLayoutUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 private val sharedMedia3OkHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -207,11 +211,12 @@ fun Media3StreamPlayer(
         }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (isFastWifi) 12_000 else 10_000,
-                if (isFastWifi) 45_000 else 30_000,
-                if (isFastWifi) 600 else 1_000,
-                if (isFastWifi) 1_500 else 2_000
+                if (isFastWifi) 8_000 else 6_000,
+                if (isFastWifi) 36_000 else 24_000,
+                if (isFastWifi) 250 else 450,
+                if (isFastWifi) 900 else 1_500
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val effectiveUa = userAgent.ifBlank {
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
@@ -360,26 +365,28 @@ fun Media3StreamPlayer(
         }
         while (true) {
             val tv = textureViewRef
-            if (tv != null && tv.isAvailable && tv.width > 32 && tv.height > 32) {
-                val (sampleW, sampleH) = FaceGenderBlurEngine.computeAspectPreservingSampleSize(
-                    viewWidth = tv.width,
-                    viewHeight = tv.height
-                )
-                val frame = runCatching { tv.getBitmap(sampleW, sampleH) }.getOrNull()
-                if (frame != null) {
-                    val scanResult = try {
-                        withContext(Dispatchers.Default) {
-                            engine.analyzeFrame(
-                                frame = frame,
-                                isWomenBlurEnabled = blurWomenEnabled,
-                                isMenBlurEnabled = blurMenEnabled
-                            )
-                        }
-                    } finally {
-                        if (!frame.isRecycled) frame.recycle()
+            if (tv == null || !tv.isAvailable || tv.width <= 32 || tv.height <= 32) {
+                delay(100L)
+                continue
+            }
+            val (sampleW, sampleH) = FaceGenderBlurEngine.computeAspectPreservingSampleSize(
+                viewWidth = tv.width,
+                viewHeight = tv.height
+            )
+            val frame = runCatching { tv.getBitmap(sampleW, sampleH) }.getOrNull()
+            if (frame != null) {
+                val scanResult = try {
+                    withContext(Dispatchers.Default) {
+                        engine.analyzeFrame(
+                            frame = frame,
+                            isWomenBlurEnabled = blurWomenEnabled,
+                            isMenBlurEnabled = blurMenEnabled
+                        )
                     }
-                    latestOnFaceScanResult(scanResult)
+                } finally {
+                    if (!frame.isRecycled) frame.recycle()
                 }
+                latestOnFaceScanResult(scanResult)
             }
             delay(latestFaceScanIntervalMs.coerceIn(100L, 650L))
         }
@@ -481,17 +488,45 @@ fun Media3StreamPlayer(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                             isOpaque = true
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    textureViewRef = this@apply
+                                    exoPlayer.setVideoTextureView(this@apply)
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) = Unit
+
+                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                    runCatching { exoPlayer.clearVideoTextureView(this@apply) }
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                            }
                             textureViewRef = this
-                            exoPlayer.setVideoTextureView(this)
+                            if (isAvailable) {
+                                exoPlayer.setVideoTextureView(this)
+                            }
                         }
                     },
                     update = { tv ->
                         if (textureViewRef !== tv) {
                             textureViewRef = tv
+                        }
+                        if (tv.isAvailable) {
                             exoPlayer.setVideoTextureView(tv)
                         }
                     },
                     onRelease = { tv ->
+                        tv.surfaceTextureListener = null
                         runCatching { exoPlayer.clearVideoTextureView(tv) }
                         if (textureViewRef === tv) textureViewRef = null
                     },

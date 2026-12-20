@@ -2,5 +2,11 @@ name = "trick-a4if"
 main = "worker.js"
 compatibility_date = "2026-01-01"
 
+# Optional free-tier Cloudflare Workers AI binding for subtitle translation (@cf/meta/m2m100-1.2b).
+# [ai]
+# binding = "AI"
+
 [vars]
-ORIGIN_API_BASE = "https://trick-a4if.vercel.app"
+VPN_PROVIDER = "proxycheck"
+FIRESTORE_DB_ID = "ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2"
+FIREBASE_PROJECT_ID = "gen-lang-client-0516833605"

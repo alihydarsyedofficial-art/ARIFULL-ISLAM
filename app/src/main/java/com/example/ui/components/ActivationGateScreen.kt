@@ -133,6 +133,9 @@ fun ActivationGateScreen(
                         onAccessGranted(allowed)
                     }.onFailure { err ->
                         localError = err.message ?: "Activation failed. Please verify your code."
+                        if (err is SecurityException || activationRepo.isLocallyLocked()) {
+                            onRetryCheck()
+                        }
                     }
                 }
             }
@@ -288,6 +291,62 @@ fun ActivationGateScreen(
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Re-check Ban Status")
+                        }
+                    }
+
+                    is ActivationAccessState.VpnBlocked -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("activation_vpn_blocked_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "VPN detected",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = "VPN / Tunnel Detected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "Access is paused while a VPN, proxy, or DNS tunnel (such as 1.1.1.1 or AdGuard) is active. Admin has been alerted. Turn it off and tap below to continue.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (state.ipAddress.isNotBlank() || state.deviceInfo.isNotBlank()) {
+                                    Text(
+                                        text = "${state.deviceInfo.take(36)} • IP: ${state.ipAddress.ifBlank { "Checking" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = onRetryCheck,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("activation_vpn_retry_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("I Turned Off VPN — Re-check")
                         }
                     }
 

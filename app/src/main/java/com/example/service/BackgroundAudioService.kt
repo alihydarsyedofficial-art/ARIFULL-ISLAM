@@ -277,7 +277,6 @@ class BackgroundAudioService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        AndroidAudioBufferLogger.attachContext(applicationContext)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ensureChannel()
         initMediaSession()

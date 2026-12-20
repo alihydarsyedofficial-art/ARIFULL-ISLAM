@@ -792,116 +792,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `android audio buffer logger tracks 500KB RAM buffer hits and MP3 chunk header diagnostics`() {
-        com.example.service.AndroidAudioBufferLogger.reset()
-
-        com.example.service.AndroidAudioBufferLogger.recordPreloadReady(
-            mediaId = "vid_mp3_01",
-            url = "https://rr1---sn-test.googlevideo.com/videoplayback?itag=140",
-            preloadedBytes = AudioStreamPreloader.PRELOAD_BUFFER_BYTES,
-            totalBytes = 3_200_000L,
-            httpCode = 206,
-            contentType = "audio/mp4; codecs=\"mp4a.40.2\"",
-            sniffedContainer = MediaContainer.MP4,
-            supportsRanges = true,
-            elapsedMs = 140L
-        )
-        com.example.service.AndroidAudioBufferLogger.recordRamBufferHit("vid_mp3_01", 0L, 32 * 1024)
-        com.example.service.AndroidAudioBufferLogger.recordRamBufferHit("vid_mp3_01", 32 * 1024L, 64 * 1024)
-        com.example.service.AndroidAudioBufferLogger.recordRangeWindowRead(
-            mediaId = "vid_mp3_01",
-            rangeStart = 512 * 1024L,
-            rangeEnd = 1024 * 1024L - 1L,
-            bytesRead = 512 * 1024,
-            cacheHit = false,
-            httpCode = 206,
-            contentType = "audio/mp4",
-            elapsedMs = 95L
-        )
-        com.example.service.AndroidAudioBufferLogger.recordRangeWindowRead(
-            mediaId = "vid_mp3_01",
-            rangeStart = 520 * 1024L,
-            rangeEnd = 524 * 1024L - 1L,
-            bytesRead = 4 * 1024,
-            cacheHit = true
-        )
-        com.example.service.AndroidAudioBufferLogger.recordPreloadRejected(
-            mediaId = "vid_mp3_01",
-            url = "https://rr2---sn-blocked.googlevideo.com/videoplayback",
-            httpCode = 403,
-            contentType = "text/plain",
-            reason = "HTTP 403",
-            elapsedMs = 45L
-        )
-        com.example.service.AndroidAudioBufferLogger.recordMp3ChunkHeader(
-            mediaId = "vid_mp3_01",
-            sliceIndex = 1,
-            rangeHeader = "bytes=0-2097151",
-            httpCode = 206,
-            rawContentType = "video/mp4; codecs=\"mp4a.40.2\"",
-            candidateMime = "audio/mp4",
-            contentRange = "bytes 0-2097151/3200000",
-            contentLength = 2_097_152L,
-            accepted = true
-        )
-        com.example.service.AndroidAudioBufferLogger.recordMp3FormatResolution(
-            mediaId = "vid_mp3_01",
-            sniffedContainer = MediaContainer.MP4,
-            ftypMajorBrand = "dash",
-            ftypCompatibleBrands = listOf("iso6", "M4A "),
-            candidateMime = "audio/mp4",
-            responseContentType = "video/mp4; codecs=\"mp4a.40.2\"",
-            resolvedMime = "audio/mp4",
-            resolvedExtension = "m4a",
-            isAudio = true
-        )
-
-        val snap = com.example.service.AndroidAudioBufferLogger.snapshot.value
-        assertEquals(2L, snap.preloadAttempts)
-        assertEquals(1L, snap.preloadSuccesses)
-        assertEquals(1L, snap.preloadRejections)
-        assertEquals(50.0, snap.preloadHitRatePercent, 0.01)
-        assertEquals(AudioStreamPreloader.PRELOAD_BUFFER_BYTES.toLong(), snap.totalPreloadedBytes)
-        assertEquals(140L, snap.averagePreloadLatencyMs)
-        assertEquals(140L, snap.p95PreloadLatencyMs)
-        assertEquals(2L, snap.ramBufferHits)
-        assertEquals(96 * 1024L, snap.ramBufferBytesServed)
-        assertEquals(1L, snap.rangeWindowCacheHits)
-        assertEquals(1L, snap.rangeWindowNetworkFetches)
-        assertEquals(50.0, snap.ramHitRatioPercent, 0.01)
-        assertEquals(1L, snap.mp3ChunkSuccessCount)
-        assertEquals(0L, snap.mp3ChunkFailureCount)
-        assertEquals(100.0, snap.mp3ChunkSuccessRatePercent, 0.01)
-        assertEquals(1L, snap.mp3MimeMismatchCount)
-        assertEquals("video/mp4; codecs=\"mp4a.40.2\"", snap.recentMp3ChunkHeaders.last().rawContentType)
-        assertTrue(snap.recentFormatResolutions.last().mismatchCorrected)
-
-        val report = com.example.service.AndroidAudioBufferLogger.formatDiagnosticReport()
-        assertTrue(report.contains("preloadHitRate=50.0%"))
-        assertTrue(report.contains("ramHits=2"))
-        assertTrue(report.contains("mimeMismatchesCorrected=1"))
-        assertTrue(report.contains("tuning=["))
-
-        val recommendations = com.example.service.AndroidAudioBufferLogger.computeTuningRecommendations()
-        assertTrue(recommendations.any { it.contains("Preload hit rate is 50%") })
-        assertTrue(recommendations.any { it.contains("M4A/MP3 Content-Type mismatch") })
-
-        val jsonText = com.example.service.AndroidAudioBufferLogger.exportJsonReport()
-        val parsed = org.json.JSONObject(jsonText)
-        assertEquals(AudioStreamPreloader.PRELOAD_BUFFER_BYTES, parsed.getInt("preloadBufferTargetBytes"))
-        assertEquals(50.0, parsed.getJSONObject("summary").getDouble("preloadHitRatePercent"), 0.01)
-        assertEquals(1, parsed.getJSONArray("recentMp3ChunkHeaders").length())
-        assertEquals("download", parsed.getJSONArray("recentMp3ChunkHeaders").getJSONObject(0).getString("source"))
-        assertTrue(parsed.getJSONArray("tuningRecommendations").length() >= 2)
-
-        val appCtx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        com.example.service.AndroidAudioBufferLogger.attachContext(appCtx)
-        val writtenFile = com.example.service.AndroidAudioBufferLogger.writeDiagnosticLogFile(appCtx)
-        assertTrue(writtenFile.exists())
-        val persisted = com.example.service.AndroidAudioBufferLogger.readPersistedDiagnosticLog(appCtx)
-        assertNotNull(persisted)
-        assertTrue(persisted!!.contains("preloadHitRatePercent"))
-        assertTrue(persisted.contains("tuningRecommendations"))
+    fun `activation code rules normalize format and enforce expiry accurately`() {
+        assertEquals("TRK-AB12-CD34", com.example.firebase.ActivationCodeRules.normalizeCode(" trk-ab12-cd34! "))
+        assertTrue(com.example.firebase.ActivationCodeRules.isValidCodeFormat("TRK-AB12-CD34"))
+        assertFalse(com.example.firebase.ActivationCodeRules.isValidCodeFormat("bad"))
+        val now = 1_700_000_000_000L
+        val exp = com.example.firebase.ActivationCodeRules.computeExpiresAtMs(0L, 7, now)
+        assertFalse(com.example.firebase.ActivationCodeRules.isExpired(exp, now + 1000L))
+        assertTrue(com.example.firebase.ActivationCodeRules.isExpired(exp, exp + 1L))
+        assertEquals("", MediaApiClient.DEFAULT_CLOUD_ORIGIN)
     }
 
     @Test
@@ -1025,17 +924,23 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `app update service supports private repo vercel proxy manifest and resolves relative download paths`() {
+    fun `app update service disables vercel fallback and trusts cloudflare workers hosts`() {
+        assertEquals("", com.example.data.AppUpdateService.DEFAULT_PROXY_BASE_URL)
+        assertEquals("", com.example.data.AppUpdateService.DEFAULT_PROXY_MANIFEST_URL)
         assertTrue(
             com.example.data.AppUpdateService.isTrustedManifestEndpoint(
-                com.example.data.AppUpdateService.DEFAULT_PROXY_MANIFEST_URL
+                "https://trick-a4if.example.workers.dev/api/yt?action=version"
             )
         )
-        val resolvedApk = com.example.data.AppUpdateService.sanitizeDownloadUrl("/api/download/proxy?url=v1.token.sig")
-        assertEquals(
-            "${com.example.data.AppUpdateService.DEFAULT_PROXY_BASE_URL}/api/download/proxy?url=v1.token.sig",
-            resolvedApk
+        assertFalse(
+            com.example.data.AppUpdateService.isTrustedManifestEndpoint(
+                "https://trick-a4if.vercel.app/api/yt?action=version"
+            )
         )
+        assertEquals(null, com.example.data.AppUpdateService.sanitizeDownloadUrl("/api/download/proxy?url=v1.token.sig"))
+        assertEquals(null, com.example.data.AppUpdateService.sanitizeDownloadUrl("https://trick-a4if.vercel.app/api/download/apk"))
+        val cfApk = "https://trick-a4if.example.workers.dev/api/download/proxy?url=v1.token.sig"
+        assertEquals(cfApk, com.example.data.AppUpdateService.sanitizeDownloadUrl(cfApk))
         val manifestJson = """
             {
               "ok": true,
@@ -1043,16 +948,16 @@ class ExampleRobolectricTest {
                 "appName": "TRICK A4IF TUBE",
                 "version": "2.6.0",
                 "versionCode": 26,
-                "apkUrl": "/api/download/proxy?url=v1.apk.sig",
-                "exeUrl": "/api/download/proxy?url=v1.exe.sig"
+                "apkUrl": "https://trick-a4if.example.workers.dev/api/download/proxy?url=v1.apk.sig",
+                "exeUrl": "https://trick-a4if.example.workers.dev/api/download/proxy?url=v1.exe.sig"
               }
             }
         """.trimIndent()
         val parsed = com.example.data.AppUpdateService.parseManifestJson(manifestJson)
         assertNotNull(parsed)
         assertEquals("2.6.0", parsed!!.version)
-        assertEquals("${com.example.data.AppUpdateService.DEFAULT_PROXY_BASE_URL}/api/download/proxy?url=v1.apk.sig", parsed.apkUrl)
-        assertEquals("${com.example.data.AppUpdateService.DEFAULT_PROXY_BASE_URL}/api/download/proxy?url=v1.exe.sig", parsed.exeUrl)
+        assertEquals("https://trick-a4if.example.workers.dev/api/download/proxy?url=v1.apk.sig", parsed.apkUrl)
+        assertEquals("https://trick-a4if.example.workers.dev/api/download/proxy?url=v1.exe.sig", parsed.exeUrl)
         assertEquals(null, com.example.data.AppUpdateService.sanitizeDownloadUrl("https://evil.example.com/malware.apk"))
     }
 
@@ -1167,11 +1072,12 @@ class ExampleRobolectricTest {
         assertEquals("", MediaApiClient.sanitizeCloudflareWorkerUrl("https://169.254.169.254/latest"))
 
         val api = MediaApiClient()
-        assertEquals(MediaApiClient.DEFAULT_CLOUD_ORIGIN, api.getEffectiveCloudApiBase())
+        assertEquals("", MediaApiClient.DEFAULT_CLOUD_ORIGIN)
+        assertEquals("", api.getEffectiveCloudApiBase())
         api.configureCloudflareEdge("https://tricka4if-edge.example.workers.dev/", enabled = true)
         assertEquals("https://tricka4if-edge.example.workers.dev", api.getEffectiveCloudApiBase())
         api.configureCloudflareEdge("https://tricka4if-edge.example.workers.dev/", enabled = false)
-        assertEquals(MediaApiClient.DEFAULT_CLOUD_ORIGIN, api.getEffectiveCloudApiBase())
+        assertEquals("", api.getEffectiveCloudApiBase())
     }
 
     @Test
@@ -1313,5 +1219,26 @@ class ExampleRobolectricTest {
         val statuses = client.getFreeAiProviderStatuses()
         assertTrue(statuses.any { it.id == "ovh_auto_1" && it.model == "Qwen3-32B-Instruct" && !it.requiresKey && it.ready })
         assertTrue(statuses.any { it.id == "pollinations_auto_1" && it.model == "gemini-flash-auto" && !it.requiresKey && it.ready })
+    }
+
+    @Test
+    fun `free subtitle translator decodes html entities and ban status tracks admin unblock`() {
+        assertEquals(
+            "Hello \"world\" & friend's <clip>",
+            com.example.util.FreeSubtitleTranslator.decodeHtmlEntities(
+                "Hello  &quot;world&quot; &amp; friend&#39;s &lt;clip&gt;&nbsp;"
+            )
+        )
+        val defaultStatus = com.example.firebase.ClientBanStatus()
+        assertFalse(defaultStatus.isBanned)
+        assertFalse(defaultStatus.wasUnblockedByAdmin)
+
+        val unblockedStatus = com.example.firebase.ClientBanStatus(
+            isBanned = false,
+            wasUnblockedByAdmin = true,
+            banType = "DEVICE"
+        )
+        assertFalse(unblockedStatus.isBanned)
+        assertTrue(unblockedStatus.wasUnblockedByAdmin)
     }
 }

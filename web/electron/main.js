@@ -517,7 +517,7 @@ function getEffectiveApiBase(requestedBase) {
 function getPublicFallbackApiBase() {
   const envBase = String(process.env.TRICK_A4IF_PUBLIC_API_BASE || '').trim().replace(/\/+$/, '');
   if (envBase && /^https:\/\//i.test(envBase)) return envBase;
-  return 'https://trick-a4if.vercel.app';
+  return '';
 }
 
 function emitRendererProgress(sender, downloadId, payload) {

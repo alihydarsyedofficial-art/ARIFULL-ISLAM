@@ -280,6 +280,7 @@ let cachedDb: Firestore | null = null;
 function getFirebaseClients(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   if (!cachedApp) {
     const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const apiKey = String(viteEnv?.VITE_FIREBASE_API_KEY || FIREBASE_PUBLIC_WEB_API_KEY).trim();
     const authDomain = resolveFirebaseAuthDomain({
       overrideDomain: viteEnv?.VITE_FIREBASE_AUTH_DOMAIN,
       fallbackDomain: DEFAULT_FIREBASE_AUTH_DOMAIN,
@@ -287,7 +288,7 @@ function getFirebaseClients(): { app: FirebaseApp; auth: Auth; db: Firestore } {
     cachedApp = getApps().length
       ? getApp()
       : initializeApp({
-          apiKey: FIREBASE_PUBLIC_WEB_API_KEY,
+          apiKey,
           authDomain,
           projectId: FIREBASE_PROJECT_ID,
           storageBucket: `${FIREBASE_PROJECT_ID}.firebasestorage.app`,

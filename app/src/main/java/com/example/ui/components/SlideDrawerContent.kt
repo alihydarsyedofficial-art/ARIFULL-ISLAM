@@ -166,7 +166,10 @@ fun SlideDrawerContent(
     appUpdateState: AppUpdateState = AppUpdateState(),
     thermalGuard: ThermalGuardSnapshot = ThermalGuardSnapshot(),
     deviceHealthAudit: DeviceHealthAuditReport? = null,
+    isDeviceHealthFixing: Boolean = false,
+    deviceHealthFixFeedback: String? = null,
     onRunDeviceHealthAudit: () -> Unit = {},
+    onFixDeviceHealthIssues: () -> Unit = {},
     durationFilter: DurationFilter = DurationFilter.ALL,
     searchSort: SearchSortOption = SearchSortOption.MOST_RELEVANT,
     onDurationFilterChange: (DurationFilter) -> Unit = {},
@@ -466,7 +469,10 @@ fun SlideDrawerContent(
                             onUpdateSafety = onUpdateSafety,
                             onPinSubmit = onPinSubmit,
                             deviceHealthAudit = deviceHealthAudit,
-                            onRunDeviceHealthAudit = onRunDeviceHealthAudit
+                            isDeviceHealthFixing = isDeviceHealthFixing,
+                            deviceHealthFixFeedback = deviceHealthFixFeedback,
+                            onRunDeviceHealthAudit = onRunDeviceHealthAudit,
+                            onFixDeviceHealthIssues = onFixDeviceHealthIssues
                         )
 
                         DrawerTab.PLAYBACK -> PlaybackControlPanelTab(
@@ -1241,7 +1247,10 @@ private fun SafetyControlsDrawerTab(
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
     onPinSubmit: (String) -> String?,
     deviceHealthAudit: DeviceHealthAuditReport? = null,
-    onRunDeviceHealthAudit: () -> Unit = {}
+    isDeviceHealthFixing: Boolean = false,
+    deviceHealthFixFeedback: String? = null,
+    onRunDeviceHealthAudit: () -> Unit = {},
+    onFixDeviceHealthIssues: () -> Unit = {}
 ) {
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
@@ -1537,7 +1546,10 @@ private fun SafetyControlsDrawerTab(
 
             DeviceHealthAuditCard(
                 report = deviceHealthAudit,
-                onRunAudit = onRunDeviceHealthAudit
+                onRunAudit = onRunDeviceHealthAudit,
+                isFixing = isDeviceHealthFixing,
+                fixFeedback = deviceHealthFixFeedback,
+                onFixIssues = onFixDeviceHealthIssues
             )
 
             Spacer(Modifier.height(24.dp))
@@ -1857,8 +1869,6 @@ private fun PlaybackControlPanelTab(
                 themeComfortCard()
                 audioDspCard()
             }
-
-            AndroidAudioBufferLoggerPanel()
 
             Spacer(Modifier.height(24.dp))
         }

@@ -15,6 +15,8 @@ import {
   type FirebaseAdminConfig,
   type MasterAdminSession,
 } from '../utils/firebaseAdmin';
+import { ErrorBoundary } from './ErrorBoundary';
+import { SecurityAdminDashboard } from './SecurityAdminDashboard';
 
 interface AdminAccessPanelProps {
   apiBase: string;
@@ -499,6 +501,14 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {adminSession?.emailVerified && (
+        <div style={{ marginTop: 8, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+          <ErrorBoundary title="Cloudflare Security Studio Recovery">
+            <SecurityAdminDashboard onStatus={onStatus} />
+          </ErrorBoundary>
         </div>
       )}
     </div>

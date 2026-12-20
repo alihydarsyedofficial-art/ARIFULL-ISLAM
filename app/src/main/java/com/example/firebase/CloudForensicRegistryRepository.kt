@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.R
+import com.example.config.EndpointsConfig
 import com.example.model.ChannelReputation
 import com.example.model.ChannelTrustStatus
 import com.example.model.CommunityFakeReasonCode
@@ -85,7 +86,7 @@ class CloudForensicRegistryRepository(context: Context) {
         private const val PREFS_NAME = "tricka4if_community_fake_reports_v1"
         private const val KEY_REPORTED_MAP = "reported_videos_json"
         private const val KEY_ANON_REPORTER_TOKEN = "anon_reporter_token_v1"
-        private const val DEFAULT_RELAY_API_BASE = "https://trick-a4if.vercel.app"
+        private const val DEFAULT_RELAY_API_BASE = ""
         private const val MAX_LOCAL_REPORTS = 500
         private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,128}$")
@@ -119,7 +120,7 @@ class CloudForensicRegistryRepository(context: Context) {
     }
 
     private fun resolveRelayApiBase(): String {
-        return DEFAULT_RELAY_API_BASE
+        return EndpointsConfig.getActiveWorkerUrl(appContext).ifBlank { DEFAULT_RELAY_API_BASE }
     }
 
     private fun fetchRelayForensicStatus(
@@ -128,8 +129,10 @@ class CloudForensicRegistryRepository(context: Context) {
         channelId: String = ""
     ): Pair<CloudMovieForensicRecord?, ChannelReputation?> {
         if (!isDeviceOnline()) return null to null
+        val relayBase = resolveRelayApiBase()
+        if (!relayBase.startsWith("https://")) return null to null
         return runCatching {
-            val sb = StringBuilder(resolveRelayApiBase())
+            val sb = StringBuilder(relayBase)
                 .append("/api/yt?action=forensic_status")
             if (videoId.isNotBlank()) {
                 sb.append("&videoId=").append(URLEncoder.encode(videoId, "UTF-8"))
@@ -221,6 +224,8 @@ class CloudForensicRegistryRepository(context: Context) {
         note: String
     ): CommunityReportSubmissionResult? {
         if (!isDeviceOnline()) return null
+        val relayBase = resolveRelayApiBase()
+        if (!relayBase.startsWith("https://")) return null
         return runCatching {
             val payload = JSONObject()
                 .put("videoId", videoId)
@@ -232,7 +237,7 @@ class CloudForensicRegistryRepository(context: Context) {
                 .put("platform", "android")
                 .put("reporterToken", getOrCreateAnonReporterToken())
             val req = Request.Builder()
-                .url("${resolveRelayApiBase()}/api/yt?action=report_fake")
+                .url("$relayBase/api/yt?action=report_fake")
                 .header("Accept", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()

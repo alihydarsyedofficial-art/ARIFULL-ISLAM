@@ -18,7 +18,12 @@
  *   - Edge-cached origin relay with automatic Piped/Invidious fallback if origin fails
  */
 
-const DEFAULT_ORIGIN_API = 'https://trick-a4if.vercel.app';
+import { handleSecurityAndAdminRoute } from './src/securityRoutes.js';
+import { handleSubtitleTracks, handleSubtitleTranslate } from './src/subtitles.js';
+import { handleRecommendations } from './src/recommendations.js';
+import { WORKER_VERSION } from './src/config.js';
+
+const DEFAULT_ORIGIN_API = '';
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 
 const ALLOWED_MEDIA_HOST_SUFFIXES = [
@@ -140,8 +145,8 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
 
 function corsHeaders(extra = {}, allowedOrigin = '') {
   const base = {
-    'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range, Accept, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Range, Accept, Authorization, X-Device-Id, X-App-Platform',
     'Access-Control-Expose-Headers':
       'Content-Length, Content-Range, Content-Type, Accept-Ranges, Content-Disposition, X-Resolved-Media-Mime, X-Upstream-Content-Type, X-Edge-Cache, X-Edge-Colo, X-Worker-Version, X-Mirror-Host, X-Rate-Limited, X-Probe-Latency-Ms',
     'Vary': 'Origin',
@@ -1397,7 +1402,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
               avgLatencyMs: ms,
               coolingDown: true,
               cooldownRemainingSec: 30,
-              lastError: err instanceof Error ? err.message : 'Unreachable',
+              lastError: err instanceof Error && err.name === 'AbortError' ? 'timeout' : 'unreachable',
             };
           }
         }),
@@ -1960,6 +1965,45 @@ const worker = {
       });
     }
 
+    // Modular security, activation (2-strike lock), telemetry, admin, subtitle, and recommendation routes
+    if (
+      reqUrl.pathname.startsWith('/api/auth/') ||
+      reqUrl.pathname.startsWith('/api/security/') ||
+      reqUrl.pathname.startsWith('/api/telemetry/') ||
+      reqUrl.pathname.startsWith('/api/admin/')
+    ) {
+      const secRes = await handleSecurityAndAdminRoute(request, reqUrl, env, allowedOrigin);
+      if (secRes) return secRes;
+    }
+
+    if (reqUrl.pathname === '/api/subtitles/tracks' && request.method === 'GET') {
+      return handleSubtitleTracks(request, reqUrl, env, allowedOrigin);
+    }
+
+    if (reqUrl.pathname === '/api/subtitles/translate' && request.method === 'POST') {
+      return handleSubtitleTranslate(request, env, allowedOrigin);
+    }
+
+    if (reqUrl.pathname === '/api/recommendations' && request.method === 'GET') {
+      return handleRecommendations(request, reqUrl, env, allowedOrigin, async ({ zone, region, q }) => {
+        const fakeUrl = new URL('/api/yt', reqUrl.origin);
+        fakeUrl.searchParams.set('action', q ? 'search' : 'trending');
+        fakeUrl.searchParams.set('region', region);
+        if (q) fakeUrl.searchParams.set('q', q);
+        else if (zone && zone !== 'all') fakeUrl.searchParams.set('zone', zone);
+        const relayRes = await handleOriginApiRelay(
+          new Request(fakeUrl.toString(), { method: 'GET' }),
+          fakeUrl,
+          env,
+          ctx,
+          colo,
+        );
+        if (!relayRes || !relayRes.ok) return [];
+        const data = await relayRes.json().catch(() => null);
+        return Array.isArray(data?.items) ? data.items : Array.isArray(data?.videos) ? data.videos : [];
+      });
+    }
+
     const hasAssetsBinding = Boolean(env?.ASSETS && typeof env.ASSETS.fetch === 'function');
     const wantsHealthJson =
       reqUrl.pathname === '/health' ||
@@ -2161,7 +2205,7 @@ const worker = {
       const payload = {
         ok: true,
         service: 'TRICK A4IF TUBE Cloudflare Edge Relay',
-        version: '2.2',
+        version: WORKER_VERSION,
         engine: '5-layer-edge',
         edge: 'cloudflare',
         directStreams: true,
@@ -2170,9 +2214,9 @@ const worker = {
         youtubeCookieExpired: cookieState.hasExpiredAuth,
         staticAssetsHosted: hasAssetsBinding,
         capabilities: hasAssetsBinding
-          ? ['streams', 'proxy', 'feeds', 'edge-cache', 'static-assets']
-          : ['streams', 'proxy', 'feeds', 'edge-cache'],
-        origin: originBase,
+          ? ['streams', 'proxy', 'feeds', 'edge-cache', 'static-assets', 'security', 'subtitles', 'recommendations']
+          : ['streams', 'proxy', 'feeds', 'edge-cache', 'security', 'subtitles', 'recommendations'],
+        origin: originBase || 'edge-standalone',
         colo,
         ts: Date.now(),
       };
@@ -2184,7 +2228,7 @@ const worker = {
             'Cache-Control': 'no-store',
             'X-Edge-Cache': 'EDGE-HEALTH',
             'X-Edge-Colo': colo,
-            'X-Worker-Version': '2.2',
+            'X-Worker-Version': WORKER_VERSION,
           },
           allowedOrigin,
         ),

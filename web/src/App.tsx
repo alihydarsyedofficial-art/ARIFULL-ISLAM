@@ -4069,23 +4069,23 @@ export default function App() {
     const nextIdx = (order.indexOf(safety.faceBlurMode) + 1) % order.length;
     const next = order[nextIdx];
     setSafety((prev) => ({ ...prev, faceBlurMode: next }));
-    setStatusBanner(`Privacy Shield: ${getFaceBlurLabel(next)}`);
+    setStatusBanner(null);
   };
 
   const toggleWomenFaceBlur = () => {
     setSafety((prev) => {
       const nextMode: FaceBlurMode = prev.faceBlurMode === 'WOMEN_FACES' ? 'OFF' : 'WOMEN_FACES';
-      setStatusBanner(`Auto Face Blur: ${getFaceBlurLabel(nextMode)}`);
       return { ...prev, faceBlurMode: nextMode };
     });
+    setStatusBanner(null);
   };
 
   const toggleMenFaceBlur = () => {
     setSafety((prev) => {
       const nextMode: FaceBlurMode = prev.faceBlurMode === 'MEN_FACES' ? 'OFF' : 'MEN_FACES';
-      setStatusBanner(`Auto Face Blur: ${getFaceBlurLabel(nextMode)}`);
       return { ...prev, faceBlurMode: nextMode };
     });
+    setStatusBanner(null);
   };
 
   const generateAutoDub = async (media: MediaItem, lang: DubbingLangCode) => {
@@ -5195,11 +5195,11 @@ export default function App() {
       setCurrentMedia(item);
       setIsMiniPlayer(false);
       setActiveTab('EXPLORE');
-      setStatusBanner(`MP3 Audio Mode (Video OFF • Connecting…): ${item.title.slice(0, 36)}`);
+      setStatusBanner(null);
     } else {
       setCurrentMedia(null);
       setIsMiniPlayer(false);
-      setStatusBanner(`Starting Background Audio for "${item.title.slice(0, 36)}"…`);
+      setStatusBanner(null);
     }
 
     const audioEl = bgAudioRef.current;
@@ -5595,11 +5595,7 @@ export default function App() {
       }
 
       registerBgMediaSession(item);
-      setStatusBanner(
-        bgKeepPlayerOpenRef.current
-          ? `MP3 Audio Mode active: ${item.title.slice(0, 38)}`
-          : `Background Audio playing: ${item.title.slice(0, 38)}`,
-      );
+      setStatusBanner(null);
     } catch {
       if (sessionId !== bgStreamSessionRef.current) return;
       if (item.source !== 'OFFLINE_LOCAL' && /^[a-zA-Z0-9_-]{11}$/.test(item.id)) {
@@ -5637,11 +5633,7 @@ export default function App() {
       bgKeepPlayerOpenRef.current = false;
       setCurrentMedia(null);
       setIsMiniPlayer(false);
-      setStatusBanner(
-        bgPlayback.isPreparing
-          ? `Connecting Background Audio for "${item.title.slice(0, 32)}"…`
-          : `Background audio active: ${item.title.slice(0, 36)}`,
-      );
+      setStatusBanner(null);
       return;
     }
     const resumeSec =
@@ -5736,7 +5728,7 @@ export default function App() {
       ) {
         bgKeepPlayerOpenRef.current = true;
         bgActiveItemRef.current = item;
-        setStatusBanner(`MP3 Audio Mode active: ${item.title.slice(0, 38)}`);
+        setStatusBanner(null);
         return;
       }
       void startMp3AudioEngine(item, true, Math.max(0, Math.floor(item.startSec || 0)));
@@ -5766,7 +5758,7 @@ export default function App() {
       void startMp3AudioEngine(updated, true, resumeSec);
     } else {
       stopBackgroundPlay();
-      setStatusBanner(`Switched to MP4 Video Mode: ${updated.title.slice(0, 36)}`);
+      setStatusBanner(null);
       loadSponsorSegments(updated);
       if (autoDub.lang !== 'off') {
         generateAutoDub(updated, autoDub.lang);

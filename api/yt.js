@@ -178,7 +178,15 @@ function recordSourceHealth(
     cooldownUntilMs: ok ? 0 : now + effectiveCooldown,
     avgLatencyMs: nextAvg,
     lastHttpStatus: code || (ok ? 200 : prev.lastHttpStatus || 0),
-    lastError: ok ? '' : String(error || (code ? `http_${code}` : 'failed')).slice(0, 120),
+    lastError: ok
+      ? ''
+      : isRateLimited
+        ? 'rate_limited'
+        : code > 0
+          ? `http_${code}`
+          : String(error || '').toLowerCase().includes('timeout')
+            ? 'timeout'
+            : 'failed',
     lastOkAtMs: ok ? now : prev.lastOkAtMs,
     lastCheckedAtMs: now,
   });
@@ -2605,10 +2613,7 @@ async function resolveDirectStreams(videoId, forceFresh = false, mode = 'all') {
   } else {
     const cached = readStreamCache(videoId);
     if (cached) {
-      return {
-        ...cached,
-        healthMonitor: streamHealthMonitor.getSnapshot(),
-      };
+      return cached;
     }
   }
 
@@ -3187,7 +3192,6 @@ async function resolveDirectStreams(videoId, forceFresh = false, mode = 'all') {
     cipherSolvedCount,
     isLive: Boolean(videoCandidates.some((c) => c.mimeType.includes('mpegurl')) && !hasProgressiveVideo()),
     botBlocked: Boolean(sawLoginRequired && !videoCandidates.length && !orderedAudioCandidates.length),
-    healthMonitor: streamHealthMonitor.getSnapshot(),
   };
   writeStreamCache(videoId, resolved);
   return resolved;

@@ -83,7 +83,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Build
 import com.example.security.AdminFeatureProbeStatus
 import com.example.security.AdminLiveDebugReport
-import com.example.service.AndroidAudioBufferLogger
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -482,9 +481,6 @@ fun AdminHealthMirrorsSection(
                 }
             }
         }
-
-        // Embedded MP3 500KB Preload & Chunk Diagnostics Logger
-        AndroidAudioBufferLoggerPanel()
     }
 }
 
@@ -878,10 +874,14 @@ fun AdminFreeAiSupportSection(
                             "- ${it.category}/${it.name}: status=${it.lastStatus}, ok=${it.okCount}, fail=${it.failCount}, latency=${it.lastLatencyMs}ms"
                         }
                     }
-                    val bufferReport = AndroidAudioBufferLogger.formatDiagnosticReport().take(1200)
+                    val relayNote = if (mediaApiClient.getActiveCloudflareWorkerUrl().isNotBlank()) {
+                        "Cloudflare Worker configured: ${mediaApiClient.getActiveCloudflareWorkerUrl()}"
+                    } else {
+                        "Cloudflare Worker URL not configured (Vercel fallback disabled)."
+                    }
                     runFreeAi(
                         taskKind = "diagnostics",
-                        prompt = "Analyze our live Android streaming diagnostics and give 4 concise actionable recommendations:\n\nMIRRORS:\n$mirrorSummary\n\nMP3 BUFFER REPORT:\n$bufferReport",
+                        prompt = "Analyze our live Android streaming diagnostics and give 4 concise actionable recommendations:\n\nRELAY:\n$relayNote\n\nMIRRORS:\n$mirrorSummary",
                         systemPrompt = "You are a senior Android media streaming & YouTube mirror reliability engineer for TRICK A4IF. Be concise and practical."
                     )
                 },

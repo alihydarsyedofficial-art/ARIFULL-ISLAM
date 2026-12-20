@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -21,9 +22,11 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +48,9 @@ import com.example.security.SecurityHealthGrade
 fun DeviceHealthAuditCard(
     report: DeviceHealthAuditReport?,
     onRunAudit: () -> Unit,
+    isFixing: Boolean = false,
+    fixFeedback: String? = null,
+    onFixIssues: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(report == null) {
@@ -202,27 +208,118 @@ fun DeviceHealthAuditCard(
                 }
             }
 
-            Button(
-                onClick = onRunAudit,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("run_device_audit_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = stringResource(R.string.cd_run_device_audit),
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.device_audit_run_btn),
-                    style = MaterialTheme.typography.labelLarge
-                )
+            if (!fixFeedback.isNullOrBlank()) {
+                val hasWarn = report?.checks?.any { it.status == AuditCheckStatus.WARN } == true
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (hasWarn) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("device_audit_fix_feedback")
+                ) {
+                    Text(
+                        text = fixFeedback,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasWarn) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            val hasWarnings = report?.checks?.any { it.status == AuditCheckStatus.WARN } == true
+            if (onFixIssues != null && hasWarnings) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onFixIssues,
+                        enabled = !isFixing,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_device_audit_btn")
+                    ) {
+                        if (isFixing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.device_audit_fixing),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Build,
+                                contentDescription = stringResource(R.string.cd_fix_device_audit),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.device_audit_fix_btn),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onRunAudit,
+                        enabled = !isFixing,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("run_device_audit_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = stringResource(R.string.cd_run_device_audit),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.device_audit_run_btn),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onRunAudit,
+                    enabled = !isFixing,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("run_device_audit_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = stringResource(R.string.cd_run_device_audit),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.device_audit_run_btn),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
     }

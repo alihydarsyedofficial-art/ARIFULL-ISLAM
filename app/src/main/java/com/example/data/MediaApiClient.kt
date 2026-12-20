@@ -15,7 +15,6 @@ import com.example.model.MediaSource
 import com.example.model.SearchSortOption
 import com.example.model.SponsorSegment
 import com.example.model.TimedCaptionCue
-import com.example.service.AndroidAudioBufferLogger
 import com.example.util.DownloadFormatResolver
 import com.example.util.UrlSecurity
 import com.example.util.ZoneCatalog
@@ -275,7 +274,9 @@ class MediaApiClient(
                 val active = getActiveCloudflareWorkerUrl()
                 if (active.startsWith("https://")) add("$active/health")
             }
-            add("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
+            if (DEFAULT_CLOUD_ORIGIN.startsWith("https://")) {
+                add("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
+            }
         }
         for (target in targets) {
             val status = runCatching {
@@ -490,11 +491,13 @@ class MediaApiClient(
         withTimeoutOrNull(4500L) {
             coroutineScope {
                 launch { runCatching { getVisitorDataFast() } }
-                launch {
-                    runCatching {
-                        val (code, _) = getTextFastWithCode("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
-                        if (code == 451 || code == 404 || code == 410) {
-                            defaultCloudOriginCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                if (DEFAULT_CLOUD_ORIGIN.startsWith("https://")) {
+                    launch {
+                        runCatching {
+                            val (code, _) = getTextFastWithCode("$DEFAULT_CLOUD_ORIGIN/api/yt?action=health")
+                            if (code == 451 || code == 404 || code == 410) {
+                                defaultCloudOriginCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                            }
                         }
                     }
                 }
@@ -1689,11 +1692,16 @@ class MediaApiClient(
         countryFilter: CountryFilter = CountryFilter.ALL
     ): List<MediaItem> {
         val primaryBase = getEffectiveCloudApiBase()
-        val bases = if (primaryBase != DEFAULT_CLOUD_ORIGIN) {
-            listOf(primaryBase, DEFAULT_CLOUD_ORIGIN)
-        } else {
-            listOf(DEFAULT_CLOUD_ORIGIN)
+        val bases = buildList {
+            if (primaryBase.startsWith("https://")) add(primaryBase)
+            if (
+                DEFAULT_CLOUD_ORIGIN.startsWith("https://") &&
+                !DEFAULT_CLOUD_ORIGIN.equals(primaryBase, ignoreCase = true)
+            ) {
+                add(DEFAULT_CLOUD_ORIGIN)
+            }
         }
+        if (bases.isEmpty()) return emptyList()
         val countryParam = when (countryFilter) {
             CountryFilter.BD -> "BD"
             CountryFilter.IN -> "IN"
@@ -2848,6 +2856,7 @@ class MediaApiClient(
                     }
                 }
                 if (
+                    DEFAULT_CLOUD_ORIGIN.startsWith("https://") &&
                     defaultCloudOriginCooldownUntilMs <= System.currentTimeMillis() &&
                     none { it.equals(DEFAULT_CLOUD_ORIGIN, ignoreCase = true) }
                 ) {
@@ -4128,21 +4137,6 @@ class MediaApiClient(
                             headerLength = attempt.headerSampleLen,
                             fallbackQualityLabel = candidate.qualityLabel
                         )
-                        if (wantAudio) {
-                            val sniffed = DownloadFormatResolver.sniffContainer(attempt.headerSample, attempt.headerSampleLen)
-                            val ftypBrands = DownloadFormatResolver.parseMp4FtypBrands(attempt.headerSample, attempt.headerSampleLen)
-                            AndroidAudioBufferLogger.recordMp3FormatResolution(
-                                mediaId = item.id,
-                                sniffedContainer = sniffed,
-                                ftypMajorBrand = ftypBrands.firstOrNull().orEmpty(),
-                                ftypCompatibleBrands = ftypBrands.drop(1),
-                                candidateMime = candidate.mimeType,
-                                responseContentType = attempt.contentType,
-                                resolvedMime = resolved.mimeType,
-                                resolvedExtension = resolved.extension,
-                                isAudio = resolved.isAudio
-                            )
-                        }
                         if (wantAudio && !resolved.isAudio && !allowMuxedAudioFallback) {
                             if (tempFile.exists()) tempFile.delete()
                             lastError = "Skipped mismatched video stream (${resolved.mimeType}) for MP3 download"
@@ -4445,24 +4439,6 @@ class MediaApiClient(
                     val rawContentType = res.header("Content-Type").orEmpty().trim()
                     val cleanMime = rawContentType.substringBefore(";").trim().lowercase()
                     val rejectedCt = isRejectedMediaContentType(cleanMime)
-                    if (wantAudio) {
-                        AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                            mediaId = mediaId,
-                            sliceIndex = 1,
-                            rangeHeader = firstRange,
-                            httpCode = res.code,
-                            rawContentType = rawContentType,
-                            candidateMime = candidateMime,
-                            contentRange = res.header("Content-Range").orEmpty(),
-                            contentLength = res.header("Content-Length")?.toLongOrNull() ?: -1L,
-                            accepted = res.isSuccessful && !rejectedCt,
-                            reason = when {
-                                !res.isSuccessful -> "HTTP ${res.code}"
-                                rejectedCt -> "Invalid media type ($cleanMime)"
-                                else -> ""
-                            }
-                        )
-                    }
                     if (res.code == 416) {
                         shouldFallbackSingleGet = true
                         return@use
@@ -4588,20 +4564,6 @@ class MediaApiClient(
                                         val chunkReq = buildMediaRequest(url, userAgent, chunkRange)
                                         downloadHttpClient.newCall(chunkReq).execute().use { chunkRes ->
                                             lastCode = chunkRes.code
-                                            if (wantAudio && retry == 0 && sIdx <= 4) {
-                                                AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                                                    mediaId = mediaId,
-                                                    sliceIndex = sIdx,
-                                                    rangeHeader = chunkRange,
-                                                    httpCode = chunkRes.code,
-                                                    rawContentType = chunkRes.header("Content-Type").orEmpty().trim(),
-                                                    candidateMime = candidateMime,
-                                                    contentRange = chunkRes.header("Content-Range").orEmpty(),
-                                                    contentLength = chunkRes.header("Content-Length")?.toLongOrNull() ?: -1L,
-                                                    accepted = chunkRes.isSuccessful,
-                                                    reason = if (chunkRes.isSuccessful) "" else "Chunk HTTP ${chunkRes.code}"
-                                                )
-                                            }
                                             if (!chunkRes.isSuccessful) {
                                                 lastErr = "Chunk HTTP ${chunkRes.code}"
                                                 return@use
@@ -4815,24 +4777,6 @@ class MediaApiClient(
                                 val rawCt = res.header("Content-Type").orEmpty().trim()
                                 val cleanMime = rawCt.substringBefore(";").trim().lowercase()
                                 val rejectedCt = isRejectedMediaContentType(cleanMime)
-                                if (wantAudio && retry == 0 && sliceIdx <= 4) {
-                                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                                        mediaId = mediaId,
-                                        sliceIndex = sliceIdx,
-                                        rangeHeader = rangeHeader,
-                                        httpCode = res.code,
-                                        rawContentType = rawCt,
-                                        candidateMime = candidateMime,
-                                        contentRange = res.header("Content-Range").orEmpty(),
-                                        contentLength = res.header("Content-Length")?.toLongOrNull() ?: -1L,
-                                        accepted = res.isSuccessful && !rejectedCt,
-                                        reason = when {
-                                            !res.isSuccessful -> "HTTP ${res.code}"
-                                            rejectedCt -> "Invalid media type ($cleanMime)"
-                                            else -> ""
-                                        }
-                                    )
-                                }
 
                                 if (res.code == 416) {
                                     // Range not satisfiable — if we already have bytes matching total, treat complete
@@ -5081,24 +5025,6 @@ class MediaApiClient(
                 rawCt = res.header("Content-Type").orEmpty().trim()
                 val cleanMime = rawCt.substringBefore(";").trim().lowercase()
                 val rejectedCt = isRejectedMediaContentType(cleanMime)
-                if (wantAudio) {
-                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                        mediaId = mediaId,
-                        sliceIndex = 1,
-                        rangeHeader = "single-get",
-                        httpCode = res.code,
-                        rawContentType = rawCt,
-                        candidateMime = candidateMime,
-                        contentRange = res.header("Content-Range").orEmpty(),
-                        contentLength = res.header("Content-Length")?.toLongOrNull() ?: -1L,
-                        accepted = res.isSuccessful && !rejectedCt,
-                        reason = when {
-                            !res.isSuccessful -> "HTTP ${res.code}"
-                            rejectedCt -> "Invalid media type ($cleanMime)"
-                            else -> ""
-                        }
-                    )
-                }
                 if (!res.isSuccessful) {
                     return ChunkDownloadOutcome(false, httpCode = res.code, error = "Stream returned HTTP ${res.code}")
                 }
@@ -6329,7 +6255,7 @@ class MediaApiClient(
     }
 
     companion object {
-        const val DEFAULT_CLOUD_ORIGIN = "https://trick-a4if.vercel.app"
+        const val DEFAULT_CLOUD_ORIGIN = ""
         const val STREAM_CACHE_TTL_MS = 20 * 60 * 1000L
 
         fun sanitizeCloudflareWorkerUrl(raw: String): String {

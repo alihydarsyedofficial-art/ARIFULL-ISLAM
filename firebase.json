@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

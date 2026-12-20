@@ -22,7 +22,7 @@ const ALLOWED_MEDIA_EXTENSIONS = new Set([
 
 const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB per Range slice
 const DEFAULT_SLICE_TIMEOUT_MS = 25_000;
-const DEFAULT_PUBLIC_API_BASE = 'https://trick-a4if.vercel.app';
+const DEFAULT_PUBLIC_API_BASE = '';
 
 function isLocalLoopbackOrigin(rawOrigin) {
   try {

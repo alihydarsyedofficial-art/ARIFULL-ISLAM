@@ -401,6 +401,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val _deviceHealthAudit = MutableStateFlow<com.example.security.DeviceHealthAuditReport?>(null)
     val deviceHealthAudit: StateFlow<com.example.security.DeviceHealthAuditReport?> = _deviceHealthAudit.asStateFlow()
 
+    private val _isUserHealthFixing = MutableStateFlow(false)
+    val isUserHealthFixing: StateFlow<Boolean> = _isUserHealthFixing.asStateFlow()
+
+    private val _userHealthFixFeedback = MutableStateFlow<String?>(null)
+    val userHealthFixFeedback: StateFlow<String?> = _userHealthFixFeedback.asStateFlow()
+
     private val _adminLiveDebugReport = MutableStateFlow<com.example.security.AdminLiveDebugReport?>(null)
     val adminLiveDebugReport: StateFlow<com.example.security.AdminLiveDebugReport?> = _adminLiveDebugReport.asStateFlow()
 
@@ -2137,7 +2143,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val next = steps.firstOrNull { it > current + 0.01f } ?: steps.first()
         updateSafety { it.copy(playbackSpeed = next) }
         BackgroundAudioController.setSpeed(getApplication(), next)
-        _uiState.update { it.copy(statusBanner = "Playback speed: ${next}x") }
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -2550,9 +2555,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             lastBackgroundMedia = item
             closePlayer(stopBackgroundAudio = false)
-            _uiState.update {
-                it.copy(statusBanner = "Bg Play docked — listening continues in background.")
-            }
             return
         }
         startMp3BackgroundEngine(item, keepPlayerOpen = false, startPositionMs = startPositionMs)
@@ -2595,15 +2597,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         lastBackgroundMedia = item
         val speed = safetySettings.value.playbackSpeed
         mp3EngineJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    statusBanner = if (keepPlayerOpen) {
-                        "MP3 Mode (Video OFF • Screen-Off Active): ${item.title.take(30)}…"
-                    } else {
-                        "Starting screen-off background audio for ${item.title.take(30)}…"
-                    }
-                )
-            }
+            _uiState.update { it.copy(statusBanner = null) }
             if (item.source == MediaSource.OFFLINE_LOCAL && !item.localFilePath.isNullOrBlank()) {
                 if (!keepPlayerOpen) closePlayer(stopBackgroundAudio = false)
                 BackgroundAudioController.start(
@@ -2615,9 +2609,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     startPositionMs = startPositionMs,
                     playbackSpeed = speed
                 )
-                _uiState.update {
-                    it.copy(statusBanner = "Background audio active — keeps playing with screen off.")
-                }
                 return@launch
             }
             val cachedAudioStreams = mediaApi.getCachedStreamFor(item.id, preferAudioOnly = true)
@@ -2713,15 +2704,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     startPositionMs = startPositionMs,
                     playbackSpeed = speed
                 )
-                _uiState.update {
-                    it.copy(
-                        statusBanner = if (keepPlayerOpen) {
-                            "MP3 Audio Mode active — safe to minimize or turn off screen!"
-                        } else {
-                            "Bg Play active — minimize app or lock screen to keep listening."
-                        }
-                    )
-                }
+                _uiState.update { it.copy(statusBanner = null) }
             } else {
                 BackgroundAudioController.update {
                     BackgroundPlaybackState(
@@ -2808,15 +2791,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyFaceBlurMode(mode: FaceBlurMode) {
         updateSafety { it.copy(faceBlurMode = mode) }
-        _uiState.update { it.copy(statusBanner = "Auto Face Blur: ${mode.label}") }
     }
 
     fun toggleAutoSponsorSkip() {
         val next = !safetySettings.value.autoSponsorSkip
         updateSafety { it.copy(autoSponsorSkip = next) }
-        _uiState.update {
-            it.copy(statusBanner = if (next) "Auto Sponsor Skip enabled." else "Auto Sponsor Skip disabled.")
-        }
         val media = _uiState.value.currentMedia
         if (next && media != null) {
             loadSponsorSegmentsFor(media)
@@ -3608,6 +3587,43 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     mediaApi.fetchVideoCaptions(media.id)
                 } else {
                     emptyList()
+                }
+                if (captions.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            autoDubState = it.autoDubState.copy(
+                                statusText = "Translating ${captions.size} lines in chunks to ${language.shortLabel}…"
+                            )
+                        )
+                    }
+                    val chunkedCues = com.example.util.FreeSubtitleTranslator.translateInChunks(
+                        captions = captions,
+                        targetLanguage = language,
+                        voiceGender = voiceGender,
+                        chunkSize = 10
+                    ) { accumulated, done, total ->
+                        _uiState.update {
+                            it.copy(
+                                autoDubState = it.autoDubState.copy(
+                                    language = language,
+                                    voiceGender = voiceGender,
+                                    muteOriginalAudio = true,
+                                    isLoading = done < total,
+                                    isSyncedCaptions = true,
+                                    cues = accumulated,
+                                    statusText = if (done < total) {
+                                        "Live Dub (${language.shortLabel}) • $done/$total lines ready"
+                                    } else {
+                                        "Auto Dub (${language.shortLabel} • ${voiceGender.label}) • $total synced lines"
+                                    },
+                                    errorText = null
+                                )
+                            )
+                        }
+                    }
+                    if (chunkedCues.isNotEmpty()) {
+                        return@launch
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -4556,6 +4572,118 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Executes genuine background remediation for user-facing health issues (mirror/bot-block resets,
+     * AI cooldown resets, idle audio error clear, temp file cleanup, stalled download recovery, and
+     * Firestore Worker URL sync), then re-runs the real audit and reports honest before/after status.
+     */
+    fun fixUserDeviceHealthIssues(onDone: (String) -> Unit = {}) {
+        if (_isUserHealthFixing.value) return
+        viewModelScope.launch {
+            _isUserHealthFixing.value = true
+            _userHealthFixFeedback.value = null
+            try {
+                val app = getApplication<Application>()
+                val beforeReport = _deviceHealthAudit.value ?: withContext(Dispatchers.IO) {
+                    com.example.security.DeviceHealthSecurityAuditor.runAudit(
+                        context = app,
+                        safety = safetySettings.value,
+                        cloudflareActive = mediaApi.hasHealthyCloudRelay()
+                    )
+                }
+                val beforeWarns = beforeReport.checks.count { it.status == com.example.security.AuditCheckStatus.WARN }
+
+                val actionsTaken = mutableListOf<String>()
+                val clearedMirrors = mediaApi.clearAllCooldownsAndResetMirrors()
+                mediaApi.resetDirectIpBotBlock()
+                if (clearedMirrors > 0) actionsTaken += "reset $clearedMirrors route(s)"
+
+                val clearedAi = aiClient.clearProviderCooldowns()
+                if (clearedAi > 0) actionsTaken += "cleared $clearedAi AI cooldown(s)"
+
+                if (!BackgroundAudioController.state.value.isPlaying &&
+                    !BackgroundAudioController.state.value.error.isNullOrBlank()
+                ) {
+                    BackgroundAudioController.update { it.copy(error = null, isPreparing = false) }
+                    actionsTaken += "cleared idle audio error"
+                }
+
+                val recoveredDownloads = recoverStalledAndFailedDownloads()
+                if (recoveredDownloads > 0) actionsTaken += "recovered $recoveredDownloads download(s)"
+
+                val cleanedFiles = withContext(Dispatchers.IO) { cleanStaleTempMediaCacheFiles() }
+                if (cleanedFiles > 0) actionsTaken += "deleted $cleanedFiles temp file(s)"
+
+                val syncedWorkerUrl = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dbId = app.getString(com.example.R.string.firestore_database_id)
+                        val db = com.google.firebase.firestore.FirebaseFirestore.getInstance(dbId)
+                        com.example.config.EndpointsConfig.syncFromFirestore(app, db)
+                    }.getOrDefault("")
+                }
+                if (syncedWorkerUrl.isNotBlank()) {
+                    mediaApi.configureCloudflareEdge(
+                        url = syncedWorkerUrl,
+                        enabled = true
+                    )
+                    actionsTaken += "synced Worker endpoint"
+                }
+
+                val isOnline = beforeReport.networkTransportLabel != "Offline"
+                if (isOnline) {
+                    withContext(Dispatchers.IO) {
+                        mediaApi.warmUpStartupNetwork()
+                    }
+                    refreshCloudflareRelaySnapshot(clearStaleProbe = true)
+                }
+
+                val afterReport = withContext(Dispatchers.IO) {
+                    com.example.security.DeviceHealthSecurityAuditor.runAudit(
+                        context = app,
+                        safety = safetySettings.value,
+                        cloudflareActive = mediaApi.hasHealthyCloudRelay()
+                    )
+                }
+                _deviceHealthAudit.value = afterReport
+
+                val remainingWarns = afterReport.checks.filter { it.status == com.example.security.AuditCheckStatus.WARN }
+                val resolvedCount = (beforeWarns - remainingWarns.size).coerceAtLeast(0)
+                val userActionHints = remainingWarns.map { check ->
+                    when (check.id) {
+                        "network_security" -> "connect Wi-Fi or mobile data"
+                        "device_lock" -> "enable screen lock in Android Settings"
+                        "storage_health" -> "free device storage manually"
+                        "thermal_health" -> "let device cool down"
+                        "ram_health" -> "close heavy background apps"
+                        "os_patch" -> "update Android OS"
+                        "apk_integrity" -> "reinstall official APK"
+                        "debugger_check" -> "detach USB debugger"
+                        else -> check.title.lowercase()
+                    }
+                }.distinct()
+
+                val feedback = buildString {
+                    if (actionsTaken.isNotEmpty()) {
+                        append("Done: ${actionsTaken.joinToString(", ")}. ")
+                    } else {
+                        append("Background routes refreshed (no stale caches found). ")
+                    }
+                    if (remainingWarns.isEmpty()) {
+                        append("All checks healthy (${afterReport.overallScore}/100).")
+                    } else {
+                        if (resolvedCount > 0) append("Resolved $resolvedCount warning(s). ")
+                        append("${remainingWarns.size} warning(s) need your action: ${userActionHints.joinToString(", ")}.")
+                    }
+                }.trim()
+
+                _userHealthFixFeedback.value = feedback
+                onDone(feedback)
+            } finally {
+                _isUserHealthFixing.value = false
+            }
+        }
+    }
+
     fun handlePinSubmit(pin: String): String? {
         if (!Regex("^\\d{4}$").matches(pin)) {
             return "Enter a 4-digit numeric PIN."
@@ -4882,6 +5010,27 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun syncWorkerEndpointReal(
+        repository: com.example.firebase.AdminControllerRepository?
+    ): String {
+        val app = getApplication<Application>()
+        return withContext(Dispatchers.IO) {
+            val synced = runCatching {
+                if (repository != null) {
+                    repository.syncEndpointsFromFirestore()
+                } else {
+                    val dbId = app.getString(com.example.R.string.firestore_database_id)
+                    val db = com.google.firebase.firestore.FirebaseFirestore.getInstance(dbId)
+                    com.example.config.EndpointsConfig.syncFromFirestore(app, db)
+                }
+            }.getOrDefault("")
+            if (synced.isNotBlank()) {
+                mediaApi.configureCloudflareEdge(url = synced, enabled = true)
+            }
+            synced
+        }
+    }
+
     private suspend fun applyRemediationForIssue(
         issueId: String,
         repository: com.example.firebase.AdminControllerRepository?
@@ -4889,20 +5038,26 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         return when (issueId) {
             "network_dns" -> {
                 val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
+                val syncedUrl = syncWorkerEndpointReal(repository)
                 mediaApi.warmUpStartupNetwork()
                 refreshCloudflareRelaySnapshot(clearStaleProbe = true)
-                "Reset Edge/Relay pool ($cleared entries) and re-warmed network route."
+                if (syncedUrl.isNotBlank()) {
+                    "Reset $cleared route(s), synced Worker URL & re-warmed network."
+                } else {
+                    "Reset $cleared route(s) & re-warmed network. Worker URL is still unset in Firestore (Vercel fallback disabled)."
+                }
             }
             "yt_streams" -> {
                 val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
                 mediaApi.resetDirectIpBotBlock()
-                mediaApi.fetchDirectStreams(
+                val res = mediaApi.fetchDirectStreams(
                     videoId = "dQw4w9WgXcQ",
                     fastStartup = true,
                     preferAudioOnly = false,
                     forceFresh = true
                 )
-                "Cleared bot-block shield & reset $cleared mirror(s); re-probed stream routes."
+                val count = res.videoCandidates.size + res.audioCandidates.size
+                "Cleared bot shield & $cleared mirror(s); probe returned $count stream(s)."
             }
             "mp3_engine" -> {
                 val cleared = mediaApi.clearAllCooldownsAndResetMirrors()
@@ -4911,13 +5066,13 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     BackgroundAudioController.update { it.copy(error = null, isPreparing = false) }
                 }
-                mediaApi.fetchDirectStreams(
+                val res = mediaApi.fetchDirectStreams(
                     videoId = "dQw4w9WgXcQ",
                     fastStartup = true,
                     preferAudioOnly = true,
                     forceFresh = true
                 )
-                "Reset $cleared audio mirror(s) & cleared idle background audio error."
+                "Reset $cleared mirror(s) & idle audio error; probe returned ${res.audioCandidates.size} audio stream(s)."
             }
             "ai_pool" -> {
                 val cleared = aiClient.clearProviderCooldowns()
@@ -4925,11 +5080,16 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 "Cleared cooldowns on $cleared AI provider(s) & refreshed zero-key model list."
             }
             "firebase_sync" -> {
+                val syncedUrl = syncWorkerEndpointReal(repository)
                 val ok = if (repository != null) {
                     repository.verifyCurrentSessionWithFirebase()
                 } else false
-                if (ok) "Verified Firebase Master Admin session token."
-                else "Triggered Firebase auth/config re-sync."
+                when {
+                    ok && syncedUrl.isNotBlank() -> "Verified Admin session & synced Firestore Worker URL."
+                    ok -> "Verified Admin session; Firestore activeWorkerUrl is still empty."
+                    syncedUrl.isNotBlank() -> "Synced Firestore Worker URL; Admin sign-in/email verification needed for write access."
+                    else -> "Firebase re-sync ran but no active session or activeWorkerUrl was returned (check internet & Admin sign-in)."
+                }
             }
             "storage_gallery" -> {
                 val recovered = recoverStalledAndFailedDownloads()
@@ -4937,17 +5097,28 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 "Recovered $recovered stalled/failed download(s) and cleaned $cleanedTmp temp cache file(s)."
             }
             "blazeface_tflite" -> {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
+                val (faceOk, genderOk, sdkOk) = withContext(Dispatchers.IO) {
+                    val f = runCatching {
                         getApplication<Application>().assets.open("blaze_face_short_range.tflite").use { it.available() > 100_000 }
                     }.getOrDefault(false)
+                    val g = runCatching {
+                        getApplication<Application>().assets.open("model_gender_q.tflite").use { it.available() > 10_000 }
+                    }.getOrDefault(false)
+                    val s = runCatching {
+                        Class.forName("com.google.mediapipe.tasks.vision.facedetector.FaceDetector")
+                        true
+                    }.getOrDefault(false)
+                    Triple(f, g, s)
                 }
-                if (ok) "Verified BlazeFace .tflite asset & MediaPipe runtime integrity."
-                else "BlazeFace .tflite asset check failed — reinstall APK."
+                if (faceOk && genderOk && sdkOk) {
+                    "Verified Face + Gender .tflite models & MediaPipe runtime."
+                } else {
+                    "Missing asset/runtime (face=$faceOk, gender=$genderOk, mediaPipe=$sdkOk) — cannot auto-fix; reinstall APK."
+                }
             }
             else -> {
                 mediaApi.clearAllCooldownsAndResetMirrors()
-                "Applied general diagnostics reset."
+                "Applied general route reset."
             }
         }
     }
@@ -5002,6 +5173,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isAdminDebugRunning.value = true
             try {
+                val beforeIssues = _adminLiveDebugReport.value?.let { it.warnCount + it.errorCount }
                 val actionSummary = applyRemediationForIssue(issueId, repository)
                 val report = com.example.security.DeviceHealthSecurityAuditor.runLiveFeatureDebugger(
                     context = getApplication(),
@@ -5012,7 +5184,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     downloadQueue = _uiState.value.downloadQueue
                 )
                 _adminLiveDebugReport.value = report
-                onDone("$actionSummary Re-probed: ${report.passCount}/${report.items.size} healthy.")
+                val afterIssues = report.warnCount + report.errorCount
+                val resolvedNote = if (beforeIssues != null) {
+                    val resolved = (beforeIssues - afterIssues).coerceAtLeast(0)
+                    "Resolved $resolved; $afterIssues remaining"
+                } else {
+                    "${report.passCount}/${report.items.size} healthy"
+                }
+                onDone("$actionSummary Re-probed: $resolvedNote.")
             } finally {
                 _isAdminDebugRunning.value = false
             }
@@ -5028,11 +5207,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isAdminDebugRunning.value = true
             try {
+                val beforeIssues = _adminLiveDebugReport.value?.let { it.warnCount + it.errorCount }
                 val currentItems = _adminLiveDebugReport.value?.items
                     ?.filter { it.status != com.example.security.AdminFeatureProbeStatus.PASS && it.canAutoFix }
                     ?.map { it.id }
                     ?.ifEmpty { null }
-                    ?: listOf("network_dns", "yt_streams", "mp3_engine", "ai_pool", "storage_gallery")
+                    ?: listOf("network_dns", "yt_streams", "mp3_engine", "ai_pool", "firebase_sync", "storage_gallery")
                 currentItems.forEach { id ->
                     applyRemediationForIssue(id, repository)
                 }
@@ -5045,7 +5225,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     downloadQueue = _uiState.value.downloadQueue
                 )
                 _adminLiveDebugReport.value = report
-                onDone("Auto-fixed ${currentItems.size} subsystem(s). Status: ${report.summaryText}")
+                val afterIssues = report.warnCount + report.errorCount
+                val resultLine = if (afterIssues == 0) {
+                    "All ${report.passCount} checks healthy after re-probe."
+                } else {
+                    val resolved = if (beforeIssues != null) (beforeIssues - afterIssues).coerceAtLeast(0) else 0
+                    "Ran ${currentItems.size} fix action(s): resolved $resolved, $afterIssues still need attention."
+                }
+                onDone(resultLine)
             } finally {
                 _isAdminDebugRunning.value = false
             }

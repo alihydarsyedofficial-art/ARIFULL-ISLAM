@@ -111,6 +111,7 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
   const [debugItems, setDebugItems] = useState<WebFeatureDiagnosticItem[]>([]);
   const [debugSummary, setDebugSummary] = useState('');
   const [fixFeedback, setFixFeedback] = useState('');
+  const [fixFeedbackTone, setFixFeedbackTone] = useState<'ok' | 'warn'>('ok');
 
   const loadHealth = useCallback(
     async (withProbe: boolean): Promise<HealthSnapshotPayload | null> => {
@@ -136,9 +137,14 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
     [apiBase],
   );
 
-  const runLiveFeatureDebugger = useCallback(async () => {
+  const runLiveFeatureDebugger = useCallback(async (): Promise<{
+    passCount: number;
+    warnCount: number;
+    errCount: number;
+  }> => {
     setDebugRunning(true);
     setFixFeedback('');
+    setFixFeedbackTone('ok');
     const base = apiBase.replace(/\/+$/, '');
     const results: WebFeatureDiagnosticItem[] = [];
 
@@ -150,15 +156,20 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
       const payload = await loadHealth(true);
       const ms = Math.max(1, Date.now() - t0);
       if (!payload || !payload.ok) {
+        const missingBaseHint = !base
+          ? 'No Cloudflare Worker URL configured (Vercel fallback is disabled). Set activeWorkerUrl or deploy Worker on the same origin.'
+          : `Unable to reach ${base}/api/yt?action=health&probe=1.`;
         return {
           payload,
           item: {
             id: 'network_edge',
             featureName: 'Origin & Edge Relay',
             sourceModule: 'cloudflare-worker/worker.js • cloudflareEdge.ts',
-            status: 'error',
-            summary: `Health probe failed (${ms}ms)`,
-            errorDetail: 'Unable to reach /api/yt?action=health&probe=1.',
+            status: !base ? 'warn' : 'error',
+            summary: !base
+              ? `Cloudflare Worker URL not configured (${ms}ms)`
+              : `Health probe failed (${ms}ms)`,
+            errorDetail: missingBaseHint,
             fixActionLabel: 'Reset Relay Cooldowns',
             canAutoFix: true,
             latencyMs: ms,
@@ -431,35 +442,52 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
         : `${passCount} healthy • ${warnCount} warning(s) • ${errCount} error(s) — click Fix on affected items.`,
     );
     setDebugRunning(false);
+    return { passCount, warnCount, errCount };
   }, [apiBase, failedDownloadsCount, firebaseSynced, loadHealth, stalledDownloadsCount]);
 
   const applyFixForIssue = useCallback(
     async (issueId: string, silent = false): Promise<string> => {
+      const beforeIssues = debugItems.filter((d) => d.status !== 'pass').length;
       let note = '';
       if (issueId === 'network_edge' || issueId === 'yt_streams' || issueId === 'mp3_engine') {
         const cleared = webStreamHealthMonitor.clearAllCooldowns();
-        note = `Reset ${cleared} mirror/relay cooldown(s) and triggered live re-probe.`;
+        const baseNote = apiBase.trim() ? '' : ' (Note: Cloudflare Worker URL is unset; Vercel fallback disabled.)';
+        note = `Reset ${cleared} mirror/relay cooldown(s)${baseNote}.`;
       } else if (issueId === 'ai_pool') {
         const cleared = clearAiProviderCooldowns();
         note = `Cleared ${cleared} AI route cooldown(s).`;
       } else if (issueId === 'storage_sync') {
         const recovered = onRecoverStalledDownloads ? onRecoverStalledDownloads() : 0;
         const synced = onRefreshFirebaseConfig ? await onRefreshFirebaseConfig() : false;
-        note = `Recovered ${recovered} queued task(s)${synced ? ' & re-synced Firebase' : ''}.`;
+        note = `Recovered ${recovered} queued task(s)${synced ? ' & re-synced Firebase' : ' (Firebase sync returned false)'}.`;
       } else if (issueId === 'blazeface_tflite') {
-        note = 'Re-verified BlazeFace TFLite & MediaPipe WASM asset availability.';
+        try {
+          const [modelRes, wasmRes] = await Promise.all([
+            fetch('/models/blaze_face_short_range.tflite', { method: 'HEAD', cache: 'no-store' }),
+            fetch('/mediapipe/wasm/vision_wasm_internal.js', { method: 'HEAD', cache: 'no-store' }),
+          ]);
+          note = `Live HEAD check: TFLite HTTP ${modelRes.status}, WASM HTTP ${wasmRes.status}.`;
+        } catch (err) {
+          note = `Asset check failed: ${err instanceof Error ? err.message : 'network error'}.`;
+        }
       }
       if (!silent) {
-        setFixFeedback(note);
-        onStatusMessage?.(note);
-        await runLiveFeatureDebugger();
+        const counts = await runLiveFeatureDebugger();
+        const afterIssues = counts.warnCount + counts.errCount;
+        const resolved = Math.max(0, beforeIssues - afterIssues);
+        const fullNote = `${note} Re-probed: resolved ${resolved}, ${afterIssues} remaining.`;
+        setFixFeedbackTone(afterIssues === 0 ? 'ok' : 'warn');
+        setFixFeedback(fullNote);
+        onStatusMessage?.(fullNote);
+        return fullNote;
       }
       return note;
     },
-    [onRecoverStalledDownloads, onRefreshFirebaseConfig, onStatusMessage, runLiveFeatureDebugger],
+    [apiBase, debugItems, onRecoverStalledDownloads, onRefreshFirebaseConfig, onStatusMessage, runLiveFeatureDebugger],
   );
 
   const handleAutoFixAll = useCallback(async () => {
+    const beforeIssues = debugItems.filter((d) => d.status !== 'pass').length;
     const fixable = debugItems.filter((d) => d.status !== 'pass' && d.canAutoFix);
     if (fixable.length === 0) {
       await applyFixForIssue('network_edge', true);
@@ -469,10 +497,16 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
         await applyFixForIssue(item.id, true);
       }
     }
-    const summaryMsg = `Auto-fixed ${Math.max(1, fixable.length)} web subsystem(s) and re-probed.`;
+    const counts = await runLiveFeatureDebugger();
+    const afterIssues = counts.warnCount + counts.errCount;
+    const resolved = Math.max(0, beforeIssues - afterIssues);
+    const summaryMsg =
+      afterIssues === 0
+        ? `All ${counts.passCount} web subsystems healthy after re-probe.`
+        : `Ran ${Math.max(1, fixable.length)} fix action(s): resolved ${resolved}, ${afterIssues} still need attention.`;
+    setFixFeedbackTone(afterIssues === 0 ? 'ok' : 'warn');
     setFixFeedback(summaryMsg);
     onStatusMessage?.(summaryMsg);
-    await runLiveFeatureDebugger();
   }, [applyFixForIssue, debugItems, onStatusMessage, runLiveFeatureDebugger]);
 
   const handleFixMirror = useCallback(
@@ -640,12 +674,17 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
 
         {fixFeedback && (
           <div
+            data-testid="admin-fix-feedback"
             style={{
               padding: '7px 10px',
               borderRadius: 10,
-              background: 'rgba(34,197,94,0.12)',
-              border: '1px solid rgba(34,197,94,0.32)',
-              color: '#86EFAC',
+              background:
+                fixFeedbackTone === 'ok' ? 'rgba(34,197,94,0.12)' : 'rgba(245,158,11,0.12)',
+              border:
+                fixFeedbackTone === 'ok'
+                  ? '1px solid rgba(34,197,94,0.32)'
+                  : '1px solid rgba(245,158,11,0.4)',
+              color: fixFeedbackTone === 'ok' ? '#86EFAC' : '#FCD34D',
               fontSize: 11,
             }}
           >

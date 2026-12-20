@@ -1,7 +1,6 @@
 package com.example.service
 
 import android.media.MediaDataSource
-import android.util.Log
 import com.example.util.DownloadFormatResolver
 import com.example.util.MediaContainer
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -186,12 +185,6 @@ object AudioStreamPreloader {
             }
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-            AndroidAudioBufferLogger.recordPreloadFallback(
-                mediaId = mediaId,
-                url = url,
-                reason = e.message ?: "Preload timeout",
-                elapsedMs = elapsedMs
-            )
             AudioHeadPreloadResult(
                 ok = false,
                 rejected = false,
@@ -220,14 +213,6 @@ object AudioStreamPreloader {
             override fun onFailure(call: Call, e: IOException) {
                 if (!cont.isActive) return
                 val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                if (!call.isCanceled()) {
-                    AndroidAudioBufferLogger.recordPreloadFallback(
-                        mediaId = mediaId,
-                        url = url,
-                        reason = e.message ?: "Preload timeout",
-                        elapsedMs = elapsedMs
-                    )
-                }
                 cont.resume(
                     AudioHeadPreloadResult(
                         ok = false,
@@ -252,14 +237,6 @@ object AudioStreamPreloader {
                     }
                 } catch (e: Exception) {
                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                    if (!call.isCanceled()) {
-                        AndroidAudioBufferLogger.recordPreloadFallback(
-                            mediaId = mediaId,
-                            url = url,
-                            reason = e.message ?: "Preload timeout",
-                            elapsedMs = elapsedMs
-                        )
-                    }
                     AudioHeadPreloadResult(
                         ok = false,
                         rejected = false,
@@ -290,30 +267,6 @@ object AudioStreamPreloader {
         val headerLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
                 if (!res.isSuccessful) {
                     val hardReject = res.code == 403 || res.code == 404 || res.code == 410 || res.code >= 500
-                    AndroidAudioBufferLogger.recordPreloadRejected(
-                        mediaId = mediaId,
-                        url = url,
-                        httpCode = res.code,
-                        contentType = rawCt,
-                        reason = "HTTP ${res.code}",
-                        elapsedMs = elapsedMs,
-                        contentRange = contentRange,
-                        acceptRanges = acceptRangesRaw,
-                        upstreamContentType = upstreamCt
-                    )
-                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                        mediaId = mediaId,
-                        sliceIndex = 0,
-                        rangeHeader = rangeHeader,
-                        httpCode = res.code,
-                        rawContentType = rawCt,
-                        candidateMime = upstreamCt,
-                        contentRange = contentRange,
-                        contentLength = headerLen,
-                        accepted = false,
-                        reason = "HTTP ${res.code}",
-                        source = "preload"
-                    )
                     return AudioHeadPreloadResult(
                         ok = false,
                         rejected = hardReject,
@@ -325,30 +278,6 @@ object AudioStreamPreloader {
                 }
 
                 if (isRejectedContentType(rawCt)) {
-                    AndroidAudioBufferLogger.recordPreloadRejected(
-                        mediaId = mediaId,
-                        url = url,
-                        httpCode = res.code,
-                        contentType = rawCt,
-                        reason = "Rejected content-type ($rawCt)",
-                        elapsedMs = elapsedMs,
-                        contentRange = contentRange,
-                        acceptRanges = acceptRangesRaw,
-                        upstreamContentType = upstreamCt
-                    )
-                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                        mediaId = mediaId,
-                        sliceIndex = 0,
-                        rangeHeader = rangeHeader,
-                        httpCode = res.code,
-                        rawContentType = rawCt,
-                        candidateMime = upstreamCt,
-                        contentRange = contentRange,
-                        contentLength = headerLen,
-                        accepted = false,
-                        reason = "Rejected content-type ($rawCt)",
-                        source = "preload"
-                    )
                     return AudioHeadPreloadResult(
                         ok = false,
                         rejected = true,
@@ -360,17 +289,6 @@ object AudioStreamPreloader {
                 }
 
                 val body = res.body ?: run {
-                    AndroidAudioBufferLogger.recordPreloadRejected(
-                        mediaId = mediaId,
-                        url = url,
-                        httpCode = res.code,
-                        contentType = rawCt,
-                        reason = "Empty body",
-                        elapsedMs = elapsedMs,
-                        contentRange = contentRange,
-                        acceptRanges = acceptRangesRaw,
-                        upstreamContentType = upstreamCt
-                    )
                     return AudioHeadPreloadResult(
                         ok = false,
                         rejected = true,
@@ -408,30 +326,6 @@ object AudioStreamPreloader {
                 val finalElapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
 
                 if (headBytes.size < 256 || looksLikeNonMediaText(headBytes, headBytes.size)) {
-                    AndroidAudioBufferLogger.recordPreloadRejected(
-                        mediaId = mediaId,
-                        url = url,
-                        httpCode = res.code,
-                        contentType = rawCt,
-                        reason = "Non-media payload (${headBytes.size}B)",
-                        elapsedMs = finalElapsedMs,
-                        contentRange = contentRange,
-                        acceptRanges = acceptRangesRaw,
-                        upstreamContentType = upstreamCt
-                    )
-                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                        mediaId = mediaId,
-                        sliceIndex = 0,
-                        rangeHeader = rangeHeader,
-                        httpCode = res.code,
-                        rawContentType = rawCt,
-                        candidateMime = upstreamCt,
-                        contentRange = contentRange,
-                        contentLength = headBytes.size.toLong(),
-                        accepted = false,
-                        reason = "Non-media payload (${headBytes.size}B)",
-                        source = "preload"
-                    )
                     return AudioHeadPreloadResult(
                         ok = false,
                         rejected = true,
@@ -452,33 +346,6 @@ object AudioStreamPreloader {
                 val supportsRanges = isPartial ||
                     acceptRanges.contains("bytes") ||
                     (resolvedTotal > 0L && resolvedTotal <= headBytes.size.toLong())
-
-                AndroidAudioBufferLogger.recordPreloadReady(
-                    mediaId = mediaId,
-                    url = url,
-                    preloadedBytes = headBytes.size,
-                    totalBytes = resolvedTotal,
-                    httpCode = res.code,
-                    contentType = rawCt,
-                    sniffedContainer = container,
-                    supportsRanges = supportsRanges,
-                    elapsedMs = finalElapsedMs,
-                    contentRange = contentRange,
-                    acceptRanges = acceptRangesRaw,
-                    upstreamContentType = upstreamCt
-                )
-                AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                    mediaId = mediaId,
-                    sliceIndex = 0,
-                    rangeHeader = rangeHeader,
-                    httpCode = res.code,
-                    rawContentType = rawCt,
-                    candidateMime = upstreamCt,
-                    contentRange = contentRange,
-                    contentLength = headBytes.size.toLong(),
-                    accepted = true,
-                    source = "preload"
-                )
 
         return AudioHeadPreloadResult(
             ok = true,
@@ -575,8 +442,7 @@ class PrebufferedHttpMediaDataSource(
                         } else {
                             null
                         }
-                    } catch (e: Exception) {
-                        Log.d("PrebufferedAudio", "Async tail prefetch skipped at $targetStart: ${e.message}")
+                    } catch (_: Exception) {
                         null
                     }
                 }
@@ -615,11 +481,6 @@ class PrebufferedHttpMediaDataSource(
             val available = headBytes.size - headPos
             val toCopy = min(size, available)
             System.arraycopy(headBytes, headPos, buffer, offset, toCopy)
-            AndroidAudioBufferLogger.recordRamBufferHit(
-                mediaId = mediaId,
-                position = position,
-                bytesServed = toCopy
-            )
             if (headPos + toCopy >= headBytes.size / 2) {
                 schedulePrefetch(headBytes.size.toLong())
             }
@@ -634,13 +495,6 @@ class PrebufferedHttpMediaDataSource(
                 val rel = (position - winStart).toInt()
                 val toCopy = min(size, winData.size - rel)
                 System.arraycopy(winData, rel, buffer, offset, toCopy)
-                AndroidAudioBufferLogger.recordRangeWindowRead(
-                    mediaId = mediaId,
-                    rangeStart = position,
-                    rangeEnd = position + toCopy - 1L,
-                    bytesRead = toCopy,
-                    cacheHit = true
-                )
                 if (rel + toCopy >= winData.size / 2) {
                     schedulePrefetch(winStart + winData.size.toLong())
                 }
@@ -723,13 +577,6 @@ class PrebufferedHttpMediaDataSource(
                 val rel = (position - promoted.first).toInt()
                 val toCopy = min(size, promoted.second.size - rel)
                 System.arraycopy(promoted.second, rel, buffer, offset, toCopy)
-                AndroidAudioBufferLogger.recordRangeWindowRead(
-                    mediaId = mediaId,
-                    rangeStart = position,
-                    rangeEnd = position + toCopy - 1L,
-                    bytesRead = toCopy,
-                    cacheHit = true
-                )
                 schedulePrefetch(promoted.first + promoted.second.size.toLong())
                 return toCopy
             }
@@ -798,8 +645,7 @@ class PrebufferedHttpMediaDataSource(
                         } else {
                             null
                         }
-                    } catch (e: Exception) {
-                        Log.d("PrebufferedAudio", "Async prefetch skipped at $nextStart: ${e.message}")
+                    } catch (_: Exception) {
                         null
                     } finally {
                         synchronized(prefetchLock) {
@@ -816,36 +662,17 @@ class PrebufferedHttpMediaDataSource(
 
     private fun fetchRangeWindow(start: Long, end: Long): ByteArray {
         val rangeHeader = "bytes=$start-$end"
-        val windowSliceIndex = ((start / windowBytes.toLong().coerceAtLeast(1L)) + 1L).toInt()
         val retryDelaysMs = longArrayOf(150L, 400L, 800L)
         var lastError: IOException? = null
 
         for (attempt in 0..retryDelaysMs.size) {
             if (closed) throw IOException("DataSource closed")
             val req = AudioStreamPreloader.buildAudioRequest(url, userAgent, rangeHeader)
-            val startedAt = System.nanoTime()
             val call = streamClient.newCall(req)
             activeCalls.add(call)
             try {
                 call.execute().use { res ->
-                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                    val rawCt = res.header("Content-Type").orEmpty().trim()
-                    val contentRange = res.header("Content-Range").orEmpty().trim()
-                    val upstreamCt = res.header("X-Upstream-Content-Type").orEmpty().trim()
                     if (!res.isSuccessful) {
-                        AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                            mediaId = mediaId,
-                            sliceIndex = windowSliceIndex,
-                            rangeHeader = rangeHeader,
-                            httpCode = res.code,
-                            rawContentType = rawCt,
-                            candidateMime = upstreamCt,
-                            contentRange = contentRange,
-                            contentLength = res.header("Content-Length")?.toLongOrNull() ?: -1L,
-                            accepted = false,
-                            reason = "Range window HTTP ${res.code} (try ${attempt + 1})",
-                            source = "stream_window"
-                        )
                         val hardFail = res.code == 403 || res.code == 404 || res.code == 410
                         val err = IOException("Range window HTTP ${res.code} at $rangeHeader")
                         if (hardFail) throw err
@@ -878,28 +705,6 @@ class PrebufferedHttpMediaDataSource(
                         lastError = IOException("Empty range window body at $rangeHeader")
                         return@use
                     }
-                    AndroidAudioBufferLogger.recordRangeWindowRead(
-                        mediaId = mediaId,
-                        rangeStart = start,
-                        rangeEnd = end,
-                        bytesRead = bytes.size,
-                        cacheHit = false,
-                        httpCode = res.code,
-                        contentType = rawCt,
-                        elapsedMs = elapsedMs
-                    )
-                    AndroidAudioBufferLogger.recordMp3ChunkHeader(
-                        mediaId = mediaId,
-                        sliceIndex = windowSliceIndex,
-                        rangeHeader = rangeHeader,
-                        httpCode = res.code,
-                        rawContentType = rawCt,
-                        candidateMime = upstreamCt,
-                        contentRange = contentRange,
-                        contentLength = bytes.size.toLong(),
-                        accepted = true,
-                        source = "stream_window"
-                    )
                     return bytes
                 }
             } catch (e: IOException) {

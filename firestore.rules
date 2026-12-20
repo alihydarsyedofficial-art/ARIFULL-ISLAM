@@ -669,9 +669,9 @@ service cloud.firestore {
     }
 
     match /activationCodes/{codeId} {
-      // Point-get ONLY by exact normalized code ID so clients cannot scrape/list codes.
-      allow get: if isValidActivationCodeId(codeId);
-      allow list: if isMasterAdmin();
+      // Strictly Master Admin only — regular/unauthenticated clients cannot read, probe, list, modify, or delete codes directly.
+      // All user activation requests must go through the rate-limited Cloudflare Worker POST /api/auth/activate endpoint.
+      allow get, list, delete: if isMasterAdmin() && (codeId.size() >= 1);
       allow create: if isMasterAdmin() &&
                        isValidActivationCodeId(codeId) &&
                        incoming().code == codeId &&
@@ -686,54 +686,12 @@ service cloud.firestore {
                          'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'createdByUid', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidActivationCode(incoming());
-      allow update: if isValidActivationCodeId(codeId) &&
+      allow update: if isMasterAdmin() &&
+                       isValidActivationCodeId(codeId) &&
                        isValidActivationCode(incoming()) &&
                        incoming().code == existing().code &&
                        incoming().createdByUid == existing().createdByUid &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action 1: Master Admin full management (toggle, revoke device, extend expiry)
-                         isMasterAdmin() ||
-                         // Action 2: Client device redemption / heartbeat binding (strictly bounded)
-                         (
-                           existing().active == true &&
-                           incoming().active == true &&
-                           incoming().maxDevices == existing().maxDevices &&
-                           incoming().durationDays == existing().durationDays &&
-                           incoming().label == existing().label &&
-                           (
-                             !('expiresAtMs' in existing()) ||
-                             existing().expiresAtMs == 0 ||
-                             request.time.toMillis() <= existing().expiresAtMs
-                           ) &&
-                           (
-                             (
-                               ('expiresAtMs' in existing()) &&
-                               existing().expiresAtMs > 0 &&
-                               incoming().expiresAtMs == existing().expiresAtMs
-                             ) ||
-                             (
-                               (!('expiresAtMs' in existing()) || existing().expiresAtMs == 0) &&
-                               ('expiresAtMs' in incoming()) &&
-                               incoming().expiresAtMs > request.time.toMillis() &&
-                               incoming().expiresAtMs <= request.time.toMillis() + existing().durationDays * 86400000 + 300000
-                             )
-                           ) &&
-                           incoming().deviceHashes.hasAll(existing().deviceHashes) &&
-                           incoming().deviceHashes.size() == existing().deviceHashes.size() + 1 &&
-                           incoming().deviceHashes.size() <= existing().maxDevices &&
-                           incoming().usedDeviceCount == incoming().deviceHashes.size() &&
-                           (!('deviceSummaries' in incoming()) || (
-                             incoming().deviceSummaries is list &&
-                             incoming().deviceSummaries.size() <= existing().maxDevices
-                           )) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'deviceHashes', 'deviceSummaries', 'usedDeviceCount',
-                             'expiresAtMs', 'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'updatedAt'
-                           ])
-                         )
-                       );
-      allow delete: if isMasterAdmin() && isValidActivationCodeId(codeId);
+                       incoming().createdAt == existing().createdAt;
     }
 
     match /tamperAlerts/{alertId} {
@@ -795,6 +753,39 @@ service cloud.firestore {
                        ]) &&
                        isValidUserFeedback(incoming());
       allow delete: if isMasterAdmin() && isValidId(feedbackId);
+    }
+
+    // Public-read single endpoint discovery document (Worker base URLs & feature flags only — zero secrets)
+    match /app_config/{configId} {
+      allow get: if configId == 'endpoints';
+      allow list, create, update, delete: if false;
+    }
+
+    // Hardened server-only security & control collections:
+    // Exclusively read/written by the Cloudflare Worker using RS256 Service Account OAuth2 JWT.
+    // All direct client reads/writes are strictly denied to eliminate scraping and bypass vectors.
+    match /activation_codes/{codeId} {
+      allow read, write: if false;
+    }
+
+    match /blocked_entities/{entityId} {
+      allow read, write: if false;
+    }
+
+    match /device_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    match /security_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /admin_settings/{settingId} {
+      allow read, write: if false;
+    }
+
+    match /system_health/{docId} {
+      allow read, write: if false;
     }
   }
 }

@@ -4,7 +4,7 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
+  // Secrets plugin disabled while .env/.env.example are absent (zero runtime secrets needed in APK)
   alias(libs.plugins.google.services)
 }
 
@@ -89,14 +89,7 @@ ksp {
   arg("room.generateKotlin", "true")
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-  ignoreList.add("CLOUDFLARE_WORKER_URL")
-}
+// Secrets Gradle Plugin disabled when .env/.env.example are absent to prevent evaluation failure.
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 

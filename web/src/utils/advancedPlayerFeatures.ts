@@ -237,7 +237,7 @@ export function buildSafeShareUrl(videoIdOrUrl: string, title?: string): {
     ? `https://youtu.be/${raw}`
     : /^https:\/\//i.test(raw)
       ? raw
-      : 'https://trick-a4if.vercel.app';
+      : '';
   const label = title ? `${title.trim()} — TRICK A4IF TUBE` : 'TRICK A4IF TUBE';
   return { url, text: `${label}\n${url}` };
 }

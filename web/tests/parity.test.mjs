@@ -746,7 +746,7 @@ test('Root and web vercel.json bundle version-manifest.json and rewrite all /api
   }
 });
 
-test('versionCheck.ts preserves relative and Vercel /api/download/* proxy URLs and infers platforms accurately', async () => {
+test('versionCheck.ts disables Vercel fallback, trusts Cloudflare Workers /api/download/* proxy URLs, and infers platforms accurately', async () => {
   const {
     sanitizeGitHubUrl,
     parseManifestPayload,
@@ -754,12 +754,13 @@ test('versionCheck.ts preserves relative and Vercel /api/download/* proxy URLs a
     DEFAULT_PUBLIC_API_BASE,
   } = await import('../src/utils/versionCheck.ts');
 
-  assert.equal(DEFAULT_PUBLIC_API_BASE, 'https://trick-a4if.vercel.app');
+  assert.equal(DEFAULT_PUBLIC_API_BASE, '');
   assert.equal(sanitizeGitHubUrl('/api/download/proxy?url=installer%3Aapk'), '/api/download/proxy?url=installer%3Aapk');
   assert.equal(sanitizeGitHubUrl('/api/download/exe-portable'), '/api/download/exe-portable');
+  assert.equal(sanitizeGitHubUrl('https://trick-a4if.vercel.app/api/download/apk'), null);
   assert.equal(
-    sanitizeGitHubUrl('https://trick-a4if.vercel.app/api/download/apk'),
-    'https://trick-a4if.vercel.app/api/download/apk',
+    sanitizeGitHubUrl('https://trick-a4if.example.workers.dev/api/download/apk'),
+    'https://trick-a4if.example.workers.dev/api/download/apk',
   );
   assert.equal(sanitizeGitHubUrl('//evil.example/api/download/apk'), null);
   assert.equal(sanitizeGitHubUrl('/api/download/../secret'), null);
@@ -771,13 +772,13 @@ test('versionCheck.ts preserves relative and Vercel /api/download/* proxy URLs a
       version: '2.1.0',
       versionCode: 5,
       apkUrl: '/api/download/proxy?url=installer%3Aapk',
-      exeUrl: 'https://trick-a4if.vercel.app/api/download/exe',
+      exeUrl: 'https://trick-a4if.example.workers.dev/api/download/exe',
       exePortableUrl: '/api/download/exe-portable',
     },
   });
   assert.ok(parsed);
   assert.equal(parsed.apkUrl, '/api/download/proxy?url=installer%3Aapk');
-  assert.equal(parsed.exeUrl, 'https://trick-a4if.vercel.app/api/download/exe');
+  assert.equal(parsed.exeUrl, 'https://trick-a4if.example.workers.dev/api/download/exe');
   assert.equal(parsed.exePortableUrl, '/api/download/exe-portable');
 
   assert.equal(inferInstallerPlatform('/api/download/exe-portable'), 'exe-portable');
@@ -1037,7 +1038,7 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
   const healthRes = await worker.fetch(healthReq, { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' }, {});
   assert.equal(healthRes.status, 200);
   assert.ok(healthRes.headers.get('X-Edge-Colo'));
-  assert.equal(healthRes.headers.get('X-Worker-Version'), '2.2');
+  assert.equal(healthRes.headers.get('X-Worker-Version'), '3.0.0');
 
   const getHealthRes = await worker.fetch(
     new Request('https://tricka4if-edge.workers.dev/health', { method: 'GET' }),
@@ -1048,7 +1049,7 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
   const getHealthJson = await getHealthRes.json();
   assert.equal(getHealthJson.ok, true);
   assert.equal(getHealthJson.edge, 'cloudflare');
-  assert.equal(getHealthJson.version, '2.2');
+  assert.equal(getHealthJson.version, '3.0.0');
 
   // /api/yt?action=health falls back cleanly on Edge when origin returns 451 DEPLOYMENT_DISABLED
   const origFetch = global.fetch;
@@ -2239,8 +2240,9 @@ test('Smart Sleep Timer (15/30/45/60m, End of Video, +5m) & quick seek polish ha
   assert.ok(webPlayerSrc.includes('web-sleep-timer-panel'));
   assert.ok(webPlayerSrc.includes('web-sleep-end-of-video'));
   assert.ok(webPlayerSrc.includes('web-sleep-extend-5m'));
-  assert.ok(webPlayerSrc.includes('player-seek-back-10'));
-  assert.ok(webPlayerSrc.includes('player-seek-forward-10'));
+  const webOverflowSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerOverflowMenu.tsx'), 'utf8');
+  assert.ok(webOverflowSrc.includes('player-seek-back-10'));
+  assert.ok(webOverflowSrc.includes('player-seek-forward-10'));
   assert.ok(webPlayerSrc.includes('player-hud-toast'));
 });
 
@@ -2299,8 +2301,9 @@ test('Zero-sign-in community fake report relay, Web/Android audio DSP, Android 1
   // 2) Verify Web Noise Filter switch, iframe warning/direct-stream button, and vq=hd1080 removal
   const webPlayerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
   const webDrawerSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'SlideDrawer.tsx'), 'utf8');
-  assert.ok(webPlayerSrc.includes('player-noise-filter-switch'));
-  assert.ok(webPlayerSrc.includes('unlock-direct-stream-dsp-btn'));
+  const webOverflowSrc = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerOverflowMenu.tsx'), 'utf8');
+  assert.ok(webOverflowSrc.includes('player-noise-filter-switch'));
+  assert.ok(webOverflowSrc.includes('unlock-direct-stream-dsp-btn'));
   assert.ok(webDrawerSrc.includes('noiseFilter'));
   assert.ok(!webPlayerSrc.includes('&vq='), 'Deprecated &vq= query param must be removed from Web YouTube embed');
 

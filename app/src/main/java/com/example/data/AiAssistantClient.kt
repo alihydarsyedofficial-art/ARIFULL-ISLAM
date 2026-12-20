@@ -1561,13 +1561,17 @@ class AiAssistantClient(
         systemPrompt: String,
         userContent: String
     ): String {
+        val cloudBase = MediaApiClient.DEFAULT_CLOUD_ORIGIN
+        if (!cloudBase.startsWith("https://")) {
+            throw IllegalStateException("Cloudflare Worker URL is not configured (Vercel fallback disabled).")
+        }
         val payload = JSONObject().apply {
             put("prompt", userContent)
             put("systemPrompt", systemPrompt)
             put("preferredProvider", "auto")
         }
         val req = Request.Builder()
-            .url("https://trick-a4if.vercel.app/api/yt?action=ai_chat")
+            .url("$cloudBase/api/yt?action=ai_chat")
             .header("Accept", "application/json")
             .header("User-Agent", "TrickA4ifTube-Android/2.6")
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -1788,7 +1792,7 @@ class AiAssistantClient(
                 label = "OpenRouter",
                 endpointUrl = "https://openrouter.ai/api/v1/chat/completions",
                 defaultModel = "meta-llama/llama-3.3-70b-instruct:free",
-                sampleHeaders = "HTTP-Referer: https://trick-a4if.vercel.app\nX-Title: TRICK A4IF TUBE"
+                sampleHeaders = "HTTP-Referer: https://tricka4if.tube\nX-Title: TRICK A4IF TUBE"
             ),
             CustomAiEndpointPreset(
                 id = "deepseek",

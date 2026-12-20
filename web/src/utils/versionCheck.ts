@@ -3,7 +3,7 @@ import type { AppUpdateManifest } from '../types';
 export const CURRENT_APP_VERSION = '2.6.0';
 export const CURRENT_VERSION_CODE = 26;
 
-export const DEFAULT_PUBLIC_API_BASE = 'https://trick-a4if.vercel.app';
+export const DEFAULT_PUBLIC_API_BASE = '';
 export const DEFAULT_GITHUB_MANIFEST_URL =
   'https://raw.githubusercontent.com/alihydarsyedofficial-art/TRICK-A4IF/main/version-manifest.json';
 export const DEFAULT_GITHUB_RELEASES_API_URL =
@@ -35,9 +35,7 @@ const TRUSTED_GITHUB_HOSTS = new Set([
   'release-assets.githubusercontent.com',
 ]);
 
-const TRUSTED_PROXY_HOSTS = new Set([
-  'trick-a4if.vercel.app',
-]);
+const TRUSTED_PROXY_HOSTS = new Set<string>([]);
 
 const VERSION_EXTRACT_REGEX = /^[vV]?(\d+(?:\.\d+){1,3})(?:[-+][0-9A-Za-z.-]+)?$/;
 
@@ -109,7 +107,6 @@ export function isTrustedGitHubDownloadUrl(rawUrl: string | null | undefined): b
     }
     if (
       (TRUSTED_PROXY_HOSTS.has(host) ||
-        host.endsWith('.vercel.app') ||
         host.endsWith('.workers.dev') ||
         host.endsWith('.pages.dev')) &&
       parsed.pathname.startsWith('/api/download/')
@@ -478,16 +475,19 @@ async function fetchManifestWithDiagnostics(
 
   const isLoopback = /^https?:\/\//i.test(trimmedBase) && isLocalLoopbackOrigin(trimmedBase);
   if (isLoopback) {
-    // Packaged Electron / localhost has no private GITHUB_TOKEN; prefer deployed Vercel proxy first.
-    pushUniqueProxy(`${DEFAULT_PUBLIC_API_BASE}/api/yt?action=version`);
+    if (DEFAULT_PUBLIC_API_BASE) {
+      pushUniqueProxy(`${DEFAULT_PUBLIC_API_BASE}/api/yt?action=version`);
+    }
     pushUniqueProxy(`${trimmedBase}/api/yt?action=version`);
   } else {
     if (canUseLocalOrSameOrigin) {
       pushUniqueProxy(`${trimmedBase}/api/yt?action=version`);
     }
-    const publicVersionUrl = `${DEFAULT_PUBLIC_API_BASE}/api/yt?action=version`;
-    if (trimmedBase.toLowerCase() !== DEFAULT_PUBLIC_API_BASE.toLowerCase()) {
-      pushUniqueProxy(publicVersionUrl);
+    if (
+      DEFAULT_PUBLIC_API_BASE &&
+      trimmedBase.toLowerCase() !== DEFAULT_PUBLIC_API_BASE.toLowerCase()
+    ) {
+      pushUniqueProxy(`${DEFAULT_PUBLIC_API_BASE}/api/yt?action=version`);
     }
   }
 
@@ -1307,6 +1307,7 @@ export async function checkBuildAvailability(
 
   const primaryResult = await probeSingleOrigin(resolvedBase);
   if (
+    DEFAULT_PUBLIC_API_BASE &&
     !primaryResult.available &&
     !primaryResult.busy &&
     isLocalLoopbackOrigin(resolvedBase) &&
