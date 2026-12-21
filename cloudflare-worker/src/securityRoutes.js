@@ -681,7 +681,9 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
       }
       if (method === 'DELETE') {
         const codeId = String(reqUrl.searchParams.get('code') || '').trim().toUpperCase();
-        if (!codeId) return errorResponse('MISSING_CODE', 'code query param required.', 400, allowedOrigin);
+        if (!/^[A-Z0-9-]{4,64}$/.test(codeId)) {
+          return errorResponse('INVALID_CODE', 'Valid activation code query param required.', 400, allowedOrigin);
+        }
         await fsDeleteDoc(env, 'activation_codes', codeId);
         return jsonResponse({ ok: true, deleted: codeId }, 200, allowedOrigin);
       }
@@ -721,6 +723,9 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
         const body = (await readJsonBody(request)) || {};
         const action = String(body.action || '').trim().toLowerCase();
         const entityKey = String(body.entityKey || '').trim().slice(0, 80);
+        if (!/^[a-zA-Z0-9_-]{3,80}$/.test(entityKey)) {
+          return errorResponse('INVALID_ENTITY', 'Provide a valid entityKey.', 400, allowedOrigin);
+        }
         if (action === 'unblock' && entityKey) {
           await fsDeleteDoc(env, 'blocked_entities', entityKey);
           const attemptDoc = await fsGetDoc(env, 'device_attempts', entityKey);
@@ -756,7 +761,9 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
       }
       if (method === 'DELETE') {
         const entityKey = String(reqUrl.searchParams.get('entityKey') || '').trim();
-        if (!entityKey) return errorResponse('MISSING_ENTITY', 'entityKey required.', 400, allowedOrigin);
+        if (!/^[a-zA-Z0-9_-]{3,80}$/.test(entityKey)) {
+          return errorResponse('INVALID_ENTITY', 'Valid entityKey required.', 400, allowedOrigin);
+        }
         await fsDeleteDoc(env, 'blocked_entities', entityKey);
         return jsonResponse({ ok: true, deleted: entityKey }, 200, allowedOrigin);
       }

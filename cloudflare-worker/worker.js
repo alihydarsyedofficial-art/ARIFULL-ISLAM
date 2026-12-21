@@ -103,7 +103,6 @@ const CACHEABLE_JSON_ACTIONS = new Set([
   'related',
   'suggest',
   'captions',
-  'sponsors',
   'version',
 ]);
 
@@ -115,7 +114,7 @@ const STATIC_ALLOWED_ORIGIN_HOSTS = new Set([
 function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost = '') {
   const origin = String(rawOrigin || '').trim();
   if (!origin) return '';
-  if (origin === 'null' || origin.startsWith('file://') || origin.startsWith('capacitor://') || origin.startsWith('app://')) {
+  if (origin.startsWith('file://') || origin.startsWith('capacitor://') || origin.startsWith('app://')) {
     return origin;
   }
   const extraSet = new Set(
@@ -142,6 +141,8 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
 
 function corsHeaders(extra = {}, allowedOrigin = '') {
   const base = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Range, Accept, Authorization, X-Device-Id, X-App-Platform',
     'Access-Control-Expose-Headers':

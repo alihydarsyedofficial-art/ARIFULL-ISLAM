@@ -1,5 +1,7 @@
 package com.example.firebase
 
+import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -27,6 +29,12 @@ object CloudUserSyncRepository {
 
     private const val COLLECTION_USERS = "user_sync_profiles"
 
+    private fun resolveDb(): FirebaseFirestore {
+        val ctx = FirebaseApp.getInstance().applicationContext
+        val dbId = ctx.getString(R.string.firestore_database_id).trim()
+        return FirebaseFirestore.getInstance(dbId)
+    }
+
     suspend fun pushSnapshot(
         lastVideoId: String,
         lastPositionSec: Int,
@@ -53,7 +61,7 @@ object CloudUserSyncRepository {
             "updatedAtMs" to now
         )
         runCatching {
-            FirebaseFirestore.getInstance()
+            resolveDb()
                 .collection(COLLECTION_USERS)
                 .document(user.uid)
                 .set(data, SetOptions.merge())
@@ -84,7 +92,7 @@ object CloudUserSyncRepository {
                 message = "Sign in with Google to restore cloud state"
             )
         runCatching {
-            val snap = FirebaseFirestore.getInstance()
+            val snap = resolveDb()
                 .collection(COLLECTION_USERS)
                 .document(user.uid)
                 .get()

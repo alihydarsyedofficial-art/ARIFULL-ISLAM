@@ -730,7 +730,7 @@ test('Root and worker wrangler.toml configs stay synced for Cloudflare Workers d
   ]) {
     assert.ok(cfg.includes('name = "trick-a4if"'), `${label} must target worker trick-a4if`);
     assert.ok(cfg.includes('FIRESTORE_DB_ID = "ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2"'), `${label} must keep FIRESTORE_DB_ID synced`);
-    assert.ok(cfg.includes('FIREBASE_PROJECT_ID = "gen-lang-client-0516833605"'), `${label} must keep FIREBASE_PROJECT_ID synced`);
+    assert.ok(cfg.includes('FIREBASE_PROJECT_ID = "ai-studio-applet-webapp-a0b41"'), `${label} must keep FIREBASE_PROJECT_ID synced`);
   }
   assert.ok(rootWrangler.includes('not_found_handling = "single-page-application"'));
 });
