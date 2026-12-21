@@ -2135,29 +2135,17 @@ fun PlayerStage(
 
                     if (!isInPipMode) {
                         val badgeLabel = when {
-                            safety.faceBlurMode == FaceBlurMode.FULL_BLUR -> "Full Blur ON"
+                            safety.faceBlurMode == FaceBlurMode.FULL_BLUR -> "Full Blur"
                             !isDirectVideoReady && latestIsDirectStreamLoading ->
-                                "AI ${safety.faceBlurMode.label} • Loading direct scan…"
+                                "${safety.faceBlurMode.label} • Loading…"
                             !isDirectVideoReady && directStreamFailed ->
-                                "AI ${safety.faceBlurMode.label} • Direct scan failed (Tap to retry)"
+                                "${safety.faceBlurMode.label} • Retry"
                             !isDirectVideoReady && currentMedia.source == MediaSource.YOUTUBE ->
-                                "AI ${safety.faceBlurMode.label} • Tap for Direct Scan"
-                            !isDirectVideoReady -> "AI ${safety.faceBlurMode.label} • Preparing…"
-                            safety.faceBlurMode == FaceBlurMode.MEN_FACES -> when {
-                                activeMasks.isNotEmpty() ->
-                                    "AI Men Blur • ${activeMasks.size}M masked (${womenCount}W clear)"
-                                womenCount > 0 -> "AI Men Blur • 0M (${womenCount}W clear)"
-                                else -> "AI Men Blur • Scanning"
-                            }
-                            safety.faceBlurMode == FaceBlurMode.WOMEN_FACES -> when {
-                                activeMasks.isNotEmpty() ->
-                                    "AI Women Blur • ${activeMasks.size}W masked (${menCount}M clear)"
-                                menCount > 0 -> "AI Women Blur • 0W (${menCount}M clear)"
-                                else -> "AI Women Blur • Scanning"
-                            }
+                                "${safety.faceBlurMode.label} • Tap to scan"
+                            !isDirectVideoReady -> "${safety.faceBlurMode.label} • Preparing…"
                             activeMasks.isNotEmpty() ->
-                                "AI All Faces • ${activeMasks.size} masked (${menCount}M / ${womenCount}W)"
-                            else -> "AI All Faces • Scanning"
+                                "${safety.faceBlurMode.label} • ${activeMasks.size}"
+                            else -> "${safety.faceBlurMode.label} • Scanning"
                         }
                         Surface(
                             color = Color(0xCC111522),
@@ -2917,7 +2905,7 @@ fun PlayerStage(
                                     value = relayUrlDraft,
                                     onValueChange = { relayUrlDraft = it },
                                     singleLine = true,
-                                    placeholder = { Text("https://trick-a4if-edge.yourname.workers.dev") },
+                                    placeholder = { Text("Worker URL (https://...)") },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("quick_relay_url_input")

@@ -199,7 +199,7 @@ fun AdminAccessSecuritySection(
         OutlinedTextField(
             value = manualTargetInput,
             onValueChange = { manualTargetInput = it },
-            label = { Text(if (manualBanType == "IP") "Target IP (e.g. 103.45.12.8)" else "Target Device ID") },
+            label = { Text(if (manualBanType == "IP") "Target IP" else "Target Device ID") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()

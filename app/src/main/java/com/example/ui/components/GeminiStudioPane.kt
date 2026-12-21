@@ -1189,7 +1189,7 @@ private fun LyriaMusicSection(
                         onValueChange = { musicPrompt = it },
                         label = { Text("Describe the music track") },
                         placeholder = {
-                            Text("e.g. Warm sunset acoustic guitar with soft rain and mellow bass")
+                            Text("Describe mood, instruments, or tempo")
                         },
                         minLines = 2,
                         maxLines = 4,

@@ -9,7 +9,7 @@ import {
   Loader2,
   RefreshCw,
   Scissors,
-  Sparkles,
+  ShieldCheck,
   Tag,
   X,
 } from 'lucide-react';
@@ -503,7 +503,7 @@ export const CommunityFakeReportModal: React.FC<CommunityFakeReportModalProps> =
                 <label htmlFor="fake-report-note">
                   {isBn
                     ? 'অতিরিক্ত নোট (ঐচ্ছিক — যেমন আসল মুভির নাম)'
-                    : 'Optional note (e.g. actual movie inside)'}
+                    : 'Optional note'}
                 </label>
                 <span>{note.length}/300</span>
               </div>
@@ -514,8 +514,8 @@ export const CommunityFakeReportModal: React.FC<CommunityFakeReportModalProps> =
                 rows={2}
                 placeholder={
                   isBn
-                    ? 'যেমন: থাম্বনেইলে পুষ্পা ২ দেওয়া কিন্তু ভেতরে পুরোনো অন্য মুভি...'
-                    : 'e.g. Thumbnail shows Pushpa 2 but video plays a 2016 movie...'
+                    ? 'কী সমস্যা বা ভুয়া বিষয় চোখে পড়েছে লিখুন…'
+                    : 'Describe what looks fake or mismatched…'
                 }
                 style={{
                   width: '100%',
@@ -549,7 +549,7 @@ export const CommunityFakeReportModal: React.FC<CommunityFakeReportModalProps> =
                 onChange={(e) => setRunReAudit(e.target.checked)}
                 style={{ accentColor: '#ef4444', width: 16, height: 16 }}
               />
-              <Sparkles size={13} style={{ color: '#38bdf8', flexShrink: 0 }} />
+              <ShieldCheck size={13} style={{ color: '#38bdf8', flexShrink: 0 }} />
               <span>
                 {isBn
                   ? 'রিপোর্টের পর সাথে সাথে নতুন AI ফরেনসিক রি-অডিট চালান'

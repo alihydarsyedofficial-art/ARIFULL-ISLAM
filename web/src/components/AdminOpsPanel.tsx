@@ -1172,7 +1172,7 @@ export const AdminBackupsPanel: React.FC<AdminBackupsPanelProps> = ({
             type="text"
             value={label}
             onChange={(e) => setLabel(e.target.value.slice(0, 120))}
-            placeholder="Snapshot label (e.g. Pre-Release v2.6)…"
+            placeholder="Snapshot label"
             className="input-dark"
             style={{ flex: 1, minWidth: 180, fontSize: 12 }}
           />

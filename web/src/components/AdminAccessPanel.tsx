@@ -196,7 +196,7 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
         </div>
         <input
           className="field"
-          placeholder={banType === 'IP' ? 'Target IP (e.g. 103.45.12.8)' : 'Target Device ID'}
+          placeholder={banType === 'IP' ? 'Target IP' : 'Target Device ID'}
           value={banTarget}
           onChange={(e) => setBanTarget(e.target.value)}
         />

@@ -3,10 +3,11 @@ import {
   Activity,
   Bot,
   CheckCircle2,
+  Cpu,
   KeyRound,
   Send,
   ShieldAlert,
-  Sparkles,
+  Sliders,
   Wand2,
   Filter,
 } from 'lucide-react';
@@ -308,7 +309,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={16} color="#C084FC" />
+            <Cpu size={16} color="#C084FC" />
             <strong style={{ fontSize: 13 }}>
               TRICK A4IF Managed AI Engine (Gemini 2.5 + Multi-Provider Failover)
             </strong>
@@ -429,7 +430,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <strong style={{ fontSize: 13, color: '#D8B4FE', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Sparkles size={15} /> Daily Free AI Chat Limit (Per User)
+            <Sliders size={15} /> Daily Free AI Chat Limit (Per User)
           </strong>
           <span
             className="card-meta"
@@ -504,7 +505,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
           maxLength={3000}
           value={trainingDraft}
           onChange={(e) => setTrainingDraft(e.target.value.slice(0, 3000))}
-          placeholder="Example: Always greet users warmly as TRICK A4IF TUBE Assistant. Mention that MP3 background audio and Verified Only filter are available in the top bar. Official support channel: TRICK A4IF CYBER TEAM."
+          placeholder="Custom assistant instructions"
           style={{ fontSize: 12, resize: 'vertical', lineHeight: 1.45 }}
         />
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -627,7 +628,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
             className="input-dark"
             value={writerTopic}
             onChange={(e) => setWriterTopic(e.target.value.slice(0, 180))}
-            placeholder="Topic (e.g. Eid release, faster MP3)…"
+            placeholder="Topic"
             style={{ fontSize: 11 }}
           />
           <div style={{ display: 'flex', gap: 6 }}>
@@ -672,7 +673,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
             className="input-dark"
             value={ruleGoal}
             onChange={(e) => setRuleGoal(e.target.value.slice(0, 180))}
-            placeholder="Feed rule goal (e.g. fresh Bangla natok, zero spam)…"
+            placeholder="Feed rule goal"
             style={{ fontSize: 11 }}
           />
           <button

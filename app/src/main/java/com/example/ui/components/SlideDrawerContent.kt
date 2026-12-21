@@ -62,7 +62,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,7 +114,6 @@ import com.example.model.DrawerTab
 import com.example.model.DubVoiceGender
 import com.example.model.DurationFilter
 import com.example.model.EqPreset
-import com.example.model.FaceBlurMode
 import com.example.model.MediaItem
 import com.example.model.SafetySettings
 import com.example.model.SearchSortOption
@@ -741,7 +740,7 @@ private fun ZonesDrawerTab(
                 onChangeCustomTopicLock(it)
             },
             label = { Text("Custom Artist / Topic Lock") },
-            placeholder = { Text("e.g. B Praak, Waz, Natok") },
+            placeholder = { Text("Artist or topic lock") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1463,37 +1462,6 @@ private fun SafetyControlsDrawerTab(
         }
     }
 
-    val faceBlurCard: @Composable () -> Unit = {
-        ControlPanelSectionCard(
-            title = "Auto Face Blur",
-            icon = Icons.Filled.VisibilityOff
-        ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    FaceBlurMode.OFF to "Off",
-                    FaceBlurMode.WOMEN_FACES to "Blur Women",
-                    FaceBlurMode.MEN_FACES to "Blur Men"
-                ).forEach { (mode, label) ->
-                    FilterChip(
-                        selected = safety.faceBlurMode == mode,
-                        onClick = { onUpdateSafety { it.copy(faceBlurMode = mode) } },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("drawer_face_blur_${mode.name.lowercase()}")
-                    )
-                }
-            }
-        }
-    }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTwoColumn = maxWidth >= 700.dp
         Column(
@@ -1520,14 +1488,12 @@ private fun SafetyControlsDrawerTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         safetyShieldsCard()
-                        faceBlurCard()
                     }
                 }
             } else {
                 filtersAndRegionCard()
                 safetyShieldsCard()
                 parentalPinCard()
-                faceBlurCard()
             }
 
             Spacer(Modifier.height(24.dp))

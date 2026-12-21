@@ -804,7 +804,7 @@ fun AdminFreeAiSupportSection(
                     value = draft.customAiTrainingNotes,
                     onValueChange = { onUpdateTrainingNotes(it.take(3000)) },
                     label = { Text("Custom AI Training Instructions & Knowledge") },
-                    placeholder = { Text("e.g. Always greet users warmly as TRICK A4IF Tube Pro. Recommend verified Bangla natok channels like CMV, Eagle Music, and Chorki…") },
+                    placeholder = { Text("Custom assistant instructions") },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier
@@ -1299,7 +1299,7 @@ fun AdminBackupsSection(
                 OutlinedTextField(
                     value = snapshotLabel,
                     onValueChange = { snapshotLabel = it },
-                    label = { Text("Snapshot Label (e.g. Before v2.6 Rollout)") },
+                    label = { Text("Snapshot label") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

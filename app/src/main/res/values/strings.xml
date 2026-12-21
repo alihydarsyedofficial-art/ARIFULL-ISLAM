@@ -88,13 +88,13 @@
     <string name="drawer_cf_subtitle">Host &amp; stream at 0ms from your own Cloudflare Worker URL</string>
     <string name="drawer_cf_connected">Connected</string>
     <string name="drawer_cf_not_set">Optional</string>
-    <string name="drawer_cf_url_placeholder">https://trick-a4if.your-name.workers.dev</string>
+    <string name="drawer_cf_url_placeholder">Worker URL (https://...)</string>
     <string name="drawer_cf_connect_btn">Connect</string>
     <string name="drawer_cf_test_btn">Test Speed</string>
     <string name="drawer_cf_clear_btn">Disconnect</string>
     <string name="drawer_cf_deploy_btn">Host on Cloudflare</string>
     <string name="drawer_cf_saved_ok">Connected! Verifying Cloudflare Edge connection…</string>
-    <string name="drawer_cf_invalid_url">Enter a valid public Cloudflare Worker URL (e.g. trick-a4if.your-name.workers.dev).</string>
+    <string name="drawer_cf_invalid_url">Enter a valid public Cloudflare Worker URL.</string>
     <string name="drawer_cf_checking_health">Verifying /health connection…</string>
     <string name="drawer_cf_health_unverified">Configured • Tap Test Speed to verify health</string>
     <string name="drawer_cf_health_unconfigured">Not configured • Direct origin active</string>

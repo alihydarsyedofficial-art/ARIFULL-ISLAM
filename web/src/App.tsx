@@ -45,7 +45,6 @@ import {
   SkipForward,
   Sliders,
   Smartphone,
-  Sparkles,
   Square,
   Star,
   Trash2,
@@ -595,7 +594,7 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
             onAskAi(item);
           }}
         >
-          <Sparkles size={14} /> Ask AI About This Video
+          <Bot size={14} /> Ask AI About This Video
         </button>
       )}
       {onShare && (
@@ -8267,20 +8266,17 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    className="search-inline-btn"
-                    style={
-                      isVoiceListening
-                        ? { background: '#ef4444', color: '#fff' }
-                        : undefined
-                    }
+                    type="button"
+                    className={`search-inline-btn mic-btn ${isVoiceListening ? 'listening' : ''}`}
                     onClick={startVoiceSearch}
                     aria-label={isVoiceListening ? 'Stop voice search' : 'Voice search'}
                     title={isVoiceListening ? 'Listening… tap to stop' : 'Voice Search (Auto Spell Fix)'}
                   >
-                    {isVoiceListening ? <MicOff size={15} /> : <Mic size={15} />}
+                    {isVoiceListening ? <MicOff size={16} /> : <Mic size={16} />}
                   </button>
                   <button
-                    className="search-inline-btn"
+                    type="button"
+                    className="search-inline-btn submit-btn"
                     onClick={() => {
                       setSearchBoxFocused(false);
                       void runSearch();
@@ -8288,7 +8284,7 @@ export default function App() {
                     aria-label="Search videos"
                     title="Search"
                   >
-                    <Search size={15} />
+                    <Search size={16} />
                   </button>
                 </div>
 
@@ -8375,6 +8371,24 @@ export default function App() {
           ) : (
             <div style={{ flex: 1 }} />
           )}
+          {activeTab === 'EXPLORE' && adminConfig.features.zones && (
+            <button
+              type="button"
+              className="icon-btn topbar-refresh-btn"
+              disabled={isLoadingFeed}
+              title="Refresh feed"
+              aria-label="Refresh feed"
+              onClick={() => {
+                if (isSearchActive && submittedSearchQuery) {
+                  void runSearch(submittedSearchQuery);
+                } else {
+                  void loadZoneFeed(activeZoneId, undefined, { forceFresh: true });
+                }
+              }}
+            >
+              <RefreshCw size={16} />
+            </button>
+          )}
           {adminConfig.features.aiAssistant && (
             <button
               type="button"
@@ -8385,7 +8399,7 @@ export default function App() {
               title="Full-Screen AI Bot Studio (Photo • Video • Unlimited)"
               aria-label="Open Full-Screen AI Bot Studio"
             >
-              <Sparkles size={16} />
+              <Bot size={17} />
             </button>
           )}
         </div>
@@ -8788,26 +8802,6 @@ export default function App() {
 
         {activeTab === 'EXPLORE' && (
           <>
-            {adminConfig.features.zones && (
-              <div className="feed-controls-bar" style={{ justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  className="mini-btn"
-                  disabled={isLoadingFeed}
-                  title="Fetch fresh latest YouTube videos"
-                  onClick={() => {
-                    if (isSearchActive && submittedSearchQuery) {
-                      void runSearch(submittedSearchQuery);
-                    } else {
-                      void loadZoneFeed(activeZoneId, undefined, { forceFresh: true });
-                    }
-                  }}
-                >
-                  <RefreshCw size={13} /> Fresh Feed
-                </button>
-              </div>
-            )}
-
             {(safety.subscribedChannels || []).length > 0 && (
               <div
                 data-testid="subscribed-channels-strip"
@@ -9165,7 +9159,7 @@ export default function App() {
                     })();
                   }}
                 >
-                  <Sparkles size={13} /> AI Verify Top
+                  <ShieldCheck size={13} /> AI Verify Top
                 </button>
               </div>
             </div>
@@ -10767,7 +10761,7 @@ export default function App() {
                     <input
                       className="field"
                       value={adminConfig.defaultZoneId}
-                      placeholder="Default Startup Zone ID (e.g. explore, movie_zone)"
+                      placeholder="Default Startup Zone ID"
                       onChange={(e) =>
                         updateAdminConfig((prev) => ({ ...prev, defaultZoneId: e.target.value }))
                       }

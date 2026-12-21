@@ -248,7 +248,7 @@ fun SupportFeedbackDrawerTab(
                         statusText = null
                     },
                     label = { Text("Write feedback, bug report, or request") },
-                    placeholder = { Text("Example: Video buffering slow or need feature…") },
+                    placeholder = { Text("Describe your issue or request…") },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier

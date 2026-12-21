@@ -979,7 +979,7 @@ fun HiddenAdminControllerDialog(
                                         OutlinedTextField(
                                             value = draft.accentColorHex,
                                             onValueChange = { draft = draft.copy(accentColorHex = it) },
-                                            label = { Text("Custom Accent Hex (e.g. #FF2E55, blank = default)") },
+                                            label = { Text("Custom Accent Hex (blank = default)") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1019,7 +1019,7 @@ fun HiddenAdminControllerDialog(
                                             value = draft.supportEmail,
                                             onValueChange = { draft = draft.copy(supportEmail = it.take(160)) },
                                             label = { Text("Support Email") },
-                                            placeholder = { Text("support@yourdomain.com") },
+                                            placeholder = { Text("Support email") },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1029,7 +1029,7 @@ fun HiddenAdminControllerDialog(
                                             value = draft.supportWhatsapp,
                                             onValueChange = { draft = draft.copy(supportWhatsapp = it.take(40)) },
                                             label = { Text("WhatsApp Number (with country code)") },
-                                            placeholder = { Text("+8801XXXXXXXXX") },
+                                            placeholder = { Text("WhatsApp number") },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1039,7 +1039,7 @@ fun HiddenAdminControllerDialog(
                                             value = draft.supportPhone,
                                             onValueChange = { draft = draft.copy(supportPhone = it.take(40)) },
                                             label = { Text("Support Phone Number") },
-                                            placeholder = { Text("+8801XXXXXXXXX") },
+                                            placeholder = { Text("Telegram / Phone") },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1118,7 +1118,7 @@ fun HiddenAdminControllerDialog(
                                         OutlinedTextField(
                                             value = draft.defaultZoneId,
                                             onValueChange = { draft = draft.copy(defaultZoneId = it) },
-                                            label = { Text("Default Startup Zone ID (e.g. explore, movie_zone)") },
+                                            label = { Text("Default Startup Zone ID") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )

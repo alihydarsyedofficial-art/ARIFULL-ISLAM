@@ -1,9 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Compass,
   Download,
-  EyeOff,
   Filter,
   Globe,
   ListVideo,
@@ -31,7 +29,6 @@ import type {
   DubVoiceGender,
   DurationFilter,
   EqPreset,
-  FaceBlurMode,
   MediaItem,
   PlaylistModel,
   SafetySettings,
@@ -40,11 +37,6 @@ import type {
 } from '../types';
 import { resolveActiveLogoSrc, type FirebaseAdminConfig } from '../utils/firebaseAdmin';
 import { CountryRegionSelector } from './CountryRegionSelector';
-import {
-  faceBlurFromGenderToggles,
-  isMenBlurEnabled,
-  isWomenBlurEnabled,
-} from '../utils/faceBlurEngine';
 import {
   ZONES,
   hashPin,
@@ -222,15 +214,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
         <div className="control-panel-inner">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={onClose}
-                aria-label="Back"
-                title="Back"
-              >
-                <ArrowLeft size={16} />
-              </button>
               {activeLogoSrc && (
                 <img
                   src={activeLogoSrc}
@@ -356,7 +339,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
             )}
             <input
               className="field"
-              placeholder="Custom Artist / Topic Lock (e.g. B Praak, Waz, Natok)"
+              placeholder="Artist or topic lock"
               value={customTopicLock}
               onChange={(e) => onChangeTopicLock(e.target.value)}
             />
@@ -712,32 +695,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 </button>
               </div>
               {pinMsg && <div className="card-meta">{pinMsg}</div>}
-            </section>
-
-            <section className="control-panel-section-card">
-              <div className="control-panel-section-header">
-                <div className="control-panel-section-title">
-                  <EyeOff size={15} style={{ color: 'var(--secondary)' }} />
-                  <span>Auto Face Blur</span>
-                </div>
-              </div>
-              <div className="chip-row">
-                {(
-                  [
-                    ['OFF', 'Off'],
-                    ['WOMEN_FACES', 'Blur Women'],
-                    ['MEN_FACES', 'Blur Men'],
-                  ] as [FaceBlurMode, string][]
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    className={`chip ${safety.faceBlurMode === mode ? 'secondary-selected' : ''}`}
-                    onClick={() => onUpdateSafety((s) => ({ ...s, faceBlurMode: mode }))}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
             </section>
           </div>
         )}

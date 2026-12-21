@@ -440,7 +440,7 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             Active Cloudflare Worker URL (synced to Web / EXE / APK)
-            <input value={settings.activeWorkerUrl} onChange={(e) => setSettings({ ...settings, activeWorkerUrl: e.target.value })} placeholder="https://trick-a4if.<account>.workers.dev" style={{ padding: 7 }} />
+            <input value={settings.activeWorkerUrl} onChange={(e) => setSettings({ ...settings, activeWorkerUrl: e.target.value })} placeholder="Worker URL (https://...)" style={{ padding: 7 }} />
           </label>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -461,7 +461,7 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             Admin IP Allowlist (comma-separated, never blocked by VPN guard)
-            <input value={allowlistDraft} onChange={(e) => setAllowlistDraft(e.target.value)} placeholder="203.0.113.10, 198.51.100.4" style={{ padding: 7 }} />
+            <input value={allowlistDraft} onChange={(e) => setAllowlistDraft(e.target.value)} placeholder="Comma-separated IPs" style={{ padding: 7 }} />
           </label>
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={settings.cutoverCompleted} onChange={(e) => setSettings({ ...settings, cutoverCompleted: e.target.checked })} />

@@ -9,6 +9,7 @@ import {
   Download,
   EyeOff,
   FastForward,
+  FileText,
   Film,
   Headphones,
   Languages,
@@ -23,7 +24,6 @@ import {
   RotateCw,
   Share2,
   SkipForward,
-  Sparkles,
   Subtitles,
   Volume2,
   VolumeX,
@@ -2030,11 +2030,9 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   <EyeOff size={12} />{' '}
                   {safety.faceBlurMode === 'FULL_BLUR'
                     ? 'Full Blur'
-                    : isYouTube
-                      ? blurLabel
-                      : blurredFaceCount > 0
-                        ? `${blurLabel} • ${blurredFaceCount} masked`
-                        : `${blurLabel} • Active`}
+                    : blurredFaceCount > 0
+                      ? `${blurLabel} • ${blurredFaceCount}`
+                      : blurLabel}
                 </div>
               )}
             </>
@@ -2407,7 +2405,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                         position: 'absolute',
                         bottom: '115%',
                         left: 0,
-                        minWidth: 256,
+                        width: 'min(264px, calc(100vw - 24px))',
+                        minWidth: 0,
                         background: 'var(--surface)',
                         border: '1px solid var(--border)',
                         borderRadius: 14,
@@ -2776,7 +2775,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 }}
                 style={{ border: 'none', background: 'transparent', padding: 0, fontWeight: 700, color: 'var(--secondary)' }}
               >
-                <Sparkles size={14} /> {t(language, 'summarizerTitle')}
+                <FileText size={14} /> {t(language, 'summarizerTitle')}
                 {showSummarizer ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               </button>
               <button
@@ -2785,7 +2784,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 disabled={summaryBusy}
                 onClick={() => void handleSummarizeVideo()}
               >
-                <Sparkles size={12} />{' '}
                 {summaryBusy ? t(language, 'summarizingButton') : t(language, 'summarizeButton')}
               </button>
             </div>

@@ -4,6 +4,7 @@ import {
   Cloud,
   EyeOff,
   FastForward,
+  FileText,
   Headphones,
   Languages,
   Lock,
@@ -14,7 +15,6 @@ import {
   Repeat,
   Rewind,
   Sliders,
-  Sparkles,
   Subtitles,
   Sun,
   Volume2,
@@ -274,7 +274,8 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             position: 'absolute',
             top: '110%',
             right: 0,
-            minWidth: 220,
+            minWidth: 200,
+            maxWidth: 'calc(100vw - 24px)',
             background: '#111421',
             border: '1px solid #2b324a',
             borderRadius: 12,
@@ -327,7 +328,7 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             position: 'absolute',
             top: '110%',
             right: 0,
-            width: 240,
+            width: 'min(240px, calc(100vw - 24px))',
             background: '#111421',
             border: '1px solid #2b324a',
             borderRadius: 12,
@@ -414,8 +415,8 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             position: 'absolute',
             top: '110%',
             right: 0,
-            width: 248,
-            maxHeight: 380,
+            width: 'min(248px, calc(100vw - 24px))',
+            maxHeight: 'min(340px, 60vh)',
             overflowY: 'auto',
             background: '#111421',
             border: '1px solid #2b324a',
@@ -619,39 +620,44 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             </button>
           )}
 
-          {/* Face Blur (Off / Blur Women / Blur Men) */}
+          {/* Face Blur (single consolidated control) */}
           {!isMp3Mode && (onToggleWomenFaceBlur || onToggleMenFaceBlur) && (
-            <div style={{ display: 'flex', gap: 4 }}>
-              {onSetBlurOff && (
-                <button
-                  type="button"
-                  className={`icon-btn ${faceBlurMode === 'OFF' ? 'primary' : ''}`}
-                  style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
-                  onClick={() => onSetBlurOff()}
-                >
-                  Off
-                </button>
-              )}
-              {onToggleWomenFaceBlur && (
-                <button
-                  type="button"
-                  className={`icon-btn ${womenBlurOn ? 'primary' : ''}`}
-                  style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
-                  onClick={() => onToggleWomenFaceBlur()}
-                >
-                  <EyeOff size={13} /> Women
-                </button>
-              )}
-              {onToggleMenFaceBlur && (
-                <button
-                  type="button"
-                  className={`icon-btn ${menBlurOn ? 'primary' : ''}`}
-                  style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
-                  onClick={() => onToggleMenFaceBlur()}
-                >
-                  <EyeOff size={13} /> Men
-                </button>
-              )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 2 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#9aa2bf', padding: '0 4px' }}>
+                Face Blur
+              </div>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {onSetBlurOff && (
+                  <button
+                    type="button"
+                    className={`icon-btn ${faceBlurMode === 'OFF' ? 'primary' : ''}`}
+                    style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
+                    onClick={() => onSetBlurOff()}
+                  >
+                    Off
+                  </button>
+                )}
+                {onToggleWomenFaceBlur && (
+                  <button
+                    type="button"
+                    className={`icon-btn ${womenBlurOn ? 'primary' : ''}`}
+                    style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
+                    onClick={() => onToggleWomenFaceBlur()}
+                  >
+                    <EyeOff size={13} /> Women
+                  </button>
+                )}
+                {onToggleMenFaceBlur && (
+                  <button
+                    type="button"
+                    className={`icon-btn ${menBlurOn ? 'primary' : ''}`}
+                    style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
+                    onClick={() => onToggleMenFaceBlur()}
+                  >
+                    <EyeOff size={13} /> Men
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -729,12 +735,12 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
                 setOpen(false);
               }}
             >
-              <Sparkles size={14} /> Video Summary
+              <FileText size={14} /> Video Summary
             </button>
           )}
 
-          {/* Refresh Stream */}
-          {!isMp3Mode && onRefreshPlayback && (
+          {/* Refresh Stream (skip when Unlock EQ & Blur above already invokes onRefreshPlayback) */}
+          {!isMp3Mode && onRefreshPlayback && !(isYouTube && needsDirectStreamUnlock) && (
             <button
               type="button"
               className="icon-btn"

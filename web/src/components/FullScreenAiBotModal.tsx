@@ -14,7 +14,6 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -698,7 +697,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             <ArrowLeft size={18} />
           </button>
           <div className="fullscreen-ai-avatar" aria-hidden="true">
-            <Sparkles size={18} />
+            <Bot size={18} />
           </div>
           <div style={{ minWidth: 0 }}>
             <div className="fullscreen-ai-heading">
@@ -819,7 +818,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               className="field"
-              placeholder="Teach AI something about you (e.g. I love Bangla thriller movies & short answers)..."
+              placeholder="Save a preference or note"
               value={customFactDraft}
               onChange={(e) => setCustomFactDraft(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleAddMemoryFact()}

@@ -212,7 +212,7 @@ fun AdminActivationSection(
                     value = labelInput,
                     onValueChange = { labelInput = it.take(100) },
                     label = { Text("Customer / Label") },
-                    placeholder = { Text("e.g. Rahim VIP License") },
+                    placeholder = { Text("License label") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()

@@ -1407,7 +1407,7 @@ internal fun AiSelfTrainingMemoryCard(
                 OutlinedTextField(
                     value = customNote,
                     onValueChange = { customNote = it },
-                    placeholder = { Text("Teach AI a preference (e.g. Bangla action movies)", maxLines = 1) },
+                    placeholder = { Text("Save a preference or note", maxLines = 1) },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)

@@ -382,7 +382,7 @@ fun ActivationGateScreen(
                                 localError = null
                             },
                             label = { Text("Your Nickname") },
-                            placeholder = { Text("e.g. Arif") },
+                            placeholder = { Text("Your name") },
                             leadingIcon = {
                                 Icon(Icons.Filled.Person, contentDescription = null)
                             },
