@@ -331,7 +331,7 @@ test('resolveFinalDownloadMetadata resolves M4A vs MP3 mismatches, compatible ft
   );
 });
 
-test('Electron local proxy CORS, /api/download/proxy routing, preload.js, and web/vercel.json stay in parity', () => {
+test('Electron local proxy CORS, /api/download/proxy routing, preload.js, and Cloudflare wrangler.toml stay in parity', () => {
   const electronMain = fs.readFileSync(path.join(repoRoot, 'web', 'electron', 'main.js'), 'utf8');
   assert.ok(electronMain.includes('X-Resolved-Media-Mime'));
   assert.ok(electronMain.includes('X-Upstream-Content-Type'));
@@ -348,11 +348,11 @@ test('Electron local proxy CORS, /api/download/proxy routing, preload.js, and we
   assert.ok(electronPreload.includes('downloadChunkedMedia'));
   assert.ok(electronPreload.includes('onDownloadProgress'));
 
-  const webVercel = JSON.parse(fs.readFileSync(path.join(repoRoot, 'web', 'vercel.json'), 'utf8'));
-  const hasProxyRewrite = (webVercel.rewrites || []).some(
-    (r) => r.source === '/api/download/proxy' && r.destination === '/api/download',
-  );
-  assert.equal(hasProxyRewrite, true, 'web/vercel.json must rewrite /api/download/proxy to /api/download');
+  const rootWrangler = fs.readFileSync(path.join(repoRoot, 'wrangler.toml'), 'utf8');
+  assert.ok(rootWrangler.includes('run_worker_first = ["/api/*", "/health"]'), 'wrangler.toml must route /api/* and /health through Worker first');
+  assert.ok(rootWrangler.includes('main = "cloudflare-worker/worker.js"'));
+  assert.equal(fs.existsSync(path.join(repoRoot, 'vercel.json')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'vercel.json')), false);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'public', 'assets', 'aistudio')), false);
 });
 
@@ -720,30 +720,19 @@ test('api/yt.js unified health payload, Free AI GET validation, key auto-detecti
   }
 });
 
-test('Root and web vercel.json bundle version-manifest.json and rewrite all /api/download/* endpoints', () => {
-  const rootVercel = JSON.parse(fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8'));
-  const webVercel = JSON.parse(fs.readFileSync(path.join(repoRoot, 'web', 'vercel.json'), 'utf8'));
-
-  assert.equal(rootVercel.functions?.['api/yt.js']?.includeFiles, 'version-manifest.json');
-  assert.equal(webVercel.functions?.['api/yt.js']?.includeFiles, '../version-manifest.json');
+test('Root and worker wrangler.toml configs stay synced for Cloudflare Workers deployment', () => {
+  const rootWrangler = fs.readFileSync(path.join(repoRoot, 'wrangler.toml'), 'utf8');
+  const workerWrangler = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'wrangler.toml'), 'utf8');
 
   for (const [label, cfg] of [
-    ['vercel.json', rootVercel],
-    ['web/vercel.json', webVercel],
+    ['wrangler.toml', rootWrangler],
+    ['cloudflare-worker/wrangler.toml', workerWrangler],
   ]) {
-    const rewrites = cfg.rewrites || [];
-    for (const expected of [
-      { source: '/api/download/proxy', destination: '/api/download' },
-      { source: '/api/download/apk', destination: '/api/download?type=apk' },
-      { source: '/api/download/exe', destination: '/api/download?type=exe' },
-      { source: '/api/download/exe-portable', destination: '/api/download?type=exe-portable' },
-    ]) {
-      assert.ok(
-        rewrites.some((r) => r.source === expected.source && r.destination === expected.destination),
-        `${label} must rewrite ${expected.source} -> ${expected.destination}`,
-      );
-    }
+    assert.ok(cfg.includes('name = "trick-a4if"'), `${label} must target worker trick-a4if`);
+    assert.ok(cfg.includes('FIRESTORE_DB_ID = "ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2"'), `${label} must keep FIRESTORE_DB_ID synced`);
+    assert.ok(cfg.includes('FIREBASE_PROJECT_ID = "gen-lang-client-0516833605"'), `${label} must keep FIREBASE_PROJECT_ID synced`);
   }
+  assert.ok(rootWrangler.includes('not_found_handling = "single-page-application"'));
 });
 
 test('versionCheck.ts disables Vercel fallback, trusts Cloudflare Workers /api/download/* proxy URLs, and infers platforms accurately', async () => {
@@ -1035,14 +1024,14 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
 
   // /health HEAD & GET probes return 200 with X-Edge-Colo and X-Worker-Version
   const healthReq = new Request('https://tricka4if-edge.workers.dev/health', { method: 'HEAD' });
-  const healthRes = await worker.fetch(healthReq, { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' }, {});
+  const healthRes = await worker.fetch(healthReq, { ORIGIN_API_BASE: 'https://trick-a4if-origin.workers.dev' }, {});
   assert.equal(healthRes.status, 200);
   assert.ok(healthRes.headers.get('X-Edge-Colo'));
   assert.equal(healthRes.headers.get('X-Worker-Version'), '3.0.0');
 
   const getHealthRes = await worker.fetch(
     new Request('https://tricka4if-edge.workers.dev/health', { method: 'GET' }),
-    { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' },
+    { ORIGIN_API_BASE: 'https://trick-a4if-origin.workers.dev' },
     {},
   );
   assert.equal(getHealthRes.status, 200);
@@ -1055,7 +1044,7 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
   const origFetch = global.fetch;
   try {
     global.fetch = async (url) => {
-      if (String(url).includes('trick-a4if.vercel.app')) {
+      if (String(url).includes('trick-a4if-origin.workers.dev')) {
         return new Response('DEPLOYMENT_DISABLED', { status: 451 });
       }
       return new Response(null, {
@@ -1065,7 +1054,7 @@ test('Cloudflare Worker edge relay enforces SSRF allowlist, /health HEAD probe, 
     };
     const apiHealthRes = await worker.fetch(
       new Request('https://tricka4if-edge.workers.dev/api/yt?action=health', { method: 'GET' }),
-      { ORIGIN_API_BASE: 'https://trick-a4if.vercel.app' },
+      { ORIGIN_API_BASE: 'https://trick-a4if-origin.workers.dev' },
       {},
     );
     assert.equal(apiHealthRes.status, 200);
@@ -1208,7 +1197,7 @@ test('api/yt.js supports fast HEAD proxy probe with 405->Range fallback, Cloudfl
         { url: 'https://bad-mirror.kavin.rocks/videoplayback?itag=18', mimeType: 'video/mp4', uaKey: 'vr' },
         { url: 'https://good-mirror.kavin.rocks/videoplayback?itag=18', mimeType: 'video/mp4', uaKey: 'vr' },
       ],
-      'https://trick-a4if.vercel.app',
+      'https://trick-a4if.workers.dev',
       {
         config: { enabled: true, workerUrl: 'https://tricka4if-edge.example.workers.dev' },
         onStatus: (st) => statusPhases.push(st.phase),
@@ -1577,9 +1566,9 @@ test('First-party Firebase Auth reverse proxy and strict Firebase-only admin sec
   // 1. Production HTTPS domain uses first-party host instead of *.firebaseapp.com
   assert.equal(
     resolveFirebaseAuthDomain({
-      location: { protocol: 'https:', host: 'trick-a4if.vercel.app', hostname: 'trick-a4if.vercel.app' },
+      location: { protocol: 'https:', host: 'trick-a4if.workers.dev', hostname: 'trick-a4if.workers.dev' },
     }),
-    'trick-a4if.vercel.app',
+    'trick-a4if.workers.dev',
   );
   assert.equal(
     resolveFirebaseAuthDomain({
@@ -1591,16 +1580,16 @@ test('First-party Firebase Auth reverse proxy and strict Firebase-only admin sec
   assert.equal(
     resolveFirebaseAuthDomain({
       overrideDomain: 'https://auth.customdomain.org/',
-      location: { protocol: 'https:', host: 'trick-a4if.vercel.app', hostname: 'trick-a4if.vercel.app' },
+      location: { protocol: 'https:', host: 'trick-a4if.workers.dev', hostname: 'trick-a4if.workers.dev' },
     }),
     'auth.customdomain.org',
   );
   assert.equal(
     resolveFirebaseAuthDomain({
       overrideDomain: 'javascript:alert(1)',
-      location: { protocol: 'https:', host: 'trick-a4if.vercel.app', hostname: 'trick-a4if.vercel.app' },
+      location: { protocol: 'https:', host: 'trick-a4if.workers.dev', hostname: 'trick-a4if.workers.dev' },
     }),
-    'trick-a4if.vercel.app',
+    'trick-a4if.workers.dev',
   );
   // Local dev / Electron file:// falls back cleanly to default authDomain
   assert.equal(
@@ -1616,29 +1605,10 @@ test('First-party Firebase Auth reverse proxy and strict Firebase-only admin sec
     DEFAULT_FIREBASE_AUTH_DOMAIN,
   );
 
-  // 2. Both vercel.json and web/vercel.json proxy /__/auth/:path* and /__/firebase/init.json
-  for (const relPath of ['vercel.json', path.join('web', 'vercel.json')]) {
-    const cfg = JSON.parse(fs.readFileSync(path.join(repoRoot, relPath), 'utf8'));
-    const rewrites = cfg.rewrites || [];
-    const authIdx = rewrites.findIndex(
-      (r) =>
-        r.source === '/__/auth/:path*' &&
-        r.destination === `https://${DEFAULT_FIREBASE_AUTH_DOMAIN}/__/auth/:path*`,
-    );
-    const initIdx = rewrites.findIndex(
-      (r) =>
-        r.source === '/__/firebase/init.json' &&
-        r.destination === `https://${DEFAULT_FIREBASE_AUTH_DOMAIN}/__/firebase/init.json`,
-    );
-    const spaIdx = rewrites.findIndex((r) => r.destination === '/index.html');
-    assert.ok(authIdx >= 0, `${relPath} must rewrite /__/auth/:path*`);
-    assert.ok(initIdx >= 0, `${relPath} must rewrite /__/firebase/init.json`);
-    assert.ok(authIdx < spaIdx && initIdx < spaIdx, `${relPath} auth rewrites must precede SPA fallback`);
-    assert.ok(
-      rewrites[spaIdx].source.includes('__/auth/') && rewrites[spaIdx].source.includes('__/firebase/'),
-      `${relPath} SPA catch-all must exclude __/auth/ and __/firebase/`,
-    );
-  }
+  // 2. Cloudflare wrangler.toml serves SPA assets cleanly with Worker API routes prioritized
+  const rootWrangler = fs.readFileSync(path.join(repoRoot, 'wrangler.toml'), 'utf8');
+  assert.ok(rootWrangler.includes('run_worker_first = ["/api/*", "/health"]'));
+  assert.ok(rootWrangler.includes('not_found_handling = "single-page-application"'));
 
   // 3. Static security assertions: no public admin signup, no legacy secondary removal password layer
   const firebaseAdminSrc = fs.readFileSync(
@@ -2120,7 +2090,7 @@ test('Web resumable download queue engine supports byte-exact HTTP Range Pause, 
     const session = createResumableRangeSession();
     const ctrl1 = new WebDownloadControlSignal();
     const firstPass = await fetchResumableRangeMedia({
-      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      proxyUrl: 'https://trick-a4if.workers.dev/api/yt?action=proxy&url=mock',
       format: 'mp4',
       candidateMime: 'video/mp4',
       session,
@@ -2140,7 +2110,7 @@ test('Web resumable download queue engine supports byte-exact HTTP Range Pause, 
     // 2. Resume from saved byte offset without re-downloading bytes 0..32767
     const ctrl2 = new WebDownloadControlSignal();
     const secondPass = await fetchResumableRangeMedia({
-      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      proxyUrl: 'https://trick-a4if.workers.dev/api/yt?action=proxy&url=mock',
       format: 'mp4',
       candidateMime: 'video/mp4',
       session,
@@ -2161,7 +2131,7 @@ test('Web resumable download queue engine supports byte-exact HTTP Range Pause, 
     const cancelCtrl = new WebDownloadControlSignal();
     cancelCtrl.cancel();
     const cancelledPass = await fetchResumableRangeMedia({
-      proxyUrl: 'https://trick-a4if.vercel.app/api/yt?action=proxy&url=mock',
+      proxyUrl: 'https://trick-a4if.workers.dev/api/yt?action=proxy&url=mock',
       format: 'mp4',
       candidateMime: 'video/mp4',
       session: cancelSession,
@@ -2535,7 +2505,7 @@ test('Animated skeleton placeholders and 256KB MP4 RAM pre-buffering have Androi
   assert.ok(prebufSrc.includes('schedulePrefetch(headBytes.size.toLong())'));
   assert.ok(mediaApiSrc.includes('AudioStreamPreloader.VIDEO_PREBUFFER_BYTES'));
   assert.ok(stageSrc.includes('canUsePrebufferedMp4'));
-  assert.ok(stageSrc.includes('if (embedError != null && !latestIsDirectStreamLoading)'));
+  assert.ok(stageSrc.includes('if (embedError != null && !latestIsDirectStreamLoading && !isVideoPlaying)'));
   assert.ok(webAppSrc.includes('prebufferMp4Head'));
 });
 
@@ -3098,9 +3068,9 @@ test('Zero AI Studio UI labels, Firebase Admin email connect UI, hardened MT Man
     'utf8',
   );
   assert.ok(adminAndroid.includes('admin_firebase_email_status_badge'));
-  assert.ok(adminAndroid.includes('admin_primary_email_input'));
+  assert.ok(adminAndroid.includes('Authorized Gmail: $lockedOwnerEmail'));
   assert.ok(adminWeb.includes('admin-firebase-email-status-badge'));
-  assert.ok(adminWeb.includes('admin-primary-email-input'));
+  assert.ok(adminWeb.includes('Authorized Gmail: <strong>{MASTER_ADMIN_EMAIL}</strong>'));
 
   const guardSrc = fs.readFileSync(
     path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'security', 'AntiTamperGuard.kt'),
@@ -3311,9 +3281,8 @@ test('Audit fixes: cleaned uploads/cookies, zero AI Studio in web/package.json, 
   assert.ok(apiSrc.includes('cipherSolvedCount'));
 });
 
-test('14 Advanced Features suite wired across Android APK, Web, Backend, Cloudflare Edge, and Electron EXE with TRICK A4IF Team credit', () => {
+test('Advanced Features suite wired across Android APK, Web, Backend, Cloudflare Edge, and Electron EXE with SponsorBlock removed and TRICK A4IF Team credit', () => {
   const requiredFiles = [
-    path.join('app', 'src', 'main', 'java', 'com', 'example', 'data', 'SponsorBlockClient.kt'),
     path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'VideoChaptersParser.kt'),
     path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'NetworkDataSaver.kt'),
     path.join('app', 'src', 'main', 'java', 'com', 'example', 'util', 'DownloadHealthRepair.kt'),
@@ -3328,6 +3297,11 @@ test('14 Advanced Features suite wired across Android APK, Web, Backend, Cloudfl
   for (const rel of requiredFiles) {
     assert.ok(fs.existsSync(path.join(repoRoot, rel)), `Missing required file: ${rel}`);
   }
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'data', 'SponsorBlockClient.kt')),
+    false,
+    'SponsorBlockClient.kt should be removed',
+  );
 
   const stripSrc = fs.readFileSync(
     path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'AdvancedFeaturesStrip.kt'),
@@ -3352,11 +3326,11 @@ test('14 Advanced Features suite wired across Android APK, Web, Backend, Cloudfl
   assert.ok(preloadJs.includes('onMediaShortcut'));
 
   const apiJs = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
-  assert.ok(apiJs.includes("action === 'sponsorblock'"));
+  assert.equal(apiJs.includes("action === 'sponsorblock'"), false);
 
   const workerJs = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'worker.js'), 'utf8');
-  assert.ok(workerJs.includes("edgeAction === 'sponsorblock'"));
-  assert.ok(workerJs.includes('https://sponsor.ajay.app/api/skipSegments'));
+  assert.equal(workerJs.includes("edgeAction === 'sponsorblock'"), false);
+  assert.equal(workerJs.includes('https://sponsor.ajay.app/api/skipSegments'), false);
 
   const media3Src = fs.readFileSync(
     path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'Media3StreamPlayer.kt'),

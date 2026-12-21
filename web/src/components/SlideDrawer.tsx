@@ -718,43 +718,15 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
               <div className="control-panel-section-header">
                 <div className="control-panel-section-title">
                   <EyeOff size={15} style={{ color: 'var(--secondary)' }} />
-                  <span>Auto-Detect Face Blur (BlazeFace)</span>
+                  <span>Auto Face Blur</span>
                 </div>
               </div>
-              <ToggleSwitch
-                label="Women Face Blur (Auto-Detect)"
-                checked={isWomenBlurEnabled(safety.faceBlurMode)}
-                onChange={(checked) =>
-                  onUpdateSafety((s) => ({
-                    ...s,
-                    faceBlurMode: faceBlurFromGenderToggles(
-                      checked,
-                      s.faceBlurMode === 'FULL_BLUR' ? false : isMenBlurEnabled(s.faceBlurMode),
-                    ),
-                  }))
-                }
-              />
-              <ToggleSwitch
-                label="Men Face Blur (Auto-Detect)"
-                checked={isMenBlurEnabled(safety.faceBlurMode)}
-                onChange={(checked) =>
-                  onUpdateSafety((s) => ({
-                    ...s,
-                    faceBlurMode: faceBlurFromGenderToggles(
-                      s.faceBlurMode === 'FULL_BLUR' ? false : isWomenBlurEnabled(s.faceBlurMode),
-                      checked,
-                    ),
-                  }))
-                }
-              />
               <div className="chip-row">
                 {(
                   [
-                    ['OFF', 'Blur Off'],
-                    ['WOMEN_FACES', 'Women Blur'],
-                    ['MEN_FACES', 'Men Blur'],
-                    ['ALL_FACES', 'All Faces'],
-                    ['FULL_BLUR', 'Full Blur'],
+                    ['OFF', 'Off'],
+                    ['WOMEN_FACES', 'Blur Women'],
+                    ['MEN_FACES', 'Blur Men'],
                   ] as [FaceBlurMode, string][]
                 ).map(([mode, label]) => (
                   <button
@@ -783,11 +755,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 label={t(language, 'hdClarity')}
                 checked={safety.hdClarity}
                 onChange={(checked) => onUpdateSafety((s) => ({ ...s, hdClarity: checked }))}
-              />
-              <ToggleSwitch
-                label={t(language, 'autoSponsorSkip')}
-                checked={safety.autoSponsorSkip}
-                onChange={(checked) => onUpdateSafety((s) => ({ ...s, autoSponsorSkip: checked }))}
               />
               <ToggleSwitch
                 label={t(language, 'autoQueue')}
@@ -1028,21 +995,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                   >
                     Offline + Save to Gallery / Files
                   </button>
-                </div>
-              </div>
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 12,
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)', marginBottom: 4 }}>
-                  Unlisted YouTube Videos &amp; Direct Gallery Save
-                </div>
-                <div className="card-meta" style={{ lineHeight: 1.5 }}>
-                  Paste any YouTube or Unlisted link in the search bar to play it in MP4 or MP3 mode or download directly to your device Gallery/Files.
                 </div>
               </div>
             </section>

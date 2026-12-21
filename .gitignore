@@ -17,7 +17,6 @@ local.properties
 .env
 debug.keystore
 *-debug.log
-.vercel
 node_modules/
 web/node_modules/
 cloudflare-worker/node_modules/

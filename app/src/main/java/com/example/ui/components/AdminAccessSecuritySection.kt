@@ -73,9 +73,6 @@ fun AdminAccessSecuritySection(
     var bans by remember { mutableStateOf<List<BannedClientRecord>>(emptyList()) }
     var isLoadingLogs by remember { mutableStateOf(false) }
 
-    var allowedEmailsText by remember(draft.allowedAdminEmails) {
-        mutableStateOf(draft.allowedAdminEmails.joinToString(", "))
-    }
     var manualBanType by remember { mutableStateOf("IP") }
     var manualTargetInput by remember { mutableStateOf("") }
     var manualReasonInput by remember { mutableStateOf("Suspicious or unauthorized login attempt") }
@@ -104,15 +101,16 @@ fun AdminAccessSecuritySection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Dynamic Firebase Admin Email Policy (Zero Hardcoding)
+        // Strict Single Master Admin Policy (Server-enforced in Firestore rules & Cloudflare Worker)
         val connectedEmail = repository.currentAdminEmail().orEmpty().trim()
+        val lockedOwnerEmail = AdminControllerRepository.MASTER_ADMIN_EMAIL
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Firebase Admin Email Connection",
+                text = "Single Master Admin Lock",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
@@ -127,7 +125,7 @@ fun AdminAccessSecuritySection(
                 modifier = Modifier.testTag("admin_firebase_email_status_badge")
             ) {
                 Text(
-                    text = if (isMasterAdminSignedIn) "Firebase Connected" else "Sign In Required",
+                    text = if (isMasterAdminSignedIn) "Locked & Active" else "Sign In Required",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isMasterAdminSignedIn) {
@@ -139,45 +137,37 @@ fun AdminAccessSecuritySection(
                 )
             }
         }
-        Text(
-            text = "Verified directly via Firebase Auth & Firestore Rules. Active account: ${
-                connectedEmail.ifBlank { draft.adminEmail.ifBlank { "Resolved via Firebase" } }
-            }",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        OutlinedTextField(
-            value = draft.adminEmail,
-            onValueChange = { raw ->
-                onDraftChange(draft.copy(adminEmail = raw.trim().lowercase().take(160)))
-            },
-            label = { Text("Primary Firebase Admin Email") },
-            placeholder = { Text(connectedEmail.ifBlank { "admin@gmail.com" }) },
-            singleLine = true,
-            enabled = isMasterAdminSignedIn,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_primary_email_input")
-        )
-        OutlinedTextField(
-            value = allowedEmailsText,
-            onValueChange = { raw ->
-                allowedEmailsText = raw
-                val parsed = raw.split(",", "\n", ";")
-                    .map { it.trim().lowercase() }
-                    .filter { it.contains("@") }
-                    .distinct()
-                    .take(10)
-                onDraftChange(draft.copy(allowedAdminEmails = parsed))
-            },
-            label = { Text("Authorized Admin Gmail List (comma-separated)") },
-            placeholder = { Text("admin1@gmail.com, admin2@gmail.com") },
-            maxLines = 2,
-            enabled = isMasterAdminSignedIn,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_allowed_emails_input")
-        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Authorized Gmail: $lockedOwnerEmail",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val activeUid = repository.currentAdminUid(draft).orEmpty().ifBlank { draft.adminUid }
+                Text(
+                    text = "UID Lock: ${if (activeUid.isNotBlank()) activeUid.take(20) + "…" else "Bound on first verified sign-in"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Active Session: ${connectedEmail.ifBlank { "Not signed in" }} • Co-admin accounts disabled across Firebase Rules & Cloudflare Worker.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 

@@ -13,7 +13,6 @@ import com.example.model.DownloadQuality
 import com.example.model.MediaItem
 import com.example.model.MediaSource
 import com.example.model.SearchSortOption
-import com.example.model.SponsorSegment
 import com.example.model.TimedCaptionCue
 import com.example.util.DownloadFormatResolver
 import com.example.util.UrlSecurity
@@ -81,9 +80,9 @@ data class StreamUrlsResult(
 )
 
 object StreamRetryPolicy {
-    const val DEFAULT_MAX_AUTO_RETRIES: Int = 3
-    const val BASE_BACKOFF_MS: Long = 500L
-    const val MAX_BACKOFF_MS: Long = 3200L
+    const val DEFAULT_MAX_AUTO_RETRIES: Int = 2
+    const val BASE_BACKOFF_MS: Long = 220L
+    const val MAX_BACKOFF_MS: Long = 1200L
 
     /**
      * Exponential backoff delay in milliseconds for automatic stream retries:
@@ -739,8 +738,7 @@ class MediaApiClient(
             h.contains("piped") -> "Piped Mirror"
             h.contains("invidious") || h.contains("yewtu") || h.contains("nadeko") -> "Invidious Mirror"
             h.contains("cobalt") -> "Cobalt Mirror"
-            h.contains("workers.dev") -> "CF Edge"
-            h.contains("vercel.app") -> "Cloud Relay"
+            h.contains("workers.dev") || h.contains("pages.dev") -> "CF Edge"
             h.isNotBlank() -> h.substringBefore(".")
             else -> "Direct Stream"
         }
@@ -2415,30 +2413,6 @@ class MediaApiClient(
         return bestCandidate
     }
 
-    suspend fun fetchSponsorSegments(videoId: String): List<SponsorSegment> = withContext(Dispatchers.IO) {
-        if (!UrlSecurity.isValidYouTubeId(videoId)) return@withContext emptyList()
-        val categories = URLEncoder.encode("""["sponsor","selfpromo","intro","outro","interaction"]""", "UTF-8")
-        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=$categories"
-        val body = getText(url) ?: return@withContext emptyList()
-        runCatching {
-            val arr = JSONArray(body)
-            val list = mutableListOf<SponsorSegment>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val seg = obj.optJSONArray("segment") ?: continue
-                if (seg.length() >= 2) {
-                    val start = seg.optDouble(0, -1.0)
-                    val end = seg.optDouble(1, -1.0)
-                    val cat = obj.optString("category", "sponsor")
-                    if (start >= 0.0 && end > start + 1.0) {
-                        list.add(SponsorSegment(startSec = start, endSec = end, category = cat))
-                    }
-                }
-            }
-            list.sortedBy { it.startSec }
-        }.getOrDefault(emptyList())
-    }
-
     private data class InnerTubeClientSpec(
         val clientName: String,
         val clientId: String,
@@ -2697,15 +2671,15 @@ class MediaApiClient(
             }
         }
 
-        // Only use WEB visitorData on web/embed clients — NEVER pass WEB visitorData to native mobile InnerTube clients
-        val visitorData = if (fastStartup) {
+        // Never block hot video startup waiting on visitorData; reuse cache immediately.
+        val visitorData = if (fastStartup || retryAttempt == 0) {
             cachedVisitorData
         } else {
             val warm = cachedVisitorData
             if (!forceFresh && warm.isNotBlank() && nowMs - visitorDataFetchedAtMs < 10 * 60 * 1000L) {
                 warm
             } else {
-                withTimeoutOrNull(400L) { getVisitorDataFast() } ?: cachedVisitorData
+                withTimeoutOrNull(250L) { getVisitorDataFast() } ?: cachedVisitorData
             }
         }
 
@@ -2841,7 +2815,7 @@ class MediaApiClient(
         val botBlockedHits = AtomicInteger(0)
         val cloudReportedBotBlocked = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        // Helper: Cloud/Edge unblocker (tries healthy Cloudflare Worker pool first, then Vercel origin)
+        // Helper: Cloud/Edge unblocker (tries healthy Cloudflare Worker pool)
         // Launched concurrently in the 5-layer parallel race below so videos open in ~0.5–1.5s!
 
         suspend fun fetchCloudUnblockerIntoCandidates() {
@@ -2866,9 +2840,8 @@ class MediaApiClient(
             val basesToTry = StreamRetryPolicy.rotatePool(rawBases, retryAttempt).take(3)
             if (basesToTry.isEmpty()) return
 
-            // Race Cloudflare Worker(s) AND Vercel Origin IN PARALLEL so a slow/unreachable edge worker
-            // NEVER delays fallback to Vercel origin!
-            withTimeoutOrNull(if (fastStartup) 2800L else 4500L) {
+            // Race Cloudflare Worker pool in parallel with tight startup timeout so dead endpoints never stall playback
+            withTimeoutOrNull(if (fastStartup) 1800L else 3200L) {
                 coroutineScope {
                     val cloudDone = CompletableDeferred<Unit>()
                     val remaining = AtomicInteger(basesToTry.size)
@@ -3178,7 +3151,7 @@ class MediaApiClient(
         val rankedInvAll = rankHealthyMirrors(effectiveInvPool, "invidious", limit = effectiveInvPool.size.coerceAtLeast(4))
         val pipedWave1 = StreamRetryPolicy.rotatePool(rankedPipedAll, retryAttempt * 2).take(4)
         val invWave1 = StreamRetryPolicy.rotatePool(rankedInvAll, retryAttempt * 2).take(4)
-        val raceTimeoutMs = if (fastStartup) 2600L else 4200L
+        val raceTimeoutMs = if (fastStartup) 2000L else 3200L
         withTimeoutOrNull(raceTimeoutMs) {
             coroutineScope {
                 val readySignal = CompletableDeferred<Unit>()
@@ -3203,10 +3176,10 @@ class MediaApiClient(
                     }
                     val hasAnyVideoAtAll = synchronized(videoCandidates) { videoCandidates.isNotEmpty() }
                     if (!fastStartup) {
-                        // Even on deep retry, NEVER stall 5.5s for dead mirrors once we have >=2 strong playable candidates!
+                        // Never stall for dead mirrors once >=2 playable candidates arrive!
                         if ((hasDeviceBest || playableVideoCount >= 2) && softReadyTriggered.compareAndSet(false, true)) {
                             launch {
-                                kotlinx.coroutines.delay(450L)
+                                kotlinx.coroutines.delay(150L)
                                 readySignal.complete(Unit)
                             }
                         }
@@ -3217,16 +3190,16 @@ class MediaApiClient(
                         readySignal.complete(Unit)
                         return
                     }
-                    // Cloud Edge / Mirror won -> give device-local 90ms grace to finish, then return immediately!
+                    // Cloud Edge / Mirror won -> tiny 40ms grace for local direct win, then return immediately!
                     if (hasAnyGood && softReadyTriggered.compareAndSet(false, true)) {
                         launch {
-                            kotlinx.coroutines.delay(90L)
+                            kotlinx.coroutines.delay(40L)
                             readySignal.complete(Unit)
                         }
                     } else if (!preferAudioOnly && hasAnyVideoAtAll && hlsFallbackTriggered.compareAndSet(false, true)) {
-                        // HLS manifest arrived -> short 260ms grace so progressive MP4 Tier 2 unblockers can win first!
+                        // HLS manifest arrived -> short 150ms grace so progressive MP4 Tier 2 unblockers can win first!
                         launch {
-                            kotlinx.coroutines.delay(260L)
+                            kotlinx.coroutines.delay(150L)
                             readySignal.complete(Unit)
                         }
                     }
@@ -3314,7 +3287,7 @@ class MediaApiClient(
                             pipedWave1,
                             invWave1,
                             includeWatchAndCobalt = !fastStartup || skipLocalInnerTube || retryAttempt > 0,
-                            timeoutMs = if (skipLocalInnerTube) 3200L else if (fastStartup) 2200L else 3600L
+                            timeoutMs = if (skipLocalInnerTube) 2200L else if (fastStartup) 1500L else 2600L
                         )
                         checkReady(fromFastDirectLayer = false)
                     } finally {

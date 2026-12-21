@@ -384,7 +384,6 @@ const ADMIN_FEATURE_LABELS: Array<{ key: keyof AdminFeatureFlags; label: string 
   { key: 'downloads', label: 'MP4 / MP3 Downloads' },
   { key: 'aiAssistant', label: 'AI Assistant' },
   { key: 'autoDub', label: 'Auto Dub / Bilingual CC' },
-  { key: 'sponsorSkip', label: 'Auto Sponsor Skip' },
   { key: 'faceBlur', label: 'Privacy Face Blur' },
   { key: 'playlists', label: 'Playlists' },
   { key: 'queue', label: 'Up Next Queue Tab' },
@@ -4192,20 +4191,8 @@ export default function App() {
     }
   };
 
-  const loadSponsorSegments = async (item: MediaItem) => {
+  const loadSponsorSegments = async (_item: MediaItem) => {
     setSponsorSegments([]);
-    if (item.source !== 'YOUTUBE') return;
-    try {
-      const res = await fetchApiWithEdgeFallback(
-        `/api/yt?action=sponsors&v=${encodeURIComponent(item.id)}`,
-      );
-      const data = await res.json();
-      if (Array.isArray(data.segments)) {
-        setSponsorSegments(data.segments);
-      }
-    } catch {
-      // ignore SponsorBlock network errors
-    }
   };
 
   const MEDIA_SESSION_THROTTLE_MS = 10_000;
@@ -4780,10 +4767,10 @@ export default function App() {
                 mediaId: item.id,
                 title: item.title,
                 channel: item.channel,
-                error: 'Uploader restricted audio embedding. Tap Next Video or Retry MP3.',
+                error: 'Direct audio stream unavailable. Retrying alternate source or switch to MP4.',
               }));
               setStatusBanner(
-                'Audio embed restricted by uploader for this track. Tap Next or Switch to MP4.',
+                'Trying alternate audio source — tap Next or switch to MP4 if needed.',
               );
             },
           },
@@ -6803,8 +6790,9 @@ export default function App() {
       downloadSessionsRef.current.set(taskId, session);
     }
 
+    const effectiveQuality = taskSnapshot.qualityOverride ?? safety.downloadQuality;
     const maxHeight =
-      safety.downloadQuality === 'SD_360' ? 360 : safety.downloadQuality === 'HD_720' ? 720 : 1080;
+      effectiveQuality === 'SD_360' ? 360 : effectiveQuality === 'HD_720' ? 720 : 1080;
     const cleanVideoId = item.id.trim().replace(/_(mp4|mp3)$/i, '');
     const safeTitle = item.title.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || cleanVideoId;
     const uaFallbacks = ['vr', 'android', 'ios', 'kids', 'browser'];
@@ -7474,6 +7462,7 @@ export default function App() {
     item: MediaItem,
     format: 'mp4' | 'mp3',
     destinationOverride?: DownloadDestination,
+    qualityOverride?: DownloadQuality,
   ) => {
     const activePlatformCtrl = normalizePlatformControls(adminConfig.platformControls)[
       window.venomElectron?.isDesktopApp ? 'windowsExe' : 'web'
@@ -7508,12 +7497,14 @@ export default function App() {
       removeDownloadTask(taskId);
     }
 
-    const qualityTag = format === 'mp4' ? safety.downloadQuality.replace('_', ' ') : 'Audio';
+    const chosenQuality = qualityOverride ?? safety.downloadQuality;
+    const qualityTag = format === 'mp4' ? chosenQuality.replace('_', ' ') : 'Audio';
     const newTask: DownloadQueueTask = {
       taskId,
       item,
       format,
       qualityLabel: qualityTag,
+      qualityOverride: format === 'mp4' ? qualityOverride : undefined,
       destinationOverride,
       status: 'QUEUED',
       progressPercent: 0,
@@ -8598,6 +8589,7 @@ export default function App() {
         {currentMedia && (
           <div
             ref={playerAnchorRef}
+            className={!effectiveIsMiniPlayer ? 'watch-two-col' : undefined}
             style={{
               width: '100%',
               flexShrink: 0,
@@ -8607,6 +8599,7 @@ export default function App() {
                   : undefined,
             }}
           >
+            <div className="watch-primary-col">
             <PlayerHost
               media={currentMedia}
               playbackMode={playbackMode}
@@ -8662,9 +8655,6 @@ export default function App() {
               onToggleMenFaceBlur={toggleMenFaceBlur}
               onToggleNoiseFilter={() =>
                 setSafety((s) => ({ ...s, noiseFilter: !s.noiseFilter }))
-              }
-              onToggleAutoSponsorSkip={() =>
-                setSafety((s) => ({ ...s, autoSponsorSkip: !s.autoSponsorSkip }))
               }
               onUpdateAbLoop={(a, b) => setSafety((s) => ({ ...s, abLoopA: a, abLoopB: b }))}
               onCycleSpeed={() => {
@@ -8724,6 +8714,75 @@ export default function App() {
               onSetSleepTimerEndOfVideo={setSleepTimerEndOfVideoMode}
               onExtendSleepTimer={extendSleepTimerMinutes}
             />
+            </div>
+            {!effectiveIsMiniPlayer && (
+              <aside className="watch-up-next-rail" aria-label="Up Next and Related videos">
+                <div className="watch-rail-header">
+                  <strong>Up Next ({upNextQueue.length})</strong>
+                  {upNextQueue.length > 0 && (
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => setUpNextQueue([])}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {upNextQueue.length > 0 && (
+                  <div className="watch-rail-list">
+                    {upNextQueue.map((item, idx) => (
+                      <div
+                        key={`rail-q-${item.id}-${idx}`}
+                        className="watch-rail-item"
+                        onClick={() => {
+                          setUpNextQueue((prev) => prev.filter((_, i) => i !== idx));
+                          playMedia(item);
+                        }}
+                      >
+                        <img src={item.thumbnailUrl} alt={item.title} className="watch-rail-thumb" loading="lazy" />
+                        <div className="watch-rail-meta">
+                          <div className="watch-rail-title">{item.title}</div>
+                          <div className="watch-rail-sub">{item.channel}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Remove ${item.title} from queue`}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            setUpNextQueue((prev) => prev.filter((_, i) => i !== idx));
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="watch-rail-header" style={{ marginTop: upNextQueue.length > 0 ? 12 : 4 }}>
+                  <strong>Related Videos</strong>
+                </div>
+                <div className="watch-rail-list">
+                  {filteredFeed
+                    .filter((it) => it.id !== currentMedia.id && !upNextQueue.some((q) => q.id === it.id))
+                    .slice(0, 10)
+                    .map((item) => (
+                      <div
+                        key={`rail-rel-${item.id}`}
+                        className="watch-rail-item"
+                        onClick={() => playMedia(item)}
+                      >
+                        <img src={item.thumbnailUrl} alt={item.title} className="watch-rail-thumb" loading="lazy" />
+                        <div className="watch-rail-meta">
+                          <div className="watch-rail-title">{item.title}</div>
+                          <div className="watch-rail-sub">{item.channel}</div>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </aside>
+            )}
           </div>
         )}
 
@@ -10657,7 +10716,7 @@ export default function App() {
                               downloads: false,
                               aiAssistant: false,
                               autoDub: false,
-                              sponsorSkip: true,
+                              sponsorSkip: false,
                               faceBlur: false,
                               playlists: false,
                               queue: false,
@@ -10854,7 +10913,7 @@ export default function App() {
                             ...DEFAULT_FIREBASE_ADMIN_CONFIG,
                             adminUid: prev.adminUid,
                             adminEmail: prev.adminEmail,
-                            allowedAdminEmails: prev.allowedAdminEmails,
+                            allowedAdminEmails: [],
                             features: { ...DEFAULT_ADMIN_FEATURES },
                           }));
                           setControllerStatus('Reset admin panel to factory defaults.');

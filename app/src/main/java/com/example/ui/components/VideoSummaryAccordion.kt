@@ -27,7 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
@@ -144,7 +144,7 @@ fun VideoSummaryAccordion(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = Icons.Filled.Article,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
@@ -494,7 +494,7 @@ fun VideoSummaryAccordion(
                                         .testTag("summarize_video_btn")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
+                                        imageVector = Icons.Filled.Article,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )

@@ -491,7 +491,7 @@ async function fetchManifestWithDiagnostics(
     }
   }
 
-  // 1) Prefer authenticated Vercel/same-origin API proxy (works on private GitHub repos)
+  // 1) Prefer authenticated Cloudflare Worker/same-origin API proxy (works on private GitHub repos)
   for (const proxyUrl of proxyCandidates) {
     const proxyAttempt = await fetchWithTimeout(
       proxyUrl,

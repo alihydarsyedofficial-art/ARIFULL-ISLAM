@@ -208,11 +208,11 @@ export function classifyMirrorLabel(host: string, viaCloudflare: boolean): strin
         ? 'Invidious Mirror'
         : h.includes('cobalt') || h.includes('imput')
           ? 'Cobalt Relay'
-          : h.includes('vercel.app')
-            ? 'Cloud Relay'
-            : h
-              ? h.split('.').slice(-2).join('.')
-              : 'Stream Mirror';
+        : h.includes('workers.dev') || h.includes('pages.dev')
+          ? 'CF Edge'
+          : h
+            ? h.split('.').slice(-2).join('.')
+            : 'Stream Mirror';
   return viaCloudflare ? `CF Edge • ${baseLabel}` : baseLabel;
 }
 

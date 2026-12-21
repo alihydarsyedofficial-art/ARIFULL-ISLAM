@@ -33,29 +33,18 @@ service cloud.firestore {
              request.auth.token.email_verified == true;
     }
 
-    // Dynamic Firebase-stored admin policy with server-side bootstrap protection.
-    // Once /appController/config is created in Firestore, authorization is resolved from
-    // Firebase-stored adminUid, adminEmail, and allowedAdminEmails (with bootstrap owner fallback).
+    // Strict single-owner Master Admin authorization enforced server-side.
+    // Verified email MUST match the authorized owner Gmail, and once /appController/config
+    // pins adminUid, the caller's Firebase UID must also match exactly.
     function isMasterAdmin() {
-      return hasVerifiedEmail() && (
-        request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' ||
-        (
-          exists(/databases/$(database)/documents/appController/config) &&
-          (
-            get(/databases/$(database)/documents/appController/config).data.adminUid == request.auth.uid ||
-            (
-              'adminEmail' in get(/databases/$(database)/documents/appController/config).data &&
-              get(/databases/$(database)/documents/appController/config).data.adminEmail is string &&
-              get(/databases/$(database)/documents/appController/config).data.adminEmail.lower() == request.auth.token.email.lower()
-            ) ||
-            (
-              'allowedAdminEmails' in get(/databases/$(database)/documents/appController/config).data &&
-              get(/databases/$(database)/documents/appController/config).data.allowedAdminEmails is list &&
-              request.auth.token.email.lower() in get(/databases/$(database)/documents/appController/config).data.allowedAdminEmails
-            )
-          )
-        )
-      );
+      return hasVerifiedEmail() &&
+             request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' &&
+             (
+               !exists(/databases/$(database)/documents/appController/config) ||
+               !('adminUid' in get(/databases/$(database)/documents/appController/config).data) ||
+               get(/databases/$(database)/documents/appController/config).data.adminUid == '' ||
+               get(/databases/$(database)/documents/appController/config).data.adminUid == request.auth.uid
+             );
     }
 
     function isOwner(userId) {
@@ -169,8 +158,7 @@ service cloud.firestore {
              (!('adminEmail' in data) || (data.adminEmail is string && data.adminEmail.size() <= 160)) &&
              (!('allowedAdminEmails' in data) || (
                data.allowedAdminEmails is list &&
-               data.allowedAdminEmails.size() <= 10 &&
-               (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
+               data.allowedAdminEmails.size() == 0
              )) &&
              data.logoChangeLocked is bool &&
              data.activeLogoId is string && (

@@ -301,7 +301,7 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {!settings.activeWorkerUrl && (
             <div style={{ padding: 10, borderRadius: 8, background: 'rgba(251,191,36,0.14)', border: '1px solid rgba(251,191,36,0.45)', fontSize: 12, color: '#fde68a' }}>
-              <strong>Cloudflare Worker URL Required:</strong> Vercel fallback is disabled. Paste your live <code>*.workers.dev</code> URL in the <strong>Settings</strong> tab and click <strong>Save &amp; Publish Endpoints</strong>.
+              <strong>Cloudflare Worker URL Required:</strong> Paste your live <code>*.workers.dev</code> URL in the <strong>Settings</strong> tab and click <strong>Save &amp; Publish Endpoints</strong>.
             </div>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
@@ -311,8 +311,8 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
               { label: 'Trying', val: stats.trying, color: '#fbbf24' },
               { label: 'Blocked', val: stats.blocked, color: '#ff5c77' },
             ].map((s) => (
-              <div key={s.label} style={{ padding: 10, borderRadius: 10, background: '#141724', border: '1px solid #262b40' }}>
-                <div style={{ fontSize: 11, color: '#9aa2bf' }}>{s.label}</div>
+              <div key={s.label} style={{ padding: 10, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: 11, color: 'var(--muted)' }}>{s.label}</div>
                 <div style={{ fontSize: 22, fontWeight: 700, color: s.color }}>{s.val}</div>
               </div>
             ))}
@@ -465,7 +465,7 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
           </label>
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={settings.cutoverCompleted} onChange={(e) => setSettings({ ...settings, cutoverCompleted: e.target.checked })} />
-            Mark Vercel → Cloudflare Cutover Complete
+            Cloudflare Workers Production Ready
           </label>
           <button type="button" className="icon-btn primary" onClick={() => void handleSaveSettings()}>
             Save & Publish Endpoints

@@ -19,6 +19,7 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
@@ -27,6 +28,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -50,7 +52,7 @@ data class AppFeatureFlags(
     val downloads: Boolean = true,
     val aiAssistant: Boolean = true,
     val autoDub: Boolean = true,
-    val sponsorSkip: Boolean = true,
+    val sponsorSkip: Boolean = false,
     val faceBlur: Boolean = true,
     val playlists: Boolean = true,
     val queue: Boolean = true,
@@ -293,12 +295,32 @@ data class ClientBanStatus(
     val deviceId: String = ""
 )
 
+enum class AdminSessionVerifyState {
+    VERIFIED,
+    DENIED,
+    TRANSIENT_ERROR
+}
+
 class AdminControllerRepository(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("tricka4if_admin_ctrl_cache", Context.MODE_PRIVATE)
 
     @Volatile
-    private var serverVerifiedAdminUid: String? = null
+    private var serverVerifiedAdminUid: String? =
+        prefs.getString(PREF_VERIFIED_ADMIN_UID, null)?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun persistVerifiedAdmin(uid: String?, email: String?) {
+        serverVerifiedAdminUid = uid?.trim()?.takeIf { it.isNotBlank() }
+        prefs.edit().apply {
+            if (serverVerifiedAdminUid != null) {
+                putString(PREF_VERIFIED_ADMIN_UID, serverVerifiedAdminUid)
+                putString(PREF_VERIFIED_ADMIN_EMAIL, email.orEmpty().trim().lowercase())
+            } else {
+                remove(PREF_VERIFIED_ADMIN_UID)
+                remove(PREF_VERIFIED_ADMIN_EMAIL)
+            }
+        }.apply()
+    }
 
     private val ipHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -369,16 +391,18 @@ class AdminControllerRepository(private val context: Context) {
     fun isAuthorizedMasterAdmin(config: AppControllerConfig? = null): Boolean {
         val user = auth?.currentUser ?: return false
         if (!user.isEmailVerified) return false
-        if (serverVerifiedAdminUid != null && serverVerifiedAdminUid == user.uid) return true
-        if (config != null && config.isSyncedFromFirebase) {
-            val email = user.email?.trim()?.lowercase().orEmpty()
-            if (config.adminUid.isNotBlank() && config.adminUid == user.uid) return true
-            if (email.isNotBlank() && config.adminEmail.equals(email, ignoreCase = true)) return true
-            if (email.isNotBlank() && config.allowedAdminEmails.any { it.equals(email, ignoreCase = true) }) {
-                return true
-            }
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email != MASTER_ADMIN_EMAIL) return false
+        if (config != null && config.isSyncedFromFirebase && config.adminUid.isNotBlank()) {
+            if (config.adminUid != user.uid) return false
         }
-        return false
+        return true
+    }
+
+    fun hasCachedVerifiedSession(config: AppControllerConfig? = null): Boolean {
+        val user = auth?.currentUser ?: return false
+        if (!isAuthorizedMasterAdmin(config)) return false
+        return serverVerifiedAdminUid == user.uid
     }
 
     fun currentAdminEmail(): String? = auth?.currentUser?.email
@@ -387,32 +411,78 @@ class AdminControllerRepository(private val context: Context) {
         if (isAuthorizedMasterAdmin(config)) auth?.currentUser?.uid else null
 
     /**
-     * Dynamically verifies Master Admin privileges against Firebase Firestore Security Rules.
-     * No hardcoded email is stored in client code: `/AdminAuthLog` list permission is
-     * strictly gated by `isMasterAdmin()` server-side in `firestore.rules`.
+     * Tri-state server verification against Firestore Security Rules (`isMasterAdmin()`).
+     * Returns [AdminSessionVerifyState.TRANSIENT_ERROR] on timeouts/offline so the Admin
+     * is NEVER auto-logged out due to weak mobile networks. Only explicit denials clear the session.
      */
-    suspend fun verifyCurrentSessionWithFirebase(): Boolean {
-        val user = auth?.currentUser ?: return false
-        val db = firestore ?: return false
+    suspend fun verifySessionWithFirebaseState(forceTokenRefresh: Boolean = false): AdminSessionVerifyState {
+        val user = auth?.currentUser ?: run {
+            persistVerifiedAdmin(null, null)
+            return AdminSessionVerifyState.DENIED
+        }
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (!user.isEmailVerified || email != MASTER_ADMIN_EMAIL) {
+            persistVerifiedAdmin(null, null)
+            return AdminSessionVerifyState.DENIED
+        }
+        val db = firestore ?: return AdminSessionVerifyState.TRANSIENT_ERROR
+
         return try {
-            user.getIdToken(true).await()
-            if (!user.isEmailVerified) {
-                if (serverVerifiedAdminUid == user.uid) serverVerifiedAdminUid = null
-                return false
+            // Use cached Firebase ID token first (instant 0ms check) unless explicitly forced
+            val tokenResult = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                runCatching { user.getIdToken(forceTokenRefresh).await() }
             }
-            db.collection("AdminAuthLog")
-                .limit(1)
-                .get()
-                .await()
-            serverVerifiedAdminUid = user.uid
-            true
+            if (tokenResult?.isFailure == true) {
+                val msg = tokenResult.exceptionOrNull()?.message.orEmpty().lowercase()
+                if (msg.contains("user-disabled") || msg.contains("user-token-expired") || msg.contains("invalid-user-token")) {
+                    persistVerifiedAdmin(null, null)
+                    return AdminSessionVerifyState.DENIED
+                }
+            }
+
+            val rulesResult = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                runCatching {
+                    db.collection("AdminAuthLog")
+                        .limit(1)
+                        .get()
+                        .await()
+                }
+            } ?: return AdminSessionVerifyState.TRANSIENT_ERROR
+
+            if (rulesResult.isSuccess) {
+                persistVerifiedAdmin(user.uid, email)
+                return AdminSessionVerifyState.VERIFIED
+            }
+
+            val err = rulesResult.exceptionOrNull()
+            if (err is FirebaseFirestoreException) {
+                when (err.code) {
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                    FirebaseFirestoreException.Code.UNAUTHENTICATED -> {
+                        // Retry once with a fresh token before treating as a real revocation
+                        if (!forceTokenRefresh) {
+                            return verifySessionWithFirebaseState(forceTokenRefresh = true)
+                        }
+                        persistVerifiedAdmin(null, null)
+                        return AdminSessionVerifyState.DENIED
+                    }
+                    else -> return AdminSessionVerifyState.TRANSIENT_ERROR
+                }
+            }
+            AdminSessionVerifyState.TRANSIENT_ERROR
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (serverVerifiedAdminUid == user.uid) {
-                serverVerifiedAdminUid = null
-            }
-            false
+            AdminSessionVerifyState.TRANSIENT_ERROR
+        }
+    }
+
+    suspend fun verifyCurrentSessionWithFirebase(): Boolean {
+        val state = verifySessionWithFirebaseState(forceTokenRefresh = false)
+        return when (state) {
+            AdminSessionVerifyState.VERIFIED -> true
+            AdminSessionVerifyState.DENIED -> false
+            AdminSessionVerifyState.TRANSIENT_ERROR -> hasCachedVerifiedSession()
         }
     }
 
@@ -581,15 +651,10 @@ class AdminControllerRepository(private val context: Context) {
                         return@addSnapshotListener
                     }
                     val featuresMap = snapshot.get("features") as? Map<*, *>
-                    val allowedEmails = (snapshot.get("allowedAdminEmails") as? List<*>)
-                        ?.mapNotNull { (it as? String)?.trim()?.lowercase()?.takeIf { e -> e.isNotBlank() } }
-                        ?.distinct()
-                        ?.take(10)
-                        ?: emptyList()
                     val remote = AppControllerConfig(
                         adminUid = snapshot.getString("adminUid").orEmpty(),
-                        adminEmail = snapshot.getString("adminEmail").orEmpty().trim().lowercase(),
-                        allowedAdminEmails = allowedEmails,
+                        adminEmail = MASTER_ADMIN_EMAIL,
+                        allowedAdminEmails = emptyList(),
                         logoChangeLocked = snapshot.getBoolean("logoChangeLocked") ?: true,
                         activeLogoId = snapshot.getString("activeLogoId") ?: AppLogoPreset.DEFAULT.id,
                         appDisplayName = snapshot.getString("appDisplayName")
@@ -721,67 +786,70 @@ class AdminControllerRepository(private val context: Context) {
             val result = credentialManager.getCredential(activity, request)
             val idTokenCred = GoogleIdTokenCredential.createFrom(result.credential.data)
             val firebaseCred = GoogleAuthProvider.getCredential(idTokenCred.idToken, null)
-            val authResult = requireNotNull(auth).signInWithCredential(firebaseCred).await()
+            val authResult = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                requireNotNull(auth).signInWithCredential(firebaseCred).await()
+            } ?: return Result.failure(
+                IllegalStateException("Firebase sign-in timed out. Check internet connection and retry.")
+            )
             val user = requireNotNull(authResult.user) { "Google Sign-In did not return an account." }
-            val userEmail = user.email.orEmpty().trim()
+            val userEmail = user.email.orEmpty().trim().lowercase()
             val deviceId = getOrCreateDeviceId()
             val deviceFingerprint = getDeviceFingerprint()
             val deviceInfo = getDeviceInfo()
-            val ipAddress = fetchPublicIpAddress()
 
-            val isAdmin = verifyCurrentSessionWithFirebase()
-            val banStatus = checkCurrentClientBan()
-
-            if (!isAdmin && banStatus.isBanned) {
-                recordLoginAttempt(
-                    uid = user.uid,
-                    email = userEmail,
-                    ipAddress = ipAddress,
-                    deviceId = deviceId,
-                    deviceFingerprint = deviceFingerprint,
-                    deviceInfo = deviceInfo,
-                    status = "DENIED_BANNED",
-                    reason = "Blocked (${banStatus.banType} ban): ${banStatus.reason}"
-                )
-                withContext(NonCancellable) {
-                    runCatching { auth?.signOut() }
-                }
-                return Result.failure(
-                    IllegalAccessException("Access blocked: This ${banStatus.banType} is banned (${banStatus.reason}).")
-                )
-            }
-
-            if (!isAdmin) {
-                recordLoginAttempt(
-                    uid = user.uid,
-                    email = userEmail,
-                    ipAddress = ipAddress,
-                    deviceId = deviceId,
-                    deviceFingerprint = deviceFingerprint,
-                    deviceInfo = deviceInfo,
-                    status = "DENIED_UNAUTHORIZED",
-                    reason = "Unauthorized Google account tried to open Master Admin."
-                )
-                withContext(NonCancellable) {
-                    runCatching { auth?.signOut() }
-                }
-                return Result.failure(
-                    IllegalAccessException(
-                        "Access denied: $userEmail is not authorized by Firebase Admin rules. Attempt (IP $ipAddress & email) recorded."
+            // Fast strict single-owner gate: reject unauthorized Gmail immediately (0ms wait)
+            if (!user.isEmailVerified || userEmail != MASTER_ADMIN_EMAIL) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    val ipAddress = kotlinx.coroutines.withTimeoutOrNull(3_000L) { fetchPublicIpAddress() } ?: "unknown"
+                    recordLoginAttempt(
+                        uid = user.uid,
+                        email = userEmail,
+                        ipAddress = ipAddress,
+                        deviceId = deviceId,
+                        deviceFingerprint = deviceFingerprint,
+                        deviceInfo = deviceInfo,
+                        status = "DENIED_UNAUTHORIZED",
+                        reason = "Unauthorized Google account attempted Master Admin login (strict single-Gmail lock)."
                     )
+                }
+                persistVerifiedAdmin(null, null)
+                withContext(NonCancellable) {
+                    runCatching { auth?.signOut() }
+                }
+                return Result.failure(
+                    IllegalAccessException("Access denied: Only the authorized Master Admin Gmail is allowed.")
                 )
             }
 
-            recordLoginAttempt(
-                uid = user.uid,
-                email = userEmail,
-                ipAddress = ipAddress,
-                deviceId = deviceId,
-                deviceFingerprint = deviceFingerprint,
-                deviceInfo = deviceInfo,
-                status = "SUCCESS",
-                reason = "Verified Firebase Master Admin Google Sign-In."
-            )
+            // Confirm server-side against Firestore Security Rules (cached-first token for instant login)
+            val verifyState = verifySessionWithFirebaseState(forceTokenRefresh = false)
+            if (verifyState == AdminSessionVerifyState.DENIED) {
+                persistVerifiedAdmin(null, null)
+                withContext(NonCancellable) {
+                    runCatching { auth?.signOut() }
+                }
+                return Result.failure(
+                    IllegalAccessException("Access denied by Firebase Master Admin rules (UID mismatch or revoked).")
+                )
+            }
+
+            // Persist verified session immediately so Admin Studio opens instantly and never auto-logs out
+            persistVerifiedAdmin(user.uid, userEmail)
+
+            // Record successful login audit asynchronously
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                val ipAddress = kotlinx.coroutines.withTimeoutOrNull(3_000L) { fetchPublicIpAddress() } ?: "unknown"
+                recordLoginAttempt(
+                    uid = user.uid,
+                    email = userEmail,
+                    ipAddress = ipAddress,
+                    deviceId = deviceId,
+                    deviceFingerprint = deviceFingerprint,
+                    deviceInfo = deviceInfo,
+                    status = "SUCCESS",
+                    reason = "Verified single-owner Firebase Master Admin Google Sign-In."
+                )
+            }
             Result.success(user.uid)
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Admin Google Sign-In cancelled by user", e)
@@ -794,7 +862,7 @@ class AdminControllerRepository(private val context: Context) {
     }
 
     suspend fun signOutAdmin() {
-        serverVerifiedAdminUid = null
+        persistVerifiedAdmin(null, null)
         withContext(NonCancellable) {
             runCatching { auth?.signOut() }
         }
@@ -1058,15 +1126,8 @@ class AdminControllerRepository(private val context: Context) {
             val cleanSupportPhone = draft.supportPhone.trim().take(40)
 
             val effectiveAdminUid = current.adminUid.ifBlank { uid }
-            val effectiveAdminEmail = draft.adminEmail.trim().lowercase()
-                .ifBlank { current.adminEmail.trim().lowercase() }
-                .ifBlank { currentUserEmail }
-                .take(160)
-            val cleanAllowedAdmins = draft.allowedAdminEmails
-                .map { it.trim().lowercase() }
-                .filter { it.contains("@") && it.length <= 160 }
-                .distinct()
-                .take(10)
+            val effectiveAdminEmail = MASTER_ADMIN_EMAIL
+            val cleanAllowedAdmins = emptyList<String>()
 
             val updatedLocal = draft.copy(
                 adminUid = effectiveAdminUid,
@@ -1387,7 +1448,7 @@ class AdminControllerRepository(private val context: Context) {
             downloads = prefs.getBoolean("f_downloads", true),
             aiAssistant = prefs.getBoolean("f_aiAssistant", true),
             autoDub = prefs.getBoolean("f_autoDub", true),
-            sponsorSkip = prefs.getBoolean("f_sponsorSkip", true),
+            sponsorSkip = prefs.getBoolean("f_sponsorSkip", false),
             faceBlur = prefs.getBoolean("f_faceBlur", true),
             playlists = prefs.getBoolean("f_playlists", true),
             queue = prefs.getBoolean("f_queue", true),
@@ -1514,8 +1575,11 @@ class AdminControllerRepository(private val context: Context) {
     }
 
     companion object {
+        const val MASTER_ADMIN_EMAIL = "alihydarsyedofficial@gmail.com"
         private const val TAG = "AdminControllerRepo"
         private const val PREF_CLIENT_DEVICE_ID = "client_device_id_v1"
+        private const val PREF_VERIFIED_ADMIN_UID = "verified_admin_uid_v1"
+        private const val PREF_VERIFIED_ADMIN_EMAIL = "verified_admin_email_v1"
 
         fun sha256Hex(raw: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

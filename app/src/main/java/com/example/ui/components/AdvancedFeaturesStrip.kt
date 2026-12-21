@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -48,7 +47,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,8 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.data.SponsorBlockClient
-import com.example.data.SponsorSegment
 import com.example.firebase.CloudUserSyncRepository
 import com.example.model.MediaItem
 import com.example.model.SafetySettings
@@ -96,11 +92,6 @@ fun AdvancedFeaturesStrip(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // #1 SponsorBlock state & auto-skip
-    var sponsorSegments by remember(media.id) { mutableStateOf<List<SponsorSegment>>(emptyList()) }
-    val skippedUuids = remember(media.id) { mutableStateListOf<String>() }
-    var lastSkipLabel by remember(media.id) { mutableStateOf<String?>(null) }
-
     // #2 Chapters parsed from description
     val chapters = remember(chaptersDescription) { VideoChaptersParser.parse(chaptersDescription) }
     val activeChapterIdx = remember(chapters, currentPlaybackSec) {
@@ -121,30 +112,6 @@ fun AdvancedFeaturesStrip(
     // #11 Cloud Sync status
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    // Fetch real SponsorBlock segments when video changes
-    LaunchedEffect(media.id, safety.autoSponsorSkip) {
-        if (!safety.autoSponsorSkip) {
-            sponsorSegments = emptyList()
-            return@LaunchedEffect
-        }
-        sponsorSegments = SponsorBlockClient.fetchSegments(media.id)
-    }
-
-    // Enforce SponsorBlock auto-skip live
-    LaunchedEffect(currentPlaybackSec, sponsorSegments, safety.autoSponsorSkip) {
-        if (!safety.autoSponsorSkip || sponsorSegments.isEmpty()) return@LaunchedEffect
-        val hit = SponsorBlockClient.findActiveSegment(
-            segments = sponsorSegments,
-            currentSec = currentPlaybackSec.toDouble(),
-            alreadySkippedUuids = skippedUuids.toSet()
-        )
-        if (hit != null) {
-            skippedUuids.add(hit.uuid)
-            lastSkipLabel = "Skipped ${hit.label}"
-            onSeekSec(hit.endSec.toInt().coerceAtLeast(currentPlaybackSec + 1))
-        }
-    }
-
     // Enforce A-B Loop live
     LaunchedEffect(currentPlaybackSec, safety.abLoopA, safety.abLoopB) {
         val a = safety.abLoopA
@@ -161,7 +128,7 @@ fun AdvancedFeaturesStrip(
             .testTag("advanced_features_strip"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (lastSkipLabel != null || statusBanner != null) {
+        if (statusBanner != null) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
@@ -173,12 +140,12 @@ fun AdvancedFeaturesStrip(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = statusBanner ?: lastSkipLabel.orEmpty(),
+                        text = statusBanner.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { statusBanner = null; lastSkipLabel = null }) {
+                    TextButton(onClick = { statusBanner = null }) {
                         Text("OK", style = MaterialTheme.typography.labelSmall)
                     }
                 }
@@ -218,22 +185,6 @@ fun AdvancedFeaturesStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // #1 SponsorBlock status chip
-            AssistChip(
-                onClick = {
-                    val info = if (sponsorSegments.isEmpty()) "No sponsor segments found" else "${sponsorSegments.size} segments ready"
-                    statusBanner = "SponsorBlock: $info"
-                },
-                leadingIcon = { Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = {
-                    Text(
-                        if (safety.autoSponsorSkip) "SB ${sponsorSegments.size}" else "SB OFF",
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                modifier = Modifier.testTag("adv_sponsorblock_chip")
-            )
-
             // #4 Quick -10s / +10s Seek
             AssistChip(
                 onClick = { onSeekSec((currentPlaybackSec - 10).coerceAtLeast(0)) },
@@ -372,7 +323,7 @@ fun AdvancedFeaturesStrip(
                         val res = CloudUserSyncRepository.pushSnapshot(
                             lastVideoId = media.id,
                             lastPositionSec = currentPlaybackSec,
-                            autoSponsorSkip = safety.autoSponsorSkip,
+                            autoSponsorSkip = false,
                             dataSaverEnabled = dataSaverOn,
                             wifiOnlyDownload = wifiOnlyOn,
                             islamicVocalFilter = safety.islamicMode

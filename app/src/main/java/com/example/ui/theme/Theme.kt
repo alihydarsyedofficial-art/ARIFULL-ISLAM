@@ -3,6 +3,7 @@ package com.example.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import com.example.model.ThemeMode
 
 private val OledColorScheme = darkColorScheme(
@@ -14,13 +15,24 @@ private val OledColorScheme = darkColorScheme(
     onSecondary = OledOnSecondary,
     secondaryContainer = OledSecondaryContainer,
     onSecondaryContainer = OledOnSecondaryContainer,
+    tertiary = OledSecondary,
+    onTertiary = OledOnSecondary,
+    tertiaryContainer = OledTertiaryContainer,
+    onTertiaryContainer = OledOnTertiaryContainer,
     background = OledBackground,
     onBackground = TextPrimary,
     surface = OledSurface,
     onSurface = TextPrimary,
     surfaceVariant = OledSurfaceVariant,
     onSurfaceVariant = TextSecondary,
-    outline = OledOutline
+    surfaceContainerLowest = OledSurfaceContainerLowest,
+    surfaceContainerLow = OledSurfaceContainerLow,
+    surfaceContainer = OledSurfaceContainer,
+    surfaceContainerHigh = OledSurfaceContainerHigh,
+    surfaceContainerHighest = OledSurfaceContainerHighest,
+    surfaceTint = Color.Transparent,
+    outline = OledOutline,
+    outlineVariant = OledOutlineVariant
 )
 
 private val AmoledColorScheme = darkColorScheme(
@@ -32,13 +44,24 @@ private val AmoledColorScheme = darkColorScheme(
     onSecondary = AmoledOnSecondary,
     secondaryContainer = AmoledSecondaryContainer,
     onSecondaryContainer = AmoledOnSecondaryContainer,
+    tertiary = AmoledSecondary,
+    onTertiary = AmoledOnSecondary,
+    tertiaryContainer = AmoledTertiaryContainer,
+    onTertiaryContainer = AmoledOnTertiaryContainer,
     background = AmoledBackground,
     onBackground = TextPrimary,
     surface = AmoledSurface,
     onSurface = TextPrimary,
     surfaceVariant = AmoledSurfaceVariant,
     onSurfaceVariant = TextSecondary,
-    outline = AmoledOutline
+    surfaceContainerLowest = AmoledSurfaceContainerLowest,
+    surfaceContainerLow = AmoledSurfaceContainerLow,
+    surfaceContainer = AmoledSurfaceContainer,
+    surfaceContainerHigh = AmoledSurfaceContainerHigh,
+    surfaceContainerHighest = AmoledSurfaceContainerHighest,
+    surfaceTint = Color.Transparent,
+    outline = AmoledOutline,
+    outlineVariant = AmoledOutlineVariant
 )
 
 private val CinemaColorScheme = darkColorScheme(
@@ -50,13 +73,24 @@ private val CinemaColorScheme = darkColorScheme(
     onSecondary = CinemaOnSecondary,
     secondaryContainer = CinemaSecondaryContainer,
     onSecondaryContainer = CinemaOnSecondaryContainer,
+    tertiary = CinemaPrimary,
+    onTertiary = CinemaOnPrimary,
+    tertiaryContainer = CinemaTertiaryContainer,
+    onTertiaryContainer = CinemaOnTertiaryContainer,
     background = CinemaBackground,
     onBackground = TextPrimary,
     surface = CinemaSurface,
     onSurface = TextPrimary,
     surfaceVariant = CinemaSurfaceVariant,
     onSurfaceVariant = TextSecondary,
-    outline = CinemaOutline
+    surfaceContainerLowest = CinemaSurfaceContainerLowest,
+    surfaceContainerLow = CinemaSurfaceContainerLow,
+    surfaceContainer = CinemaSurfaceContainer,
+    surfaceContainerHigh = CinemaSurfaceContainerHigh,
+    surfaceContainerHighest = CinemaSurfaceContainerHighest,
+    surfaceTint = Color.Transparent,
+    outline = CinemaOutline,
+    outlineVariant = CinemaOutlineVariant
 )
 
 @Composable

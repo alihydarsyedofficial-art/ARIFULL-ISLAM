@@ -84,21 +84,25 @@ export async function verifyFirebaseIdToken(token, env) {
 }
 
 export function isAuthorizedAdmin(user, env) {
-  if (!user || !user.uid || !user.emailVerified) return false;
-  const adminUids = String(env?.ADMIN_UIDS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const adminEmails = String(env?.ADMIN_EMAILS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  if (adminUids.includes(user.uid)) return true;
-  if (adminEmails.includes(user.email)) return true;
-  if (adminUids.length === 0 && adminEmails.length === 0) {
-    return user.email === DEFAULT_BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  if (!user || !user.uid || user.emailVerified !== true) return false;
+  const ownerEmail = DEFAULT_BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase();
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  if (!ownerEmail || userEmail !== ownerEmail) return false;
+
+  const rawAdminUids = String(env?.ADMIN_UIDS || '').trim();
+  if (rawAdminUids) {
+    // Strict single-UID binding: reject comma-separated multi-admin sprawl
+    const pinnedUid = rawAdminUids.split(',').map((s) => s.trim()).filter(Boolean);
+    if (pinnedUid.length !== 1 || user.uid !== pinnedUid[0]) return false;
   }
-  return false;
+
+  const rawAdminEmails = String(env?.ADMIN_EMAILS || '').trim().toLowerCase();
+  if (rawAdminEmails) {
+    const pinnedEmail = rawAdminEmails.split(',').map((s) => s.trim()).filter(Boolean);
+    if (pinnedEmail.length !== 1 || userEmail !== pinnedEmail[0]) return false;
+  }
+
+  return true;
 }
 
 export async function requireAdminAuth(request, env) {

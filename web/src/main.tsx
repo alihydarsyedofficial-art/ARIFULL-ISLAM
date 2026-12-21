@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { checkAndApplyLiveUpdate } from './utils/liveSync';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles.css';
 
 function isBrowserExtensionError(source?: string, stack?: string): boolean {
@@ -42,62 +43,6 @@ window.addEventListener('error', (event) => {
   console.warn('[TRICK A4IF TUBE] Global runtime error:', msg);
 });
 
-interface BoundaryState {
-  hasError: boolean;
-  message: string;
-}
-
-class ErrorBoundary extends React.Component<{ children: React.ReactNode }, BoundaryState> {
-  state: BoundaryState = { hasError: false, message: '' };
-
-  static getDerivedStateFromError(error: Error): BoundaryState {
-    return { hasError: true, message: error?.message || 'Unexpected rendering issue' };
-  }
-
-  componentDidCatch(error: Error) {
-    console.error('[TRICK A4IF TUBE] ErrorBoundary caught:', error);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div
-          style={{
-            padding: 24,
-            color: '#fff',
-            background: '#07070c',
-            minHeight: '100vh',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-            alignItems: 'flex-start',
-          }}
-        >
-          <h2 style={{ margin: 0 }}>TRICK A4IF TUBE — Safe Recovery</h2>
-          <p style={{ margin: 0, color: '#a1a1b5' }}>{this.state.message}</p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="icon-btn primary"
-              onClick={() => this.setState({ hasError: false, message: '' })}
-            >
-              Resume App
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => window.location.reload()}
-            >
-              Reload Page
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
 const initApiBase =
   typeof window !== 'undefined' ? window.venomElectron?.apiBaseUrl || '' : '';
 void checkAndApplyLiveUpdate(initApiBase, { autoReloadOnNewVersion: true });
@@ -106,7 +51,7 @@ const rootEl = document.getElementById('root');
 if (rootEl) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
-      <ErrorBoundary>
+      <ErrorBoundary title="TRICK A4IF TUBE — Safe Recovery">
         <App />
       </ErrorBoundary>
     </React.StrictMode>,

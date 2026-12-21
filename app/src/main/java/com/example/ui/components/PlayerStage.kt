@@ -77,6 +77,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -85,8 +88,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.BrightnessHigh
@@ -117,11 +121,11 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Lock
@@ -135,18 +139,23 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -186,9 +195,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaApiClient
+import com.example.data.StreamUrlsResult
 import com.example.firebase.AppFeatureFlags
 import com.example.model.AutoDubState
 import com.example.model.BackgroundPlaybackState
+import com.example.model.DownloadQuality
 import com.example.model.DubVoiceGender
 import com.example.model.DubbingLanguage
 import com.example.model.EqPreset
@@ -322,6 +333,9 @@ fun PlayerStage(
     onToggleMenFaceBlur: () -> Unit = {},
     onToggleAutoSponsorSkip: () -> Unit = {},
     onDownloadMedia: ((MediaItem, String) -> Unit)? = null,
+    onDownloadWithQuality: ((MediaItem, String, DownloadQuality?, String?) -> Unit)? = null,
+    availableDownloadStreams: StreamUrlsResult? = null,
+    onPrevious: () -> Unit = {},
     onNext: () -> Unit,
     onVideoEnded: () -> Unit = onNext,
     onRetryStream: (MediaItem) -> Unit,
@@ -336,9 +350,14 @@ fun PlayerStage(
     onToggleVideoFillCrop: () -> Unit = {},
     currentRelayUrl: String = "",
     onSaveRelayUrl: ((String) -> Unit)? = null,
+    upNextQueue: List<MediaItem> = emptyList(),
+    onPlayQueuedItem: (MediaItem) -> Unit = {},
+    onRemoveQueuedItem: (Int) -> Unit = {},
+    onClearQueue: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showUpNextSheet by remember { mutableStateOf(false) }
     var showRelaySetupDialog by remember { mutableStateOf(false) }
     var relayUrlDraft by remember(currentRelayUrl, showRelaySetupDialog) {
         mutableStateOf(currentRelayUrl)
@@ -404,6 +423,7 @@ fun PlayerStage(
     var showDubbingPanel by remember { mutableStateOf(false) }
     val playerScope = rememberCoroutineScope()
     var showMoreOptionsMenu by remember(currentMedia.id) { mutableStateOf(false) }
+    var showDownloadFormatDialog by remember(currentMedia.id) { mutableStateOf(false) }
     var showPinLockDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinMessage by remember { mutableStateOf<String?>(null) }
@@ -424,11 +444,11 @@ fun PlayerStage(
     var vocalFilterActive by remember(safety.islamicMode) {
         mutableStateOf(safety.islamicMode)
     }
-    var sponsorSkippedToast by remember(currentMedia.id, currentMedia.source) {
-        mutableStateOf<String?>(null)
+    var showOnVideoControls by remember(currentMedia.id, currentMedia.source) {
+        mutableStateOf(false)
     }
-    var lastSkippedSponsorEnd by remember(currentMedia.id, currentMedia.source) {
-        mutableIntStateOf(-1)
+    var onVideoControlsInteractionTick by remember(currentMedia.id, currentMedia.source) {
+        mutableIntStateOf(0)
     }
     var faceScanResult by remember(currentMedia.id, currentMedia.source) {
         mutableStateOf(FaceScanResult())
@@ -517,27 +537,42 @@ fun PlayerStage(
         playerHudFeedback = System.nanoTime() to label
     }
 
-    LaunchedEffect(directStreamFailed, isDirectStreamLoading, hasIframeError, currentMedia.id, currentMedia.source) {
+    LaunchedEffect(directStreamFailed, isDirectStreamLoading, hasIframeError, isVideoPlaying, hasEverStartedPlaying, currentMedia.id, currentMedia.source) {
         if (
             !isDirectStreamLoading &&
             directStreamFailed &&
             hasIframeError &&
+            !isVideoPlaying &&
+            !hasEverStartedPlaying &&
             currentMedia.source == MediaSource.YOUTUBE &&
             embedError == null
         ) {
-            embedError = "Playback restricted on embed (no login required). Tap Retry Stream or MP3 Audio."
+            // Brief settle grace prevents transient embed/fallback handoff from flashing an error overlay
+            delay(1200L)
+            if (
+                !isDirectStreamLoading &&
+                directStreamFailed &&
+                hasIframeError &&
+                !isVideoPlaying &&
+                !hasEverStartedPlaying &&
+                currentMedia.source == MediaSource.YOUTUBE &&
+                embedError == null
+            ) {
+                embedError = "Unable to load this video right now."
+            }
         }
     }
 
     LaunchedEffect(isVideoPlaying) {
         if (isVideoPlaying) {
             hasEverStartedPlaying = true
+            embedError = null
+            hasIframeError = false
         }
     }
 
     // Automatic login-free watchdog: pause while direct/cloud-proxy stream is actively resolving,
-    // NEVER trigger after playback has already started (e.g. user paused), and only escalate
-    // after a generous buffering grace window.
+    // NEVER trigger after playback has already started, and silently recover before showing any error.
     LaunchedEffect(
         currentMedia.id,
         currentMedia.source,
@@ -556,7 +591,7 @@ fun PlayerStage(
         ) {
             return@LaunchedEffect
         }
-        delay(7500L)
+        delay(5000L)
         if (
             !isVideoPlaying &&
             !hasEverStartedPlaying &&
@@ -566,14 +601,14 @@ fun PlayerStage(
         ) {
             if (!directStreamFailed) {
                 onSilentRetryStream(currentMedia.copy(startPositionMs = currentPlaybackSec * 1000L))
-                delay(5500L)
+                delay(4000L)
                 if (!isVideoPlaying && !hasEverStartedPlaying && !isDirectStreamLoading && currentMedia.source == MediaSource.YOUTUBE && embedError == null) {
                     hasIframeError = true
-                    embedError = "This video requires direct playback (no login needed). Tap Retry Stream or MP3 Audio."
+                    embedError = "Unable to load this video right now."
                 }
             } else if (embedError == null) {
                 hasIframeError = true
-                embedError = "This video is restricted in embed mode (no login needed). Tap Retry Stream or MP3 Audio."
+                embedError = "Unable to load this video right now."
             }
         }
     }
@@ -612,27 +647,10 @@ fun PlayerStage(
         else -> 78
     }
 
-    LaunchedEffect(currentPlaybackSec, sponsorSegments, safety.autoSponsorSkip) {
-        if (!safety.autoSponsorSkip || sponsorSegments.isEmpty()) return@LaunchedEffect
-        val hit = sponsorSegments.firstOrNull { seg ->
-            val start = seg.startSec.toInt()
-            val end = seg.endSec.toInt()
-            end > start + 2 && currentPlaybackSec in start until (end - 1)
-        } ?: return@LaunchedEffect
-        val targetEnd = hit.endSec.toInt()
-        if (targetEnd != lastSkippedSponsorEnd) {
-            lastSkippedSponsorEnd = targetEnd
-            seekCommand = System.nanoTime() to targetEnd
-            val skippedSecs = (hit.endSec - hit.startSec).toInt().coerceAtLeast(1)
-            val label = hit.category.replace('_', ' ').replaceFirstChar { it.uppercase() }
-            sponsorSkippedToast = "Skipped $label (+${skippedSecs}s)"
-        }
-    }
-
-    LaunchedEffect(sponsorSkippedToast) {
-        if (sponsorSkippedToast != null) {
-            delay(3200)
-            sponsorSkippedToast = null
+    LaunchedEffect(showOnVideoControls, isVideoPlaying, onVideoControlsInteractionTick) {
+        if (showOnVideoControls && isVideoPlaying) {
+            delay(3000L)
+            showOnVideoControls = false
         }
     }
 
@@ -1060,18 +1078,29 @@ fun PlayerStage(
                     onFloatingDragDelta(dragAmount.x, dragAmount.y)
                 }
             } else {
-                var dragTotal = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { dragTotal = 0f },
-                    onDragEnd = {
-                        if (dragTotal < -42f) {
-                            onToggleMiniPlayer()
-                        }
-                        dragTotal = 0f
+                var dragTotalX = 0f
+                var dragTotalY = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        dragTotalX = 0f
+                        dragTotalY = 0f
                     },
-                    onDragCancel = { dragTotal = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        dragTotal += dragAmount
+                    onDragEnd = {
+                        if (dragTotalY < -42f) {
+                            onToggleMiniPlayer()
+                        } else if (dragTotalY > 56f || abs(dragTotalX) > 100f) {
+                            onClosePlayer()
+                        }
+                        dragTotalX = 0f
+                        dragTotalY = 0f
+                    },
+                    onDragCancel = {
+                        dragTotalX = 0f
+                        dragTotalY = 0f
+                    },
+                    onDrag = { _, dragAmount ->
+                        dragTotalX += dragAmount.x
+                        dragTotalY += dragAmount.y
                     }
                 )
             }
@@ -1090,8 +1119,8 @@ fun PlayerStage(
                     )
                     .then(dragModifier)
                     .testTag("live_docked_mini_player"),
-                color = Color(0xF511131C),
-                tonalElevation = 10.dp,
+                color = Color(0xF5141414),
+                tonalElevation = 0.dp,
                 shadowElevation = 14.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1099,7 +1128,7 @@ fun PlayerStage(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0A0C12))
+                            .background(Color(0xFF0E0E0E))
                             .padding(vertical = 5.dp)
                             .testTag("floating_mini_player_drag_handle"),
                         contentAlignment = Alignment.Center
@@ -1416,7 +1445,7 @@ fun PlayerStage(
             .clip(RoundedCornerShape(14.dp))
             .border(
                 1.dp,
-                Color(0xFF1F1F28),
+                Color(0xFF2A2A2A),
                 RoundedCornerShape(14.dp)
             )
     }
@@ -1439,12 +1468,12 @@ fun PlayerStage(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 196.dp, max = 236.dp)
-                        .background(Color(0xFF0A0D16))
+                        .background(Color(0xFF121212))
                 } else {
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = bounds.maxVideoHeightDp.dp)
-                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
                         .clipToBounds()
                         .background(Color.Black)
                 },
@@ -1483,7 +1512,7 @@ fun PlayerStage(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF0A0D16))
+                                .background(Color(0xFF121212))
                                 .testTag("mp3_pip_compact_stage"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1516,7 +1545,7 @@ fun PlayerStage(
                                             .size(38.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .border(1.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF1B2338)),
+                                            .background(Color(0xFF222222)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (currentMedia.thumbnailUrl.isNotBlank()) {
@@ -1597,7 +1626,7 @@ fun PlayerStage(
                             .heightIn(min = 248.dp)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0xFF13192B), Color(0xFF0A0D16))
+                                    listOf(Color(0xFF1E1E1E), Color(0xFF0F0F0F))
                                 )
                             )
                             .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -1646,7 +1675,7 @@ fun PlayerStage(
                                             MaterialTheme.colorScheme.secondary,
                                             RoundedCornerShape(14.dp)
                                         )
-                                        .background(Color(0xFF1B2338)),
+                                        .background(Color(0xFF222222)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (currentMedia.thumbnailUrl.isNotBlank()) {
@@ -1779,7 +1808,7 @@ fun PlayerStage(
                                         colors = SliderDefaults.colors(
                                             thumbColor = MaterialTheme.colorScheme.secondary,
                                             activeTrackColor = MaterialTheme.colorScheme.secondary,
-                                            inactiveTrackColor = Color(0xFF334155)
+                                            inactiveTrackColor = Color(0xFF3A3A3A)
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
@@ -2183,9 +2212,6 @@ fun PlayerStage(
                     }
                 }
 
-                // SponsorBlock skips silently in the background without disruptive toast popups
-                @Suppress("UNUSED_EXPRESSION")
-                sponsorSkippedToast
 
                 if (
                     isDubActive &&
@@ -2330,6 +2356,153 @@ fun PlayerStage(
                                     contentDescription = "More video options",
                                     tint = Color.White,
                                     modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // YouTube-style Bottom-Right Fullscreen button inside the video frame
+                if (!isInPipMode && playbackMode == PlaybackMode.MP4 && !isFullscreenLandscape) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x8A000000),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
+                        IconButton(
+                            onClick = { applyLandscapeFullscreen(true) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("player_fullscreen_landscape_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Fullscreen,
+                                contentDescription = "Enter fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Native YouTube-style tap/double-tap gesture band (leaves top corners & bottom scrub bar unobstructed)
+                if (
+                    !isInPipMode &&
+                    playbackMode == PlaybackMode.MP4 &&
+                    embedError == null &&
+                    !isVideoEndedOverlay &&
+                    !showAbLoopOverlay &&
+                    !showSleepTimerOverlay
+                ) {
+                    val togglePlayPauseAction: () -> Unit = {
+                        if (currentMedia.source == MediaSource.YOUTUBE) {
+                            val nextPaused = isVideoPlaying
+                            webPauseCommand = System.nanoTime() to nextPaused
+                            isVideoPlaying = !nextPaused
+                        } else {
+                            nativePlayPauseToggleTick += 1L
+                        }
+                        onVideoControlsInteractionTick += 1
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 56.dp, bottom = 52.dp)
+                            .pointerInput(currentMedia.id, currentMedia.source) {
+                                detectTapGestures(
+                                    onTap = {
+                                        showOnVideoControls = !showOnVideoControls
+                                        if (showOnVideoControls) {
+                                            onVideoControlsInteractionTick += 1
+                                        }
+                                    },
+                                    onDoubleTap = { offset ->
+                                        val third = size.width / 3f
+                                        when {
+                                            offset.x < third -> {
+                                                triggerQuickSeek(-10)
+                                            }
+                                            offset.x > third * 2f -> {
+                                                triggerQuickSeek(10)
+                                            }
+                                            else -> {
+                                                togglePlayPauseAction()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            .testTag("player_video_gesture_layer")
+                    )
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showOnVideoControls,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x66000000))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("player_on_video_controls_overlay")
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onVideoControlsInteractionTick += 1
+                                    onPrevious()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x88000000))
+                                    .testTag("player_overlay_prev_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SkipPrevious,
+                                    contentDescription = "Previous video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = togglePlayPauseAction,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xB3000000))
+                                    .testTag("player_overlay_play_pause_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (isVideoPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isVideoPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    onVideoControlsInteractionTick += 1
+                                    onNext()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x88000000))
+                                    .testTag("player_overlay_next_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SkipNext,
+                                    contentDescription = stringResource(R.string.cd_next),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
                         }
@@ -2559,7 +2732,7 @@ fun PlayerStage(
                     )
                 }
 
-                if (embedError != null && !latestIsDirectStreamLoading) {
+                if (embedError != null && !latestIsDirectStreamLoading && !isVideoPlaying) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2577,11 +2750,7 @@ fun PlayerStage(
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(24.dp)
                             )
-                            val errorHeadline = if (!WebViewRuntimeGuard.canSafelyUseWebView()) {
-                                "YouTube blocked direct stream on this cloud/emulator IP. Use a phone, set a Cloudflare Edge relay, or tap Open."
-                            } else {
-                                "Unable to load this video right now."
-                            }
+                            val errorHeadline = "Unable to load this video right now."
                             Text(
                                 text = errorHeadline,
                                 style = MaterialTheme.typography.bodySmall,
@@ -2882,7 +3051,7 @@ fun PlayerStage(
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (isChannelSubscribed) {
-                                            Color(0xFF27272F)
+                                            Color(0xFF272727)
                                         } else {
                                             Color.White
                                         },
@@ -2928,55 +3097,9 @@ fun PlayerStage(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Close player",
-                                tint = Color(0xFF9CA3AF)
+                                contentDescription = "Close player and stop playback",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        IconButton(
-                            onClick = onNext,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF16161D))
-                                .testTag("player_next_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SkipNext,
-                                contentDescription = stringResource(R.string.cd_next),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        if (playbackMode == PlaybackMode.MP4) {
-                            IconButton(
-                                onClick = { applyLandscapeFullscreen(!isFullscreenLandscape && !isLandscapeConfig) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF16161D))
-                                    .testTag("player_fullscreen_landscape_btn")
-                            ) {
-                                Icon(
-                                    imageVector = if (isFullscreenLandscape || isLandscapeConfig) {
-                                        Icons.Filled.FullscreenExit
-                                    } else {
-                                        Icons.Filled.Fullscreen
-                                    },
-                                    contentDescription = "Toggle landscape fullscreen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -3086,48 +3209,6 @@ fun PlayerStage(
                         }
                     }
 
-                    if (features.backgroundAudio && onStartBackgroundPlay != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onStartBackgroundPlay(
-                                        currentMedia,
-                                        if (playbackMode == PlaybackMode.MP3) {
-                                            backgroundPlayback.positionMs
-                                        } else {
-                                            currentPlaybackSec * 1000L
-                                        }
-                                    )
-                                }
-                                .testTag("player_bg_play_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Headphones,
-                                    contentDescription = "Play in background with screen off",
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Bg Play",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
-                    }
-
                     if (currentMedia.source != MediaSource.OFFLINE_LOCAL) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -3181,28 +3262,22 @@ fun PlayerStage(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (wifiOnlyOn && !NetworkDataSaver.isOnUnmeteredWifi(context)) {
-                                        Toast.makeText(context, "Wi-Fi Only ON — connect to Wi-Fi to download", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        onDownloadMedia(currentMedia, "mp4")
-                                    }
-                                }
-                                .testTag("player_download_mp4_btn")
+                                .clickable { showDownloadFormatDialog = true }
+                                .testTag("player_download_btn")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Download,
-                                    contentDescription = "Download MP4 video",
+                                    contentDescription = "Download media",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Download MP4",
+                                    text = "Download",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -3211,41 +3286,442 @@ fun PlayerStage(
                                 )
                             }
                         }
+                    }
 
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (wifiOnlyOn && !NetworkDataSaver.isOnUnmeteredWifi(context)) {
-                                        Toast.makeText(context, "Wi-Fi Only ON — connect to Wi-Fi to download", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        onDownloadMedia(currentMedia, "mp3")
+                    // Up Next Queue bottom sheet trigger
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showUpNextSheet = true }
+                            .testTag("player_up_next_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = "Open Up Next queue",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (upNextQueue.isNotEmpty()) "Up Next (${upNextQueue.size})" else "Up Next",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                if (showDownloadFormatDialog && (onDownloadMedia != null || onDownloadWithQuality != null)) {
+                    var selectedFormat by remember(currentMedia.id) { mutableStateOf("mp4") }
+                    var selectedQuality by remember(currentMedia.id, safety.downloadQuality) {
+                        mutableStateOf(safety.downloadQuality)
+                    }
+                    val detectedVideoCandidates = remember(availableDownloadStreams) {
+                        ((availableDownloadStreams?.videoCandidates.orEmpty()) +
+                            (availableDownloadStreams?.adaptiveVideoCandidates.orEmpty()))
+                            .filter { !it.isAudioOnly }
+                    }
+                    val detectedAudioOptions = remember(availableDownloadStreams) {
+                        availableDownloadStreams?.audioCandidates
+                            .orEmpty()
+                            .filter { it.bitrate > 0 }
+                            .sortedByDescending { it.bitrate }
+                            .distinctBy { "${(it.bitrate / 1000)}_${it.mimeType.substringBefore(';')}" }
+                            .take(4)
+                    }
+                    var selectedAudioLabel by remember(currentMedia.id, detectedAudioOptions) {
+                        val first = detectedAudioOptions.firstOrNull()
+                        val initial = if (first != null) {
+                            val codec = if (first.mimeType.contains("webm", ignoreCase = true) ||
+                                first.mimeType.contains("opus", ignoreCase = true)
+                            ) "Opus" else "M4A"
+                            "${first.bitrate / 1000} kbps • $codec"
+                        } else {
+                            "Auto Audio"
+                        }
+                        mutableStateOf(initial)
+                    }
+
+                    AlertDialog(
+                        onDismissRequest = { showDownloadFormatDialog = false },
+                        title = {
+                            Text(
+                                text = "Download Options",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = currentMedia.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedFormat == "mp4",
+                                        onClick = { selectedFormat = "mp4" },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("MP4 Video") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_download_format_mp4_tab")
+                                    )
+                                    FilterChip(
+                                        selected = selectedFormat == "mp3",
+                                        onClick = { selectedFormat = "mp3" },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("MP3 Audio") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_download_format_mp3_tab")
+                                    )
+                                }
+
+                                if (selectedFormat == "mp4") {
+                                    val tiers = listOf(
+                                        DownloadQuality.AUTO,
+                                        DownloadQuality.HD_720,
+                                        DownloadQuality.SD_360
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        tiers.forEach { tier ->
+                                            val bestMatch = detectedVideoCandidates
+                                                .filter { it.heightPx in 1..tier.maxHeight }
+                                                .maxWithOrNull(compareBy({ it.heightPx }, { it.fps }, { it.bitrate }))
+                                            val metaParts = buildList {
+                                                if (bestMatch != null && bestMatch.heightPx > 0) {
+                                                    add("${bestMatch.heightPx}p")
+                                                } else {
+                                                    add("up to ${tier.maxHeight}p")
+                                                }
+                                                if (bestMatch != null && bestMatch.fps > 30) {
+                                                    add("${bestMatch.fps}fps")
+                                                }
+                                                if (bestMatch != null && bestMatch.bitrate > 0) {
+                                                    val mbps = bestMatch.bitrate / 1_000_000.0
+                                                    add(String.format("%.1f Mbps", mbps))
+                                                }
+                                            }
+                                            val isSelected = selectedQuality == tier
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { selectedQuality = tier }
+                                                    .testTag("player_download_quality_${tier.name.lowercase()}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    RadioButton(
+                                                        selected = isSelected,
+                                                        onClick = { selectedQuality = tier }
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = tier.label,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Text(
+                                                            text = metaParts.joinToString(" • "),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (detectedVideoCandidates.isEmpty()) {
+                                            Text(
+                                                text = "Exact stream details resolve automatically when download starts.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (detectedAudioOptions.isEmpty()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Best available audio",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Text(
+                                                            text = "Highest real bitrate resolved automatically",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            detectedAudioOptions.forEach { aud ->
+                                                val codec = if (aud.mimeType.contains("webm", ignoreCase = true) ||
+                                                    aud.mimeType.contains("opus", ignoreCase = true)
+                                                ) "Opus" else "M4A"
+                                                val label = "${aud.bitrate / 1000} kbps • $codec"
+                                                val isSelected = selectedAudioLabel == label
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (isSelected) {
+                                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { selectedAudioLabel = label }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        RadioButton(
+                                                            selected = isSelected,
+                                                            onClick = { selectedAudioLabel = label }
+                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = label,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                            Text(
+                                                                text = "Direct extracted audio stream",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                                .testTag("player_download_mp3_btn")
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showDownloadFormatDialog = false
+                                    if (wifiOnlyOn && !NetworkDataSaver.isOnUnmeteredWifi(context)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Wi-Fi Only ON — connect to Wi-Fi to download",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@Button
+                                    }
+                                    if (selectedFormat == "mp4") {
+                                        if (onDownloadWithQuality != null) {
+                                            onDownloadWithQuality(currentMedia, "mp4", selectedQuality, selectedQuality.label)
+                                        } else {
+                                            onDownloadMedia?.invoke(currentMedia, "mp4")
+                                        }
+                                    } else {
+                                        if (onDownloadWithQuality != null) {
+                                            onDownloadWithQuality(currentMedia, "mp3", null, selectedAudioLabel)
+                                        } else {
+                                            onDownloadMedia?.invoke(currentMedia, "mp3")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        if (selectedFormat == "mp4") "player_download_mp4_btn"
+                                        else "player_download_mp3_btn"
+                                    )
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (selectedFormat == "mp4") "Download ${selectedQuality.label}"
+                                    else "Download MP3"
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showDownloadFormatDialog = false },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
+                }
+
+                if (showUpNextSheet) {
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    ModalBottomSheet(
+                        onDismissRequest = { showUpNextSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Download,
-                                    contentDescription = "Download MP3 audio",
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
                                 Text(
-                                    text = "Download MP3",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    text = "Up Next (${upNextQueue.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
+                                if (upNextQueue.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { onClearQueue() },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Clear All")
+                                    }
+                                }
+                            }
+                            if (upNextQueue.isEmpty()) {
+                                Text(
+                                    text = "Your queue is empty. Add videos from the feed to play them next.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 18.dp)
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 360.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    upNextQueue.forEachIndexed { idx, item ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    showUpNextSheet = false
+                                                    onPlayQueuedItem(item)
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                AsyncImage(
+                                                    model = item.thumbnailUrl,
+                                                    contentDescription = item.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(width = 76.dp, height = 44.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color.Black)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.title,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    if (item.channel.isNotBlank()) {
+                                                        Text(
+                                                            text = item.channel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { onRemoveQueuedItem(idx) }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Delete,
+                                                        contentDescription = "Remove from queue",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -3292,6 +3768,36 @@ fun PlayerStage(
                                     )
                                 }
 
+                                if (features.backgroundAudio && onStartBackgroundPlay != null) {
+                                    FilterChip(
+                                        selected = backgroundPlayback.isActive,
+                                        onClick = {
+                                            showMoreOptionsMenu = false
+                                            onStartBackgroundPlay(
+                                                currentMedia,
+                                                if (playbackMode == PlaybackMode.MP3) {
+                                                    backgroundPlayback.positionMs
+                                                } else {
+                                                    currentPlaybackSec * 1000L
+                                                }
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                if (backgroundPlayback.isActive) "Background Player ON"
+                                                else "Background Player"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("player_bg_play_btn")
+                                    )
+                                }
+
                                 if (features.faceBlur && playbackMode == PlaybackMode.MP4) {
                                     Text(
                                         text = "Privacy Blur",
@@ -3303,28 +3809,32 @@ fun PlayerStage(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         FilterChip(
-                                            selected = safety.faceBlurMode.isWomenBlurEnabled,
+                                            selected = safety.faceBlurMode == FaceBlurMode.OFF,
+                                            onClick = {
+                                                if (safety.faceBlurMode == FaceBlurMode.WOMEN_FACES) onToggleWomenFaceBlur()
+                                                else if (safety.faceBlurMode == FaceBlurMode.MEN_FACES) onToggleMenFaceBlur()
+                                                else if (safety.faceBlurMode != FaceBlurMode.OFF) onCycleFaceBlur()
+                                            },
+                                            label = { Text("Off") },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("player_face_blur_off_btn")
+                                        )
+                                        FilterChip(
+                                            selected = safety.faceBlurMode == FaceBlurMode.WOMEN_FACES,
                                             onClick = onToggleWomenFaceBlur,
-                                            label = { Text("Women Blur") },
+                                            label = { Text("Blur Women") },
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("player_women_face_blur_btn")
                                         )
                                         FilterChip(
-                                            selected = safety.faceBlurMode.isMenBlurEnabled,
+                                            selected = safety.faceBlurMode == FaceBlurMode.MEN_FACES,
                                             onClick = onToggleMenFaceBlur,
-                                            label = { Text("Men Blur") },
+                                            label = { Text("Blur Men") },
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("player_men_face_blur_btn")
-                                        )
-                                        FilterChip(
-                                            selected = safety.faceBlurMode.isFullFrameBlurEnabled,
-                                            onClick = onCycleFaceBlur,
-                                            label = { Text(safety.faceBlurMode.label) },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("player_face_blur_btn")
                                         )
                                     }
                                 }
@@ -3505,17 +4015,6 @@ fun PlayerStage(
                                             .testTag("adv_volume_up_chip")
                                     )
                                     FilterChip(
-                                        selected = safety.autoSponsorSkip,
-                                        onClick = onToggleAutoSponsorSkip,
-                                        label = { Text(if (safety.autoSponsorSkip) "SB ${sponsorSegments.size}" else "SB OFF") },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("adv_sponsorblock_chip")
-                                    )
-                                    FilterChip(
                                         selected = safety.bilingualCaptions,
                                         onClick = onToggleBilingualCaptions,
                                         label = { Text(if (safety.bilingualCaptions) "BN CC" else "CC") },
@@ -3571,7 +4070,7 @@ fun PlayerStage(
                                                 val res = CloudUserSyncRepository.pushSnapshot(
                                                     lastVideoId = currentMedia.id,
                                                     lastPositionSec = currentPlaybackSec,
-                                                    autoSponsorSkip = safety.autoSponsorSkip,
+                                                    autoSponsorSkip = false,
                                                     dataSaverEnabled = dataSaverOn,
                                                     wifiOnlyDownload = wifiOnlyOn,
                                                     islamicVocalFilter = vocalFilterActive
@@ -6010,6 +6509,16 @@ private fun NativeDspMediaPlayer(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        var pinchZoomScale by remember(media.id) { mutableFloatStateOf(1f) }
+        var pinchZoomBadge by remember(media.id) { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(pinchZoomBadge) {
+            if (pinchZoomBadge != null) {
+                delay(900L)
+                pinchZoomBadge = null
+            }
+        }
+
         if (isAudioOnly) {
             Box(
                 modifier = Modifier
@@ -6018,7 +6527,7 @@ private fun NativeDspMediaPlayer(
                         Brush.verticalGradient(
                             listOf(
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                Color(0xFF0A0D16),
+                                Color(0xFF121212),
                                 Color.Black
                             )
                         )
@@ -6038,13 +6547,16 @@ private fun NativeDspMediaPlayer(
                     videoHeight = videoHeightPx,
                     fillCrop = safety.videoFillCrop
                 )
-                val vidModifier = if (transform.contentWidth > 0f && transform.contentHeight > 0f) {
+                val vidModifier = (if (transform.contentWidth > 0f && transform.contentHeight > 0f) {
                     Modifier.requiredSize(
                         width = transform.contentWidth.dp,
                         height = transform.contentHeight.dp
                     )
                 } else {
                     Modifier.fillMaxSize()
+                }).graphicsLayer {
+                    scaleX = pinchZoomScale
+                    scaleY = pinchZoomScale
                 }
                 AndroidView(
                     factory = { ctx ->
@@ -6210,12 +6722,41 @@ private fun NativeDspMediaPlayer(
                         )
                     }
                     .pointerInput(media.id) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var didPinch = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoomChange = event.calculateZoom()
+                                    if (zoomChange != 1f) {
+                                        didPinch = true
+                                        val nextScale = (pinchZoomScale * zoomChange).coerceIn(1f, 2.2f)
+                                        pinchZoomScale = nextScale
+                                        pinchZoomBadge = if (nextScale <= 1.05f) {
+                                            "Fit to screen"
+                                        } else {
+                                            "Zoom ${String.format(java.util.Locale.US, "%.1fx", nextScale)}"
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                            if (didPinch && pinchZoomScale < 1.08f) {
+                                pinchZoomScale = 1f
+                                pinchZoomBadge = "Fit to screen"
+                            }
+                        }
+                    }
+                    .pointerInput(media.id) {
                         var dragIsLeft = true
                         detectVerticalDragGestures(
                             onDragStart = { startOffset ->
                                 dragIsLeft = startOffset.x < size.width / 2f
                             },
                             onVerticalDrag = { change, dragAmount ->
+                                if (abs(dragAmount) < 0.5f) return@detectVerticalDragGestures
                                 change.consume()
                                 val deltaNorm = (-dragAmount) / (size.height.coerceAtLeast(240).toFloat() * 0.75f)
                                 if (dragIsLeft) {
@@ -6250,6 +6791,26 @@ private fun NativeDspMediaPlayer(
             )
         }
 
+        // Pinch-to-Zoom Status Pill
+        if (pinchZoomBadge != null) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xD9161616),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 52.dp)
+                    .testTag("player_pinch_zoom_pill")
+            ) {
+                Text(
+                    text = pinchZoomBadge.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         // Vanced Double-Tap ±10s Ripple Indicator
         if (doubleTapSeekDelta != 0) {
             Box(
@@ -6259,7 +6820,7 @@ private fun NativeDspMediaPlayer(
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xCC0D0E14)
+                    color = Color(0xD9161616)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -6287,7 +6848,7 @@ private fun NativeDspMediaPlayer(
         if (gesturePillLabel != null) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xD90B0C12),
+                color = Color(0xD9161616),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 14.dp)

@@ -120,7 +120,7 @@ class SettingsDataStore(context: Context) {
             downloadQuality = prefs[Keys.DOWNLOAD_QUALITY]?.let {
                 runCatching { DownloadQuality.valueOf(it) }.getOrNull()
             } ?: DownloadQuality.HD_720,
-            autoSponsorSkip = prefs[Keys.AUTO_SPONSOR_SKIP] ?: true,
+            autoSponsorSkip = prefs[Keys.AUTO_SPONSOR_SKIP] ?: false,
             autoQueue = prefs[Keys.AUTO_QUEUE] ?: true,
             faceBlurMode = prefs[Keys.FACE_BLUR_MODE]?.let { raw ->
                 when (raw) {

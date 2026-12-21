@@ -4,6 +4,7 @@ import {
   Cloud,
   EyeOff,
   FastForward,
+  Headphones,
   Languages,
   Lock,
   Moon,
@@ -12,7 +13,6 @@ import {
   RefreshCw,
   Repeat,
   Rewind,
-  ShieldCheck,
   Sliders,
   Sparkles,
   Subtitles,
@@ -37,8 +37,6 @@ export interface PlayerOverflowMenuProps {
   subtitleLang: string;
   subtitleStatus?: string;
   playbackSpeed: number;
-  sponsorSkipEnabled: boolean;
-  sponsorCount?: number;
   abLoopA?: number | null;
   abLoopB?: number | null;
   vocalFilterOn?: boolean;
@@ -48,7 +46,6 @@ export interface PlayerOverflowMenuProps {
   onSelectSubtitleLang: (code: string) => void;
   onCycleSpeed: () => void;
   onSeekSec?: (sec: number) => void;
-  onToggleSponsorSkip: () => void;
   onToggleBrightness?: () => void;
   onVolumeUp?: () => void;
   onTogglePiP?: () => void;
@@ -72,6 +69,8 @@ export interface PlayerOverflowMenuProps {
   onOpenDubPanel?: () => void;
   onOpenSummarizer?: () => void;
   onRefreshPlayback?: () => void;
+  onStartBackgroundPlay?: () => void;
+  onSetBlurOff?: () => void;
 }
 
 const PIN_STORAGE_KEY = 'tricka4if_web_pin_hash_v1';
@@ -79,7 +78,7 @@ const PIN_STORAGE_KEY = 'tricka4if_web_pin_hash_v1';
 /**
  * Single YouTube-style Three-Dot (`⋮`) overlay menu on the top-right corner of the video stage.
  * Consolidates all secondary player tools so the primary action bar stays clean and unclipped:
- * SB (SponsorBlock), -10s / +10s Seek, Bright, Vol +, Speed, A-B Loop, BN CC (Captions),
+ * -10s / +10s Seek, Bright, Vol +, Speed, A-B Loop, BN CC (Captions),
  * Data / Wi-Fi Mode, Vocal Filter, Lock (PIN), Sync, Cast TV, and Picture-in-Picture.
  */
 export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
@@ -89,8 +88,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
   subtitleLang,
   subtitleStatus,
   playbackSpeed,
-  sponsorSkipEnabled,
-  sponsorCount = 0,
   abLoopA = null,
   abLoopB = null,
   vocalFilterOn = false,
@@ -100,7 +97,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
   onSelectSubtitleLang,
   onCycleSpeed,
   onSeekSec,
-  onToggleSponsorSkip,
   onToggleBrightness,
   onVolumeUp,
   onTogglePiP,
@@ -124,6 +120,8 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
   onOpenDubPanel,
   onOpenSummarizer,
   onRefreshPlayback,
+  onStartBackgroundPlay,
+  onSetBlurOff,
 }) => {
   const [open, setOpen] = useState(false);
   const [showCcPicker, setShowCcPicker] = useState(false);
@@ -185,7 +183,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
       {
         lastVideoId: videoId,
         lastPositionSec: Math.floor(currentSec),
-        autoSponsorSkip: sponsorSkipEnabled,
         dataSaverEnabled: dataSaverOn,
         wifiOnlyDownload: wifiOnlyOn,
         islamicVocalFilter: vocalFilterOn,
@@ -461,16 +458,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             </div>
           )}
 
-          {/* SponsorBlock */}
-          <button
-            type="button"
-            className={`icon-btn ${sponsorSkipEnabled ? 'primary' : ''}`}
-            style={itemStyle}
-            onClick={() => onToggleSponsorSkip()}
-          >
-            <ShieldCheck size={14} /> SB {sponsorSkipEnabled ? sponsorCount : 'OFF'}
-          </button>
-
           {/* Brightness */}
           {onToggleBrightness && (
             <button
@@ -617,9 +604,34 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
             </button>
           )}
 
-          {/* Face Blur (Women / Men / All) */}
-          {!isMp3Mode && (onToggleWomenFaceBlur || onToggleMenFaceBlur || onCycleFaceBlur) && (
+          {/* Background Player */}
+          {onStartBackgroundPlay && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={itemStyle}
+              onClick={() => {
+                onStartBackgroundPlay();
+                setOpen(false);
+              }}
+            >
+              <Headphones size={14} /> Background Player
+            </button>
+          )}
+
+          {/* Face Blur (Off / Blur Women / Blur Men) */}
+          {!isMp3Mode && (onToggleWomenFaceBlur || onToggleMenFaceBlur) && (
             <div style={{ display: 'flex', gap: 4 }}>
+              {onSetBlurOff && (
+                <button
+                  type="button"
+                  className={`icon-btn ${faceBlurMode === 'OFF' ? 'primary' : ''}`}
+                  style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
+                  onClick={() => onSetBlurOff()}
+                >
+                  Off
+                </button>
+              )}
               {onToggleWomenFaceBlur && (
                 <button
                   type="button"
@@ -627,7 +639,7 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
                   style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
                   onClick={() => onToggleWomenFaceBlur()}
                 >
-                  <EyeOff size={13} /> W
+                  <EyeOff size={13} /> Women
                 </button>
               )}
               {onToggleMenFaceBlur && (
@@ -637,17 +649,7 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
                   style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
                   onClick={() => onToggleMenFaceBlur()}
                 >
-                  <EyeOff size={13} /> M
-                </button>
-              )}
-              {onCycleFaceBlur && (
-                <button
-                  type="button"
-                  className={`icon-btn ${faceBlurMode !== 'OFF' ? 'primary' : ''}`}
-                  style={{ ...itemStyle, flex: 1, justifyContent: 'center', fontSize: 11 }}
-                  onClick={() => onCycleFaceBlur()}
-                >
-                  <EyeOff size={13} /> All
+                  <EyeOff size={13} /> Men
                 </button>
               )}
             </div>

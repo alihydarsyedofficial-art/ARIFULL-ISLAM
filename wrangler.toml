@@ -26,6 +26,5 @@ FIREBASE_PROJECT_ID = "gen-lang-client-0516833605"
 # - SESSION_HMAC_SECRET (min 24 random chars)
 # - ADMIN_UIDS / ADMIN_EMAILS
 # - VPN_API_KEY (proxycheck.io / ipinfo.io / iphub.info)
-# - ORIGIN_API_BASE (optional legacy fallback URL during cutover only)
 # - MYMEMORY_EMAIL (optional higher free translation quota)
 # - TRANSLATE_API_KEY / LIBRETRANSLATE_URL (optional)

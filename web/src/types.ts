@@ -117,6 +117,7 @@ export interface DownloadQueueTask {
   item: MediaItem;
   format: 'mp4' | 'mp3';
   qualityLabel: string;
+  qualityOverride?: DownloadQuality;
   destinationOverride?: DownloadDestination;
   status: DownloadTaskStatus;
   progressPercent: number;

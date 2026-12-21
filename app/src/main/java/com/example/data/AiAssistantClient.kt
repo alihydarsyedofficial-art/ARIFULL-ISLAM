@@ -1563,7 +1563,7 @@ class AiAssistantClient(
     ): String {
         val cloudBase = MediaApiClient.DEFAULT_CLOUD_ORIGIN
         if (!cloudBase.startsWith("https://")) {
-            throw IllegalStateException("Cloudflare Worker URL is not configured (Vercel fallback disabled).")
+            throw IllegalStateException("Cloudflare Worker URL is not configured in app_config/endpoints.")
         }
         val payload = JSONObject().apply {
             put("prompt", userContent)

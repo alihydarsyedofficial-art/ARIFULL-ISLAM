@@ -56,7 +56,6 @@ export interface UiStrings {
   kidsZone: string;
   islamicMode: string;
   blockShorts: string;
-  autoSponsorSkip: string;
   autoQueue: string;
   bilingualCaptions: string;
   sleepGuard: string;
@@ -121,7 +120,6 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'Kids Safe Zone',
     islamicMode: 'Islamic Mode',
     blockShorts: 'Block Shorts',
-    autoSponsorSkip: 'Auto Sponsor Skip',
     autoQueue: 'Auto-Play Next',
     bilingualCaptions: 'Bilingual Captions',
     sleepGuard: 'Sleep Guard',
@@ -187,7 +185,6 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'কিডস সেফ জোন',
     islamicMode: 'ইসলামিক মোড',
     blockShorts: 'শর্টস ব্লক',
-    autoSponsorSkip: 'স্পন্সর স্কিপ',
     autoQueue: 'অটো নেক্সট',
     bilingualCaptions: 'দ্বিভাষিক সাবটাইটেল',
     sleepGuard: 'স্লিপ গার্ড',
@@ -253,7 +250,6 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'किड्स सेफ ज़ोन',
     islamicMode: 'इस्लामिक मोड',
     blockShorts: 'शॉर्ट्स ब्लॉक',
-    autoSponsorSkip: 'ऑटो स्पॉन्सर स्किप',
     autoQueue: 'ऑटो-प्ले नेक्स्ट',
     bilingualCaptions: 'द्विभाषी कैप्शन',
     sleepGuard: 'स्लीप गार्ड',
@@ -319,7 +315,6 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'کڈز سیف زون',
     islamicMode: 'اسلامک موڈ',
     blockShorts: 'شارٹس بلاک',
-    autoSponsorSkip: 'اسپانسر اسکیپ',
     autoQueue: 'آٹو نیکسٹ',
     bilingualCaptions: 'دو لسانی کیپشنز',
     sleepGuard: 'سلیپ گارڈ',

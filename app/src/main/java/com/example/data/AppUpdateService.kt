@@ -35,7 +35,7 @@ class AppUpdateService(
         currentVersion: String,
         currentVersionCode: Int
     ): VersionCheckResult = withContext(Dispatchers.IO) {
-        // 1) Authenticated Vercel proxy FIRST — works even when GitHub repository is PRIVATE
+        // 1) Authenticated Cloudflare Worker proxy FIRST — works even when GitHub repository is PRIVATE
         val proxyAttempt = if (proxyManifestUrl.isNotBlank()) {
             fetchTextSafely(proxyManifestUrl)
         } else {

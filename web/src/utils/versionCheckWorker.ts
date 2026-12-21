@@ -336,7 +336,7 @@ async function executeCheck(trigger: 'cold-start' | 'periodic' | 'manual') {
 
     const hasPrimaryHttp = /^https?:\/\//i.test(trimmedBase);
     if (hasPrimaryHttp && isLocalLoopbackOrigin(trimmedBase)) {
-      // Packaged Electron runs on 127.0.0.1 without GITHUB_TOKEN; prefer deployed Vercel proxy first.
+      // Packaged Electron runs on 127.0.0.1 without GITHUB_TOKEN; prefer deployed Cloudflare Worker proxy first.
       if (/^https?:\/\//i.test(publicBase)) {
         addAttempt(`${publicBase}/api/yt?action=version`, { Accept: 'application/json' });
       }

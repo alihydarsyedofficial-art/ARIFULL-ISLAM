@@ -1,6 +1,5 @@
 /**
  * Real, zero-simulation advanced playback & utility suite for Web and Electron EXE:
- *  - #1 SponsorBlock (https://sponsor.ajay.app/api/skipSegments + backend proxy fallback)
  *  - #2 Video Chapters parser (from real video descriptions)
  *  - #5 A-B Loop enforcement & extended 0.25x–3.0x speed presets
  *  - #7 Data Saver & Wi-Fi-Only Download Guard (navigator.connection + user toggle)
@@ -9,14 +8,6 @@
  *  - #14 Download Health check & stall auto-repair detector
  */
 
-export interface SponsorSegment {
-  uuid: string;
-  startSec: number;
-  endSec: number;
-  category: string;
-  label: string;
-}
-
 export interface VideoChapter {
   title: string;
   startSec: number;
@@ -24,113 +15,6 @@ export interface VideoChapter {
 }
 
 export const EXTENDED_SPEED_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
-
-export const SPONSORBLOCK_CATEGORIES = [
-  'sponsor',
-  'intro',
-  'outro',
-  'selfpromo',
-  'interaction',
-  'music_offtopic',
-] as const;
-
-const sbCache = new Map<string, { ts: number; segments: SponsorSegment[] }>();
-const SB_CACHE_TTL_MS = 15 * 60 * 1000;
-
-function sponsorLabel(category: string): string {
-  switch ((category || '').toLowerCase()) {
-    case 'sponsor':
-      return 'Sponsor';
-    case 'intro':
-      return 'Intro';
-    case 'outro':
-      return 'Outro';
-    case 'selfpromo':
-      return 'Self-Promo';
-    case 'interaction':
-      return 'Subscribe Reminder';
-    case 'music_offtopic':
-      return 'Non-Music';
-    default:
-      return 'Skipped Segment';
-  }
-}
-
-export function parseSponsorSegmentsJson(raw: unknown): SponsorSegment[] {
-  const arr = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { segments?: unknown[] }).segments)
-      ? (raw as { segments: unknown[] }).segments
-      : [];
-  const out: SponsorSegment[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    const item = arr[i] as { UUID?: string; segment?: number[]; category?: string };
-    if (!item || !Array.isArray(item.segment) || item.segment.length < 2) continue;
-    const startSec = Number(item.segment[0]);
-    const endSec = Number(item.segment[1]);
-    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 0.5) continue;
-    const category = String(item.category || 'sponsor');
-    out.push({
-      uuid: String(item.UUID || `sb_${i}`),
-      startSec,
-      endSec,
-      category,
-      label: sponsorLabel(category),
-    });
-  }
-  return out.sort((a, b) => a.startSec - b.startSec);
-}
-
-export function findActiveSponsorSegment(
-  segments: SponsorSegment[],
-  currentSec: number,
-  skippedSet: Set<string>,
-): SponsorSegment | null {
-  for (const seg of segments) {
-    if (!skippedSet.has(seg.uuid) && currentSec >= seg.startSec && currentSec < seg.endSec - 0.35) {
-      return seg;
-    }
-  }
-  return null;
-}
-
-export async function fetchSponsorSegments(
-  videoId: string,
-  apiBase = '',
-): Promise<SponsorSegment[]> {
-  const cleanId = String(videoId || '').trim();
-  if (!/^[A-Za-z0-9_-]{11}$/.test(cleanId)) return [];
-  const now = Date.now();
-  const cached = sbCache.get(cleanId);
-  if (cached && now - cached.ts < SB_CACHE_TTL_MS) return cached.segments;
-
-  const cats = encodeURIComponent(JSON.stringify(SPONSORBLOCK_CATEGORIES));
-  const endpoints = [
-    apiBase
-      ? `${apiBase.replace(/\/+$/, '')}/api/yt?action=sponsorblock&videoId=${cleanId}`
-      : `/api/yt?action=sponsorblock&videoId=${cleanId}`,
-    `https://sponsor.ajay.app/api/skipSegments?videoID=${cleanId}&categories=${cats}`,
-  ];
-
-  let segments: SponsorSegment[] = [];
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      if (res.status === 404) {
-        segments = [];
-        break;
-      }
-      if (!res.ok) continue;
-      const data = await res.json();
-      segments = parseSponsorSegmentsJson(data);
-      break;
-    } catch {
-      continue;
-    }
-  }
-  sbCache.set(cleanId, { ts: now, segments });
-  return segments;
-}
 
 export function formatTimestamp(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));

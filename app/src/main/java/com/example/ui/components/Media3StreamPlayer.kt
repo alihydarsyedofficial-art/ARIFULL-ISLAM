@@ -76,9 +76,9 @@ import java.util.concurrent.TimeUnit
 private val sharedMedia3OkHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -213,8 +213,8 @@ fun Media3StreamPlayer(
             .setBufferDurationsMs(
                 if (isFastWifi) 8_000 else 6_000,
                 if (isFastWifi) 36_000 else 24_000,
-                if (isFastWifi) 250 else 450,
-                if (isFastWifi) 900 else 1_500
+                if (isFastWifi) 150 else 300,
+                if (isFastWifi) 600 else 1_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

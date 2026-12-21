@@ -365,10 +365,46 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val movieVerificationCache = ConcurrentHashMap<String, MovieVerificationState>()
     private val discoveredLatestMoviesNatok = java.util.Collections.synchronizedMap(LinkedHashMap<String, MediaItem>())
     private val recentPlaybackPositionsMs = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, Long>(48, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 40
+        object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 60
         }
     )
+    private var lastSavedResumePrefsAtMs: Long = 0L
+
+    private fun resumePrefs() =
+        getApplication<Application>().getSharedPreferences("trick_a4if_playback_resume", android.content.Context.MODE_PRIVATE)
+
+    private fun hydrateSavedPlaybackPositions() {
+        runCatching {
+            val raw = resumePrefs().getString("positions_json", "").orEmpty()
+            if (raw.isBlank()) return
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val pos = obj.optLong(id, 0L)
+                if (id.isNotBlank() && pos > 1_500L) {
+                    recentPlaybackPositionsMs[id] = pos
+                }
+            }
+        }
+    }
+
+    private fun persistPlaybackPositionsIfDue(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSavedResumePrefsAtMs < 5_000L) return
+        lastSavedResumePrefsAtMs = now
+        runCatching {
+            val snapshot = synchronized(recentPlaybackPositionsMs) {
+                recentPlaybackPositionsMs.entries.toList()
+            }
+            val obj = org.json.JSONObject()
+            snapshot.takeLast(60).forEach { (id, pos) ->
+                if (pos > 1_500L) obj.put(id, pos)
+            }
+            resumePrefs().edit().putString("positions_json", obj.toString()).apply()
+        }
+    }
     private val wifiBackedUpIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
     private val activeDownloadControls = ConcurrentHashMap<String, DownloadControlSignal>()
@@ -635,6 +671,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshCloudflareRelaySnapshot(clearStaleProbe = false)
         hydrateCachedExploreFeed()
+        hydrateSavedPlaybackPositions()
         hydratePersistedDownloadQueue()
         startBackgroundStartupPrewarm()
         loadExploreFeed()
@@ -2095,7 +2132,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             startMp3BackgroundEngine(first, keepPlayerOpen = true)
         } else {
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(first)
             val activeLang = _uiState.value.autoDubState.language
             if (activeLang != DubbingLanguage.OFF) {
                 startAutoDubGeneration(first, activeLang)
@@ -2129,7 +2165,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             startMp3BackgroundEngine(first, keepPlayerOpen = true)
         } else {
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(first)
             val activeLang = _uiState.value.autoDubState.language
             if (activeLang != DubbingLanguage.OFF) {
                 startAutoDubGeneration(first, activeLang)
@@ -2349,7 +2384,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             mp3EngineJob?.cancel()
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(launchMedia)
             val activeLang = _uiState.value.autoDubState.language
             if (activeLang != DubbingLanguage.OFF) {
                 startAutoDubGeneration(launchMedia, activeLang)
@@ -2496,7 +2530,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(updatedCurrent)
             if (updatedCurrent.source == MediaSource.YOUTUBE) {
                 retryDirectStream(updatedCurrent, silent = true, fastStartup = true)
             } else if (instantCached != null) {
@@ -2794,12 +2827,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAutoSponsorSkip() {
-        val next = !safetySettings.value.autoSponsorSkip
-        updateSafety { it.copy(autoSponsorSkip = next) }
-        val media = _uiState.value.currentMedia
-        if (next && media != null) {
-            loadSponsorSegmentsFor(media)
-        }
+        updateSafety { it.copy(autoSponsorSkip = false) }
+        sponsorJob?.cancel()
+        _uiState.update { it.copy(sponsorSegments = emptyList()) }
     }
 
     fun toggleBilingualCaptions() {
@@ -2860,16 +2890,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadSponsorSegmentsFor(item: MediaItem) {
         sponsorJob?.cancel()
-        if (item.source != MediaSource.YOUTUBE || !safetySettings.value.autoSponsorSkip) {
-            _uiState.update { it.copy(sponsorSegments = emptyList()) }
-            return
-        }
-        sponsorJob = viewModelScope.launch {
-            val segments = runCatching { mediaApi.fetchSponsorSegments(item.id) }.getOrDefault(emptyList())
-            if (_uiState.value.currentMedia?.id == item.id) {
-                _uiState.update { it.copy(sponsorSegments = segments) }
-            }
-        }
+        _uiState.update { it.copy(sponsorSegments = emptyList()) }
     }
 
     @Volatile
@@ -2878,11 +2899,25 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var lastKnownForegroundPlaying: Boolean = false
 
+    private fun clearPlaybackResume(mediaId: String) {
+        recentPlaybackPositionsMs.remove(mediaId)
+        persistPlaybackPositionsIfDue(force = true)
+    }
+
     fun reportPlaybackProgress(mediaId: String, positionMs: Long, isPlaying: Boolean) {
-        if (positionMs > 1_500L) {
-            recentPlaybackPositionsMs[mediaId] = positionMs
+        val current = _uiState.value.currentMedia
+        val knownDurMs = if (current?.id == mediaId && current.durationSec > 0) {
+            current.durationSec.toLong() * 1000L
+        } else {
+            0L
         }
-        if (_uiState.value.currentMedia?.id == mediaId) {
+        if (knownDurMs > 0L && positionMs >= (knownDurMs * 95L) / 100L) {
+            clearPlaybackResume(mediaId)
+        } else if (positionMs > 1_500L) {
+            recentPlaybackPositionsMs[mediaId] = positionMs
+            persistPlaybackPositionsIfDue(force = !isPlaying)
+        }
+        if (current?.id == mediaId) {
             if (positionMs >= 0L) lastKnownPlaybackPositionMs = positionMs
             lastKnownForegroundPlaying = isPlaying
         }
@@ -2959,6 +2994,37 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun playPrevious() {
+        val state = _uiState.value
+        val current = state.currentMedia
+        val currentId = current?.id
+        var selectedPrev: MediaItem? = null
+
+        val offlineList = offlineMedia.value
+        if (current?.source == MediaSource.OFFLINE_LOCAL && offlineList.isNotEmpty()) {
+            val currentIdx = offlineList.indexOfFirst { it.id == currentId }
+            val prevIdx = if (currentIdx <= 0) offlineList.lastIndex else currentIdx - 1
+            selectedPrev = offlineList[prevIdx].toMediaItem()
+        } else {
+            val historyItems = watchHistory.value
+                .filter { it.mediaId != currentId }
+            if (historyItems.isNotEmpty()) {
+                selectedPrev = historyItems.first().toMediaItem()
+            } else {
+                val visibleFeed = getFilteredFeed()
+                if (visibleFeed.isNotEmpty()) {
+                    val idx = visibleFeed.indexOfFirst { it.id == currentId }
+                    val prevIdx = if (idx <= 0) visibleFeed.lastIndex else idx - 1
+                    selectedPrev = visibleFeed[prevIdx]
+                }
+            }
+        }
+
+        if (selectedPrev != null) {
+            transitionToResolvedTrack(target = selectedPrev)
+        }
+    }
+
     private fun transitionToResolvedTrack(
         target: MediaItem,
         upNextQueueOverride: List<MediaItem>? = null,
@@ -3003,7 +3069,6 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             mp3EngineJob?.cancel()
             BackgroundAudioController.stop(getApplication())
-            loadSponsorSegmentsFor(launchMedia)
             val activeLang = _uiState.value.autoDubState.language
             if (activeLang != DubbingLanguage.OFF) {
                 startAutoDubGeneration(launchMedia, activeLang)
@@ -3021,6 +3086,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onVideoEnded() {
         val state = _uiState.value
+        state.currentMedia?.id?.let { clearPlaybackResume(it) }
         if (state.sleepTimerEndOfVideo) {
             sleepTimerJob?.cancel()
             if (BackgroundAudioController.state.value.isPlaying) {
@@ -4029,14 +4095,20 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getCachedDownloadFormats(videoId: String): com.example.data.StreamUrlsResult? =
+        mediaApi.getCachedStreamFor(videoId, preferAudioOnly = false)
+
     fun downloadMedia(
         item: MediaItem,
         format: String,
-        destinationOverride: DownloadDestination? = null
+        destinationOverride: DownloadDestination? = null,
+        qualityOverride: DownloadQuality? = null,
+        qualityLabelOverride: String? = null
     ) {
         val normFormat = if (format.equals("mp3", ignoreCase = true)) "mp3" else "mp4"
-        val quality = safetySettings.value.downloadQuality
-        val label = if (normFormat == "mp3") "Audio" else quality.label
+        val quality = qualityOverride ?: safetySettings.value.downloadQuality
+        val label = qualityLabelOverride?.takeIf { it.isNotBlank() }
+            ?: if (normFormat == "mp3") "Audio" else quality.label
         val existing = _uiState.value.downloadQueue.firstOrNull {
             it.item.id == item.id && it.format.equals(normFormat, ignoreCase = true)
         }
@@ -4071,6 +4143,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             item = item,
             format = normFormat,
             qualityLabel = label,
+            qualityOverride = if (normFormat == "mp4") qualityOverride else null,
             destinationOverride = destinationOverride,
             status = DownloadTaskStatus.QUEUED,
             statusMessage = if (destinationOverride == DownloadDestination.GALLERY_FILES) {
@@ -4118,7 +4191,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
         val shortTitle = initialTask.item.title.take(30)
         val wantAudio = initialTask.format.equals("mp3", ignoreCase = true)
-        val quality = safetySettings.value.downloadQuality
+        val quality = initialTask.qualityOverride ?: safetySettings.value.downloadQuality
         val label = initialTask.qualityLabel
 
         updateDownloadTask(
@@ -5044,7 +5117,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 if (syncedUrl.isNotBlank()) {
                     "Reset $cleared route(s), synced Worker URL & re-warmed network."
                 } else {
-                    "Reset $cleared route(s) & re-warmed network. Worker URL is still unset in Firestore (Vercel fallback disabled)."
+                    "Reset $cleared route(s) & re-warmed network. Worker URL is still unset in Firestore (app_config/endpoints)."
                 }
             }
             "yt_streams" -> {

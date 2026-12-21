@@ -347,7 +347,7 @@ object DeviceHealthSecurityAuditor {
                             } else {
                                 "YouTube HTTP $ytCode • Cloudflare Worker URL not set"
                             },
-                            errorDetail = "Vercel fallback is disabled. Configure activeWorkerUrl in Firestore app_config/endpoints, then tap Sync Worker URL.",
+                            errorDetail = "Configure activeWorkerUrl in Firestore app_config/endpoints, then tap Sync Worker URL.",
                             fixActionLabel = "Sync Worker URL",
                             latencyMs = ytMs
                         )

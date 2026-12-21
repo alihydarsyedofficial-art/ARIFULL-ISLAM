@@ -1174,7 +1174,7 @@ export const DEFAULT_SAFETY: SafetySettings = {
   abLoopB: null,
   downloadDestination: 'GALLERY_FILES',
   downloadQuality: 'HD_720',
-  autoSponsorSkip: true,
+  autoSponsorSkip: false,
   autoQueue: true,
   faceBlurMode: 'OFF',
   blockShorts: false,

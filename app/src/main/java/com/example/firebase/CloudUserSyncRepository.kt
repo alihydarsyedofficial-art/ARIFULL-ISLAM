@@ -13,7 +13,7 @@ data class CloudSyncSnapshot(
     val updatedAtMs: Long = 0L,
     val lastVideoId: String = "",
     val lastPositionSec: Int = 0,
-    val autoSponsorSkip: Boolean = true,
+    val autoSponsorSkip: Boolean = false,
     val dataSaverEnabled: Boolean = false,
     val wifiOnlyDownload: Boolean = false,
     val islamicVocalFilter: Boolean = false
@@ -98,7 +98,7 @@ object CloudUserSyncRepository {
                 updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                 lastVideoId = snap.getString("lastVideoId").orEmpty(),
                 lastPositionSec = (snap.getLong("lastPositionSec") ?: 0L).toInt(),
-                autoSponsorSkip = snap.getBoolean("autoSponsorSkip") ?: true,
+                autoSponsorSkip = snap.getBoolean("autoSponsorSkip") ?: false,
                 dataSaverEnabled = snap.getBoolean("dataSaverEnabled") ?: false,
                 wifiOnlyDownload = snap.getBoolean("wifiOnlyDownload") ?: false,
                 islamicVocalFilter = snap.getBoolean("islamicVocalFilter") ?: false

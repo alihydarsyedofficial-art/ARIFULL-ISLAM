@@ -99,13 +99,17 @@ interface PlayerHostProps {
   onToggleWomenFaceBlur: () => void;
   onToggleMenFaceBlur: () => void;
   onToggleNoiseFilter?: () => void;
-  onToggleAutoSponsorSkip: () => void;
   onUpdateAbLoop: (a: number | null, b: number | null) => void;
   onCycleSpeed: () => void;
   onNext: () => void;
   onVideoEnded: () => void;
   onRetryDirectStream: (item: MediaItem, resumeSec?: number) => void;
-  onDownload: (item: MediaItem, format: 'mp4' | 'mp3') => void;
+  onDownload: (
+    item: MediaItem,
+    format: 'mp4' | 'mp3',
+    destinationOverride?: undefined,
+    qualityOverride?: 'AUTO' | 'HD_720' | 'SD_360',
+  ) => void;
   onMinimize: () => void;
   onExpand?: () => void;
   isMinimized?: boolean;
@@ -203,7 +207,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onToggleWomenFaceBlur,
   onToggleMenFaceBlur,
   onToggleNoiseFilter,
-  onToggleAutoSponsorSkip,
   onUpdateAbLoop,
   onCycleSpeed,
   onNext,
@@ -271,6 +274,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [brightnessBoosted, setBrightnessBoosted] = useState(false);
   const [dataSaverOn, setDataSaverOn] = useState(false);
   const [wifiOnlyOn, setWifiOnlyOn] = useState(false);
+  const [showDownloadPicker, setShowDownloadPicker] = useState(false);
+  const [downloadFormatChoice, setDownloadFormatChoice] = useState<'mp4' | 'mp3'>('mp4');
+  const [downloadQualityChoice, setDownloadQualityChoice] = useState<'AUTO' | 'HD_720' | 'SD_360'>(
+    safety.downloadQuality,
+  );
   const [miniDragOffset, setMiniDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const miniDragStartRef = useRef<{
     pointerX: number;
@@ -600,7 +608,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                     return;
                   }
                 }
-                setEmbedError('Embed restricted — tap Retry Direct Stream below to load MP4.');
+                setEmbedError('Unable to load this video right now.');
               },
             },
           });
@@ -1029,21 +1037,9 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       ) {
         seekTo(safety.abLoopA);
       }
-      if (safety.autoSponsorSkip && sponsorSegments.length > 0) {
-        const hit = sponsorSegments.find(
-          (seg) => seg.endSec > seg.startSec + 2 && t >= seg.startSec && t < seg.endSec - 1,
-        );
-        if (hit) {
-          const targetEnd = Math.floor(hit.endSec);
-          if (targetEnd !== lastSkippedSponsorEndRef.current) {
-            lastSkippedSponsorEndRef.current = targetEnd;
-            seekTo(targetEnd);
-          }
-        }
-      }
     }, 350);
     return () => window.clearInterval(timer);
-  }, [isMp3Mode, isPlaying, isYouTube, safety.abLoopA, safety.abLoopB, safety.autoSponsorSkip, sponsorSegments]);
+  }, [isMp3Mode, isPlaying, isYouTube, safety.abLoopA, safety.abLoopB]);
 
   const showHudToast = (label: string) => {
     setHudToast(label);
@@ -1553,22 +1549,26 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const handleMiniDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMinimized) return;
     e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
     miniDragStartRef.current = {
-      pointerX: e.clientX,
-      pointerY: e.clientY,
+      pointerX: startX,
+      pointerY: startY,
       originX: miniDragOffset.x,
       originY: miniDragOffset.y,
     };
+    let latestDx = 0;
+    let latestDy = 0;
     const onMove = (ev: PointerEvent) => {
       const st = miniDragStartRef.current;
       if (!st) return;
-      const dx = ev.clientX - st.pointerX;
-      const dy = ev.clientY - st.pointerY;
+      latestDx = ev.clientX - st.pointerX;
+      latestDy = ev.clientY - st.pointerY;
       const maxLeft = -Math.max(0, window.innerWidth - 368);
       const maxUp = -Math.max(0, window.innerHeight - 280);
       setMiniDragOffset({
-        x: Math.min(0, Math.max(maxLeft, st.originX + dx)),
-        y: Math.min(0, Math.max(maxUp, st.originY + dy)),
+        x: Math.min(80, Math.max(maxLeft, st.originX + latestDx)),
+        y: Math.min(120, Math.max(maxUp, st.originY + latestDy)),
       });
     };
     const onUp = () => {
@@ -1576,11 +1576,60 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      // Quick swipe gestures: swipe down / swipe right dismisses; big swipe up without horizontal drag expands
+      if (latestDy > 72 || latestDx > 110) {
+        onClose();
+      } else if (latestDy < -96 && Math.abs(latestDx) < 60 && Math.abs(latestDy) > 96) {
+        onExpand?.();
+      } else if (latestDy > 0 || latestDx > 0) {
+        setMiniDragOffset({ x: 0, y: 0 });
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
   };
+
+  const resumeStorageKey = 'trick_a4if_resume_positions_v1';
+  const lastSavedResumeRef = useRef(0);
+  const readSavedResumeSec = (id: string): number => {
+    try {
+      const raw = window.localStorage.getItem(resumeStorageKey);
+      if (!raw) return 0;
+      const map = JSON.parse(raw) as Record<string, number>;
+      return Math.max(0, Math.floor(Number(map[id] || 0)));
+    } catch {
+      return 0;
+    }
+  };
+  const writeSavedResumeSec = (id: string, sec: number, force = false) => {
+    const now = Date.now();
+    if (!force && now - lastSavedResumeRef.current < 5000) return;
+    lastSavedResumeRef.current = now;
+    try {
+      const raw = window.localStorage.getItem(resumeStorageKey);
+      const map: Record<string, number> = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      if (sec <= 2) {
+        delete map[id];
+      } else {
+        map[id] = Math.floor(sec);
+      }
+      const keys = Object.keys(map);
+      if (keys.length > 80) {
+        keys.slice(0, keys.length - 80).forEach((k) => delete map[k]);
+      }
+      window.localStorage.setItem(resumeStorageKey, JSON.stringify(map));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  useEffect(() => {
+    const effDur = bgPlayback.durationSec || media.durationSec || 0;
+    if (currentSec > 2 && (effDur <= 0 || currentSec < effDur - 5)) {
+      writeSavedResumeSec(media.id, currentSec);
+    }
+  }, [media.id, media.durationSec, bgPlayback.durationSec, currentSec]);
 
   return (
     <section
@@ -1631,8 +1680,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               subtitleLang={subtitleLang}
               subtitleStatus={subtitleStatus}
               playbackSpeed={safety.playbackSpeed}
-              sponsorSkipEnabled={safety.autoSponsorSkip}
-              sponsorCount={sponsorSegments.length}
               abLoopA={safety.abLoopA}
               abLoopB={safety.abLoopB}
               vocalFilterOn={vocalFilterOverride}
@@ -1673,7 +1720,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               }}
               onCycleSpeed={onCycleSpeed}
               onSeekSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
-              onToggleSponsorSkip={onToggleAutoSponsorSkip}
               onToggleBrightness={() => setBrightnessBoosted((v) => !v)}
               onVolumeUp={() => {
                 const el = htmlMediaRef.current;
@@ -1743,6 +1789,20 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               onRefreshPlayback={
                 media.source === 'YOUTUBE' ? () => onRetryDirectStream(media, currentSec) : undefined
               }
+              onStartBackgroundPlay={
+                features.backgroundAudio
+                  ? () =>
+                      onStartBackgroundPlay(
+                        media,
+                        isMp3Mode ? Math.floor(bgPlayback.currentTimeSec || 0) : currentSec,
+                      )
+                  : undefined
+              }
+              onSetBlurOff={() => {
+                if (safety.faceBlurMode === 'WOMEN_FACES') onToggleWomenFaceBlur();
+                else if (safety.faceBlurMode === 'MEN_FACES') onToggleMenFaceBlur();
+                else if (safety.faceBlurMode !== 'OFF') onCycleFaceBlur();
+              }}
             />
           </div>
         )}
@@ -1862,14 +1922,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   style={safety.faceBlurMode === 'FULL_BLUR' ? { filter: 'blur(22px)' } : undefined}
                   onLoadedMetadata={(e) => {
                     const el = e.currentTarget;
+                    const desiredStart = (media.startSec || 0) > 1
+                      ? (media.startSec || 0)
+                      : readSavedResumeSec(media.id);
                     if (
                       !appliedStartSeekRef.current &&
-                      (media.startSec || 0) > 1 &&
+                      desiredStart > 2 &&
                       Number.isFinite(el.duration) &&
-                      (media.startSec || 0) < el.duration - 2
+                      desiredStart < el.duration - 4
                     ) {
                       appliedStartSeekRef.current = true;
-                      el.currentTime = media.startSec || 0;
+                      el.currentTime = desiredStart;
                     }
                   }}
                   onLoadedData={() => setIsVideoReady(true)}
@@ -1882,8 +1945,23 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                       void audioCtxRef.current.resume().catch(() => undefined);
                     }
                   }}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => onVideoEndedRef.current()}
+                  onPause={(e) => {
+                    setIsPlaying(false);
+                    const el = e.currentTarget;
+                    const exactSec = Number.isFinite(el.currentTime) ? el.currentTime : currentSec;
+                    const dur = Number.isFinite(el.duration) && el.duration > 0
+                      ? el.duration
+                      : (bgPlayback.durationSec || media.durationSec || 0);
+                    if (dur > 0 && exactSec >= dur * 0.95) {
+                      writeSavedResumeSec(media.id, 0, true);
+                    } else if (exactSec > 2) {
+                      writeSavedResumeSec(media.id, exactSec, true);
+                    }
+                  }}
+                  onEnded={() => {
+                    writeSavedResumeSec(media.id, 0, true);
+                    onVideoEndedRef.current();
+                  }}
                   onError={(e) => {
                     if (directCandidateIdx + 1 < directCandidates.length) {
                       setIsVideoReady(false);
@@ -1961,8 +2039,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               )}
             </>
           )}
-
-          {/* SponsorBlock skips run 100% silently in the background — no popup toast clutter */}
 
           {isDubActive && autoDub.showSubtitles && activeCue && !embedError && (
             <div className="dub-subtitle-pill">
@@ -2293,32 +2369,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 </div>
               )}
 
-              {features.backgroundAudio && (
-                <button
-                  type="button"
-                  className="icon-btn primary"
-                  onClick={() =>
-                    onStartBackgroundPlay(
-                      media,
-                      isMp3Mode ? Math.floor(bgPlayback.currentTimeSec || 0) : currentSec,
-                    )
-                  }
-                  title={
-                    isMp3Mode
-                      ? 'Minimize to Background Audio Bar'
-                      : 'Switch to Audio-Only Background Play'
-                  }
-                  aria-label={
-                    isMp3Mode
-                      ? 'Minimize to Background Audio Bar'
-                      : 'Switch to Audio-Only Background Play'
-                  }
-                >
-                  <Headphones size={15} />
-                  <span>{isMp3Mode ? 'Bg Bar' : 'Bg Audio'}</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 className="icon-btn icon-only"
@@ -2336,42 +2386,149 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               aria-label="Downloads and share controls"
             >
               {features.downloads && media.source !== 'OFFLINE_LOCAL' && (
-                <>
+                <div style={{ position: 'relative' }}>
                   <button
                     type="button"
-                    className="icon-btn"
-                    onClick={() => {
-                      const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
-                      if (wifiOnlyOn && conn?.type === 'cellular') {
-                        showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
-                        return;
-                      }
-                      onDownload(media, 'mp4');
-                    }}
-                    title={`Download MP4 (${dataSaverOn ? 'Data Saver' : qualityLabel})`}
-                    aria-label={`Download MP4 (${dataSaverOn ? 'Data Saver' : qualityLabel})`}
+                    className="icon-btn primary"
+                    data-testid="player-download-btn"
+                    onClick={() => setShowDownloadPicker((v) => !v)}
+                    title="Download video or audio"
+                    aria-label="Download media"
+                    aria-expanded={showDownloadPicker}
                   >
                     <Download size={15} />
-                    <span>Download MP4</span>
+                    <span>Download</span>
                   </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => {
-                      const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
-                      if (wifiOnlyOn && conn?.type === 'cellular') {
-                        showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
-                        return;
-                      }
-                      onDownload(media, 'mp3');
-                    }}
-                    title="Download MP3 Audio"
-                    aria-label="Download MP3 Audio"
-                  >
-                    <Download size={15} />
-                    <span>Download MP3</span>
-                  </button>
-                </>
+                  {showDownloadPicker && (
+                    <div
+                      role="menu"
+                      aria-label="Unified download options"
+                      style={{
+                        position: 'absolute',
+                        bottom: '115%',
+                        left: 0,
+                        minWidth: 256,
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 14,
+                        padding: 10,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        zIndex: 55,
+                        boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
+                      }}
+                    >
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>
+                        Download Options
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          data-testid="player-download-format-mp4-tab"
+                          className={`icon-btn ${downloadFormatChoice === 'mp4' ? 'primary' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
+                          onClick={() => setDownloadFormatChoice('mp4')}
+                        >
+                          <Film size={13} /> MP4 Video
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="player-download-format-mp3-tab"
+                          className={`icon-btn ${downloadFormatChoice === 'mp3' ? 'primary' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
+                          onClick={() => setDownloadFormatChoice('mp3')}
+                        >
+                          <Music size={13} /> MP3 Audio
+                        </button>
+                      </div>
+
+                      {downloadFormatChoice === 'mp4' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          {(
+                            [
+                              ['AUTO', 'Best HD', 'Up to 1080p • auto-resolved'],
+                              ['HD_720', '720p HD', 'Up to 720p • balanced size'],
+                              ['SD_360', '360p Fast', 'Up to 360p • data saver'],
+                            ] as const
+                          ).map(([key, title, desc]) => {
+                            const active = downloadQualityChoice === key;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                data-testid={`player-download-quality-${key.toLowerCase()}`}
+                                className={`icon-btn ${active ? 'primary' : ''}`}
+                                style={{
+                                  width: '100%',
+                                  justifyContent: 'flex-start',
+                                  flexDirection: 'column',
+                                  alignItems: 'flex-start',
+                                  gap: 1,
+                                  padding: '7px 10px',
+                                }}
+                                onClick={() => setDownloadQualityChoice(key)}
+                              >
+                                <span style={{ fontSize: 12, fontWeight: 700 }}>{title}</span>
+                                <span style={{ fontSize: 10, opacity: 0.8 }}>{desc}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            borderRadius: 10,
+                            border: '1px solid var(--border)',
+                            padding: '8px 10px',
+                            fontSize: 11,
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, marginBottom: 2 }}>Best available audio</div>
+                          <div style={{ opacity: 0.78 }}>
+                            Highest real bitrate extracted automatically when download starts.
+                          </div>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid={
+                          downloadFormatChoice === 'mp4'
+                            ? 'player-download-mp4-btn'
+                            : 'player-download-mp3-btn'
+                        }
+                        className="icon-btn primary"
+                        style={{ justifyContent: 'center', width: '100%', fontWeight: 700 }}
+                        onClick={() => {
+                          setShowDownloadPicker(false);
+                          const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+                          if (wifiOnlyOn && conn?.type === 'cellular') {
+                            showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
+                            return;
+                          }
+                          if (downloadFormatChoice === 'mp4') {
+                            onDownload(media, 'mp4', undefined, downloadQualityChoice);
+                          } else {
+                            onDownload(media, 'mp3');
+                          }
+                        }}
+                      >
+                        <Download size={14} />{' '}
+                        {downloadFormatChoice === 'mp4'
+                          ? `Download ${
+                              downloadQualityChoice === 'AUTO'
+                                ? 'Best HD'
+                                : downloadQualityChoice === 'HD_720'
+                                  ? '720p HD'
+                                  : '360p Fast'
+                            }`
+                          : 'Download MP3'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
 
               <button

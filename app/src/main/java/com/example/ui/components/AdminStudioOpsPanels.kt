@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
@@ -877,7 +879,7 @@ fun AdminFreeAiSupportSection(
                     val relayNote = if (mediaApiClient.getActiveCloudflareWorkerUrl().isNotBlank()) {
                         "Cloudflare Worker configured: ${mediaApiClient.getActiveCloudflareWorkerUrl()}"
                     } else {
-                        "Cloudflare Worker URL not configured (Vercel fallback disabled)."
+                        "Cloudflare Worker URL not configured in app_config/endpoints."
                     }
                     runFreeAi(
                         taskKind = "diagnostics",
@@ -899,7 +901,7 @@ fun AdminFreeAiSupportSection(
                     )
                 },
                 label = { Text("AI Announcement Writer") },
-                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 modifier = Modifier.testTag("admin_ai_announcement_chip")
             )
 
@@ -912,7 +914,7 @@ fun AdminFreeAiSupportSection(
                     )
                 },
                 label = { Text("AI Welcome Banner") },
-                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) }
             )
 
             AssistChip(
@@ -924,7 +926,7 @@ fun AdminFreeAiSupportSection(
                     )
                 },
                 label = { Text("AI YouTube Rule Helper") },
-                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 modifier = Modifier.testTag("admin_ai_rules_chip")
             )
         }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cast,
   Cloud,
@@ -7,7 +7,6 @@ import {
   Repeat,
   Rewind,
   Share2,
-  ShieldCheck,
   Sliders,
   Wifi,
 } from 'lucide-react';
@@ -15,8 +14,6 @@ import type { MediaItem, SafetySettings } from '../types';
 import {
   EXTENDED_SPEED_PRESETS,
   buildSafeShareUrl,
-  fetchSponsorSegments,
-  findActiveSponsorSegment,
   formatTimestamp,
   getActiveChapterIndex,
   getRecommendedMaxHeight,
@@ -24,7 +21,6 @@ import {
   isOnMeteredNetwork,
   parseVideoChapters,
   resolveAbLoopJump,
-  type SponsorSegment,
 } from '../utils/advancedPlayerFeatures';
 import { pushCloudUserSync } from '../utils/cloudUserSync';
 import { applyIslamicVocalFilter } from '../utils/islamicAudioFilter';
@@ -68,10 +64,6 @@ export const AdvancedFeaturesBar: React.FC<AdvancedFeaturesBarProps> = ({
   vocalFilterOn: externalVocalFilterOn,
   onToggleVocalFilter,
 }) => {
-  // #1 SponsorBlock
-  const [sbSegments, setSbSegments] = useState<SponsorSegment[]>([]);
-  const skippedRef = useRef<Set<string>>(new Set());
-
   // #2 Video Chapters
   const chapters = useMemo(() => parseVideoChapters(description), [description]);
   const activeChapterIdx = useMemo(
@@ -100,33 +92,6 @@ export const AdvancedFeaturesBar: React.FC<AdvancedFeaturesBarProps> = ({
 
   // Feedback banner
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  // Load real SponsorBlock segments per video
-  useEffect(() => {
-    skippedRef.current = new Set();
-    if (!safety.autoSponsorSkip || !/^[A-Za-z0-9_-]{11}$/.test(media.id)) {
-      setSbSegments([]);
-      return;
-    }
-    let cancelled = false;
-    void fetchSponsorSegments(media.id, apiBase).then((segs) => {
-      if (!cancelled) setSbSegments(segs);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [media.id, apiBase, safety.autoSponsorSkip]);
-
-  // Enforce SponsorBlock auto-skip live
-  useEffect(() => {
-    if (!safety.autoSponsorSkip || !sbSegments.length) return;
-    const hit = findActiveSponsorSegment(sbSegments, currentSec, skippedRef.current);
-    if (hit) {
-      skippedRef.current.add(hit.uuid);
-      setStatusMsg(`SponsorBlock skipped: ${hit.label}`);
-      onSeekSec(Math.ceil(hit.endSec));
-    }
-  }, [currentSec, sbSegments, safety.autoSponsorSkip, onSeekSec]);
 
   // Enforce A-B loop live
   useEffect(() => {
@@ -247,7 +212,7 @@ export const AdvancedFeaturesBar: React.FC<AdvancedFeaturesBarProps> = ({
       {
         lastVideoId: media.id,
         lastPositionSec: currentSec,
-        autoSponsorSkip: safety.autoSponsorSkip,
+        autoSponsorSkip: false,
         dataSaverEnabled: dataSaver,
         wifiOnlyDownload: wifiOnly,
         islamicVocalFilter: vocalFilterOn,
@@ -360,20 +325,6 @@ export const AdvancedFeaturesBar: React.FC<AdvancedFeaturesBarProps> = ({
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto' }}>
-        <button
-          type="button"
-          data-testid="adv-sponsorblock-btn"
-          style={chipStyle}
-          onClick={() =>
-            setStatusMsg(
-              sbSegments.length ? `SponsorBlock: ${sbSegments.length} segments active` : 'No sponsor segments for this video',
-            )
-          }
-        >
-          <ShieldCheck size={13} />
-          {safety.autoSponsorSkip ? `SB ${sbSegments.length}` : 'SB OFF'}
-        </button>
-
         <button
           type="button"
           data-testid="adv-rewind-10s-btn"

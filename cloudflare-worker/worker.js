@@ -9,7 +9,7 @@
  *   2. Direct InnerTube Tier 2 Unblockers (TVHTML5_SIMPLY_EMBEDDED_PLAYER + ANDROID_TESTSUITE + WEB_EMBEDDED_PLAYER)
  *   3. Piped Mirror Cluster (parallel fast race)
  *   4. Invidious Mirror Cluster (parallel fast race)
- *   5. Vercel Origin API fallback (`ORIGIN_API_BASE`)
+ *   5. Optional External Origin API fallback (`ORIGIN_API_BASE` if explicitly configured)
  * - Media Proxy (`action=proxy`):
  *   - Multi-UA automatic 403 retry (`vr` -> `android` -> `ios` -> `kids` -> `browser`)
  *   - Safe redirect follower with SSRF allowlist
@@ -61,7 +61,6 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   'hyper.lol',
   'private.coffee',
   'nosebs.ru',
-  'trick-a4if.vercel.app',
 ];
 
 const PIPED_INSTANCES = [
@@ -109,7 +108,6 @@ const CACHEABLE_JSON_ACTIONS = new Set([
 ]);
 
 const STATIC_ALLOWED_ORIGIN_HOSTS = new Set([
-  'trick-a4if.vercel.app',
   'localhost',
   '127.0.0.1',
 ]);
@@ -133,7 +131,6 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
     const hostWithPort = parsed.host.toLowerCase();
     if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
     if (STATIC_ALLOWED_ORIGIN_HOSTS.has(host)) return origin;
-    if (host.startsWith('trick-a4if') && host.endsWith('.vercel.app')) return origin;
     if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return origin;
     if (host.endsWith('.run.app')) return origin;
     if (extraSet.has(host)) return origin;
@@ -809,9 +806,9 @@ async function handleDirectEdgeStreams(request, reqUrl, env, ctx, colo) {
     );
   }
 
-  // Layer 5: Vercel Origin API backup if Cloudflare Edge mirrors returned empty
-  if (!videoCandidates.length && !audioCandidates.length) {
-    const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
+  // Layer 5: Optional external origin backup (only runs when ORIGIN_API_BASE is explicitly set)
+  const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
+  if (originBase && !videoCandidates.length && !audioCandidates.length) {
     try {
       const originRes = await fetchWithTimeout(
         `${originBase}${reqUrl.pathname}${reqUrl.search}`,
@@ -2123,50 +2120,6 @@ const worker = {
           ),
         },
       );
-    }
-
-    const edgeAction = String(reqUrl.searchParams.get('action') || '').trim().toLowerCase();
-    if (
-      reqUrl.pathname === '/api/yt' &&
-      (edgeAction === 'sponsorblock' || edgeAction === 'sponsors')
-    ) {
-      const videoId = String(
-        reqUrl.searchParams.get('videoId') || reqUrl.searchParams.get('v') || '',
-      ).trim();
-      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
-        return new Response(JSON.stringify({ ok: false, error: 'Invalid video ID.' }), {
-          status: 400,
-          headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
-        });
-      }
-      const cats = encodeURIComponent(
-        JSON.stringify(['sponsor', 'intro', 'outro', 'selfpromo', 'interaction', 'music_offtopic']),
-      );
-      let segments = [];
-      try {
-        const sbRes = await fetchWithTimeout(
-          `https://sponsor.ajay.app/api/skipSegments?videoID=${videoId}&categories=${cats}`,
-          { headers: { Accept: 'application/json' } },
-          4000,
-        );
-        if (sbRes.ok) {
-          const raw = await sbRes.json();
-          if (Array.isArray(raw)) segments = raw;
-        }
-      } catch {
-        // SponsorBlock unavailable or 404 -> empty list
-      }
-      return new Response(JSON.stringify({ ok: true, segments, colo }), {
-        status: 200,
-        headers: corsHeaders(
-          {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'public, max-age=900, s-maxage=900',
-            'X-Edge-Colo': colo,
-          },
-          allowedOrigin,
-        ),
-      });
     }
 
     if (reqUrl.pathname === '/api/yt' || reqUrl.pathname.startsWith('/api/download')) {

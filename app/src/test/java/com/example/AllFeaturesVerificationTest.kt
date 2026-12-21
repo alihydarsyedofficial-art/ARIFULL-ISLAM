@@ -501,9 +501,9 @@ class AllFeaturesVerificationTest {
     @Test
     fun `stream retry policy computes capped exponential backoff and rotates fallback mirrors cleanly`() {
         assertEquals(0L, com.example.data.StreamRetryPolicy.computeBackoffMs(0))
-        assertEquals(500L, com.example.data.StreamRetryPolicy.computeBackoffMs(1))
-        assertEquals(1000L, com.example.data.StreamRetryPolicy.computeBackoffMs(2))
-        assertEquals(2000L, com.example.data.StreamRetryPolicy.computeBackoffMs(3))
+        assertEquals(220L, com.example.data.StreamRetryPolicy.computeBackoffMs(1))
+        assertEquals(440L, com.example.data.StreamRetryPolicy.computeBackoffMs(2))
+        assertEquals(880L, com.example.data.StreamRetryPolicy.computeBackoffMs(3))
         assertEquals(
             com.example.data.StreamRetryPolicy.MAX_BACKOFF_MS,
             com.example.data.StreamRetryPolicy.computeBackoffMs(5)

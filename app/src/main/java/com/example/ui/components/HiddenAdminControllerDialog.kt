@@ -31,8 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
@@ -98,6 +98,7 @@ import com.example.data.AiAssistantClient
 import com.example.data.MediaApiClient
 import com.example.firebase.ActivationRepository
 import com.example.firebase.AdminControllerRepository
+import com.example.firebase.AdminSessionVerifyState
 import com.example.firebase.AppControllerConfig
 import com.example.firebase.AppFeatureFlags
 import com.example.firebase.FeedbackRepository
@@ -110,7 +111,7 @@ import kotlinx.coroutines.withContext
 
 private enum class AdminSectionTab(val label: String, val icon: ImageVector) {
     HEALTH("Health & Mirrors", Icons.Filled.MonitorHeart),
-    AI_SUPPORT("Free AI Support", Icons.Filled.AutoAwesome),
+    AI_SUPPORT("Free AI Support", Icons.Filled.SupportAgent),
     PLATFORMS("Platforms", Icons.Filled.Devices),
     BACKUPS("Backups & JSON", Icons.Filled.Backup),
     BRANDING("Brand & Look", Icons.Filled.Brush),
@@ -227,9 +228,13 @@ fun HiddenAdminControllerDialog(
     val activationRepo = remember(context) { ActivationRepository(context.applicationContext) }
     val feedbackRepo = remember(context) { FeedbackRepository(context.applicationContext) }
 
-    var isMasterAdminSignedIn by remember { mutableStateOf(false) }
-    var adminEmail by remember { mutableStateOf(repository.currentAdminEmail()) }
-    var isUnlocked by remember { mutableStateOf(false) }
+    var isMasterAdminSignedIn by remember {
+        mutableStateOf(repository.hasCachedVerifiedSession(config))
+    }
+    var adminEmail by remember {
+        mutableStateOf(if (isMasterAdminSignedIn) repository.currentAdminEmail() else null)
+    }
+    var isUnlocked by remember { mutableStateOf(isMasterAdminSignedIn) }
     var activeTab by remember { mutableStateOf(AdminSectionTab.HEALTH) }
     var selectedLogo by remember(config.activeLogoId) {
         mutableStateOf(AppLogoPreset.fromId(config.activeLogoId))
@@ -239,12 +244,30 @@ fun HiddenAdminControllerDialog(
     var isBusy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(repository, config.isSyncedFromFirebase) {
+    // Silent background check once on dialog open: NEVER auto-logs out on transient network errors.
+    LaunchedEffect(repository) {
         if (repository.currentAdminEmail() != null) {
-            val verified = repository.verifyCurrentSessionWithFirebase()
-            isMasterAdminSignedIn = verified
-            isUnlocked = verified
-            adminEmail = if (verified) repository.currentAdminEmail() else null
+            when (repository.verifySessionWithFirebaseState(forceTokenRefresh = false)) {
+                AdminSessionVerifyState.VERIFIED -> {
+                    isMasterAdminSignedIn = true
+                    isUnlocked = true
+                    adminEmail = repository.currentAdminEmail()
+                }
+                AdminSessionVerifyState.DENIED -> {
+                    isMasterAdminSignedIn = false
+                    isUnlocked = false
+                    adminEmail = null
+                    statusText = "Access denied: Only the authorized Master Admin account is permitted."
+                }
+                AdminSessionVerifyState.TRANSIENT_ERROR -> {
+                    // Keep active cached session alive until explicit Logout or real server denial
+                    if (repository.hasCachedVerifiedSession(config)) {
+                        isMasterAdminSignedIn = true
+                        isUnlocked = true
+                        adminEmail = repository.currentAdminEmail()
+                    }
+                }
+            }
         } else {
             isMasterAdminSignedIn = false
             isUnlocked = false
@@ -277,16 +300,22 @@ fun HiddenAdminControllerDialog(
             statusText = "Master Admin sign-in requires an active screen."
         } else {
             isBusy = true
+            statusText = null
             scope.launch {
-                val res = repository.signInAdmin(act)
-                isBusy = false
-                res.onSuccess {
-                    adminEmail = repository.currentAdminEmail()
-                    isMasterAdminSignedIn = true
-                    isUnlocked = true
-                    statusText = "Verified Firebase Master Admin signed in (${adminEmail.orEmpty()})."
-                }.onFailure { err ->
-                    statusText = err.message ?: "Master Admin Google Sign-In cancelled."
+                try {
+                    val res = repository.signInAdmin(act)
+                    res.onSuccess {
+                        adminEmail = repository.currentAdminEmail()
+                        isMasterAdminSignedIn = true
+                        isUnlocked = true
+                        statusText = "Verified Firebase Master Admin signed in (${adminEmail.orEmpty()})."
+                    }.onFailure { err ->
+                        statusText = err.message ?: "Master Admin Google Sign-In failed. Please try again."
+                    }
+                } catch (e: Exception) {
+                    statusText = e.message ?: "Google Sign-In interrupted. Please try again."
+                } finally {
+                    isBusy = false
                 }
             }
         }
@@ -335,14 +364,15 @@ fun HiddenAdminControllerDialog(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 4.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 8.dp,
                         modifier = Modifier
                             .widthIn(max = 460.dp)
                             .fillMaxWidth()
                             .border(
                                 1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
                                 RoundedCornerShape(20.dp)
                             )
                     ) {
@@ -376,7 +406,7 @@ fun HiddenAdminControllerDialog(
                                 )
                             }
                             Text(
-                                text = "Sign in with Google using an authorized Firebase Master Admin account (${config.adminEmail.ifBlank { "Firebase Verified" }}). All login attempts are logged.",
+                                text = "Sign in with the single authorized Master Admin Gmail (${AdminControllerRepository.MASTER_ADMIN_EMAIL}). All login attempts are logged.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -1049,7 +1079,7 @@ fun HiddenAdminControllerDialog(
                                                             downloads = false,
                                                             aiAssistant = false,
                                                             autoDub = false,
-                                                            sponsorSkip = true,
+                                                            sponsorSkip = false,
                                                             faceBlur = false,
                                                             playlists = false,
                                                             queue = false,
@@ -1116,9 +1146,6 @@ fun HiddenAdminControllerDialog(
                                         }
                                         ControllerToggleRow("Auto Video Dubbing & Captions", f.autoDub) {
                                             draft = draft.copy(features = f.copy(autoDub = it))
-                                        }
-                                        ControllerToggleRow("Auto Sponsor Skip", f.sponsorSkip) {
-                                            draft = draft.copy(features = f.copy(sponsorSkip = it))
                                         }
                                         ControllerToggleRow("Privacy Face Blur Shield", f.faceBlur) {
                                             draft = draft.copy(features = f.copy(faceBlur = it))
@@ -1235,8 +1262,8 @@ fun HiddenAdminControllerDialog(
                                                 selectedLogo = AppLogoPreset.DEFAULT
                                                 draft = AppControllerConfig(
                                                     adminUid = config.adminUid,
-                                                    adminEmail = config.adminEmail,
-                                                    allowedAdminEmails = config.allowedAdminEmails,
+                                                    adminEmail = AdminControllerRepository.MASTER_ADMIN_EMAIL,
+                                                    allowedAdminEmails = emptyList(),
                                                     logoChangeLocked = true
                                                 )
                                                 statusText = "Reset draft to factory defaults. Tap Publish to save."

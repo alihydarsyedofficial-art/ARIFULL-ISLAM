@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Ban, CheckCircle2, Globe, Laptop, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import {
+  MASTER_ADMIN_EMAIL,
   banClientInFirebase,
   deleteAdminLoginAttempt,
   fetchAdminLoginAttempts,
@@ -51,16 +52,9 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [reauthing, setReauthing] = useState(false);
   const [clientTelemetry, setClientTelemetry] = useState<ClientAuditTelemetry | null>(null);
-  const [allowedEmailsDraft, setAllowedEmailsDraft] = useState(
-    (adminConfig.allowedAdminEmails || []).join(', '),
-  );
   const [banType, setBanType] = useState<'IP' | 'DEVICE'>('IP');
   const [banTarget, setBanTarget] = useState('');
   const [banReason, setBanReason] = useState('Suspicious or unauthorized login attempt');
-
-  useEffect(() => {
-    setAllowedEmailsDraft((adminConfig.allowedAdminEmails || []).join(', '));
-  }, [adminConfig.allowedAdminEmails]);
 
   useEffect(() => {
     let active = true;
@@ -131,7 +125,7 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 12 }}>Firebase Admin Email Connection</strong>
+          <strong style={{ fontSize: 12 }}>Single Master Admin Lock</strong>
           <span
             data-testid="admin-firebase-email-status-badge"
             style={{
@@ -144,46 +138,24 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
               color: adminSession?.emailVerified ? '#4ade80' : 'var(--text-muted)',
             }}
           >
-            {adminSession?.emailVerified ? 'Firebase Connected' : 'Sign In Required'}
+            {adminSession?.emailVerified ? 'Locked & Active' : 'Sign In Required'}
           </span>
         </div>
         <div className="card-meta">
-          Primary Firebase Admin:{' '}
-          <strong>{adminConfig.adminEmail || adminSession?.email || 'Resolved via Firebase'}</strong>
+          Authorized Gmail: <strong>{MASTER_ADMIN_EMAIL}</strong>
         </div>
-        <input
-          className="field"
-          type="email"
-          data-testid="admin-primary-email-input"
-          disabled={!adminSession?.emailVerified}
-          placeholder={adminSession?.email || 'Primary Firebase Admin Gmail'}
-          value={adminConfig.adminEmail || ''}
-          onChange={(e) => {
-            const val = e.target.value.trim().toLowerCase().slice(0, 160);
-            onUpdateAdminConfig((prev) => ({ ...prev, adminEmail: val }));
-          }}
-        />
-        <input
-          className="field"
-          disabled={!adminSession?.emailVerified}
-          placeholder="Authorized Admin Gmail list (comma-separated)"
-          value={allowedEmailsDraft}
-          onChange={(e) => {
-            const raw = e.target.value;
-            setAllowedEmailsDraft(raw);
-            const parsed = Array.from(
-              new Set(
-                raw
-                  .split(/[,;\n]+/)
-                  .map((v) => v.trim().toLowerCase())
-                  .filter((v) => v.includes('@')),
-              ),
-            ).slice(0, 10);
-            onUpdateAdminConfig((prev) => ({ ...prev, allowedAdminEmails: parsed }));
-          }}
-        />
         <div className="card-meta">
-          Tap &ldquo;Publish All Changes to Firebase&rdquo; below to save updated admin emails.
+          UID Lock:{' '}
+          <strong>
+            {adminConfig.adminUid
+              ? `${adminConfig.adminUid.slice(0, 20)}…`
+              : adminSession?.uid
+                ? `${adminSession.uid.slice(0, 20)}…`
+                : 'Bound on first verified sign-in'}
+          </strong>
+        </div>
+        <div className="card-meta">
+          Co-admin accounts are disabled across Firebase Rules &amp; Cloudflare Worker.
         </div>
         {clientTelemetry && (
           <div className="card-meta" style={{ wordBreak: 'break-word' }}>

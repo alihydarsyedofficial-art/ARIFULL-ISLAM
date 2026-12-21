@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.data.SponsorBlockClient
 import com.example.security.PinBiometricLockHelper
 import com.example.util.DownloadHealthRepair
 import com.example.util.NetworkDataSaver
@@ -8,29 +7,11 @@ import com.example.util.VideoChaptersParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 class Advanced14FeaturesUnitTest {
-
-    @Test
-    fun sponsorBlock_parsesAndFindsActiveSegment() {
-        val raw = """
-            [
-              {"UUID":"u1","segment":[10.5,25.0],"category":"sponsor"},
-              {"UUID":"u2","segment":[120.0,135.0],"category":"outro"}
-            ]
-        """.trimIndent()
-        val segs = SponsorBlockClient.parseSegmentsJson(raw)
-        assertEquals(2, segs.size)
-        val hit = SponsorBlockClient.findActiveSegment(segs, 15.0, emptySet())
-        assertNotNull(hit)
-        assertEquals("u1", hit?.uuid)
-        assertEquals("Sponsor", hit?.label)
-        assertEquals(null, SponsorBlockClient.findActiveSegment(segs, 15.0, setOf("u1")))
-    }
 
     @Test
     fun videoChaptersParser_parsesTimestampsAndFindsActiveIndex() {

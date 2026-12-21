@@ -350,7 +350,7 @@ async function probeSingleInstallerOrigin({ base, platform, fallbackName, signal
 /**
  * Probes installer availability through the internal server `/api/download?probe=1&type=...`
  * without ever exposing upstream GitHub or storage bucket URLs.
- * Automatically falls back to the deployed Vercel proxy when running locally against a private repo.
+ * Automatically falls back to the deployed Cloudflare Worker proxy when running locally against a private repo.
  */
 async function probeInstallerBuild({
   apiBaseUrl,
@@ -398,7 +398,7 @@ async function probeInstallerBuild({
     return primaryResult;
   }
 
-  // Packaged Windows EXE runs on 127.0.0.1 without GITHUB_TOKEN; retry against Vercel proxy for private repos.
+  // Packaged Windows EXE runs on 127.0.0.1 without GITHUB_TOKEN; retry against remote Cloudflare Worker proxy for private repos.
   if (
     secondaryOrigin &&
     (!primaryResult || (!primaryResult.available && !primaryResult.busy && isLocalLoopbackOrigin(primaryOrigin)))

@@ -80,7 +80,6 @@ const PROXY_UA_MAP = {
 
 const YT_WEB_CLIENT_VERSION = '2.20260401.01.00';
 const STATIC_ALLOWED_CORS_HOSTS = new Set([
-  'trick-a4if.vercel.app',
   'localhost',
   '127.0.0.1',
 ]);
@@ -109,7 +108,7 @@ function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
     const hostWithPort = parsed.host.toLowerCase();
     if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
     if (STATIC_ALLOWED_CORS_HOSTS.has(host)) return origin;
-    if (host.startsWith('trick-a4if') && host.endsWith('.vercel.app')) return origin;
+    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return origin;
     if (host.endsWith('.run.app')) return origin;
     if (extraSet.has(host)) return origin;
   } catch {
@@ -2544,40 +2543,6 @@ function inferAudioBitrateBps(url, rawBitrate = 0, qualityLabel = '') {
   }
 }
 
-async function fetchSponsorSegments(videoId) {
-  try {
-    const categories = encodeURIComponent(
-      JSON.stringify(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']),
-    );
-    const res = await fetchWithTimeout(
-      `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=${categories}`,
-      { headers: { Accept: 'application/json' } },
-      6000,
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data
-      .map((item) => {
-        const seg = Array.isArray(item?.segment) ? item.segment : [];
-        const startSec = Number(seg[0]);
-        const endSec = Number(seg[1]);
-        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 1) {
-          return null;
-        }
-        return {
-          startSec,
-          endSec,
-          category: String(item.category || 'sponsor'),
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.startSec - b.startSec);
-  } catch {
-    return [];
-  }
-}
-
 const STREAM_CACHE = new Map();
 const STREAM_CACHE_TTL_MS = 120_000;
 const STREAM_CACHE_MAX_ENTRIES = 80;
@@ -3746,7 +3711,6 @@ function sendJson(res, status, data, cacheControl = 'no-store') {
   if (cacheControl && cacheControl !== 'no-store' && !cacheControl.includes('private')) {
     res.setHeader('CDN-Cache-Control', cacheControl);
     res.setHeader('Cloudflare-CDN-Cache-Control', cacheControl);
-    res.setHeader('Vercel-CDN-Cache-Control', cacheControl);
   }
   res.end(JSON.stringify(data));
 }
@@ -6303,21 +6267,6 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true, ...translated });
     }
 
-    if (action === 'sponsors' || action === 'sponsorblock') {
-      const v = String(
-        req.query?.v ||
-          req.query?.videoId ||
-          reqUrl.searchParams.get('v') ||
-          reqUrl.searchParams.get('videoId') ||
-          '',
-      );
-      if (!VIDEO_ID_REGEX.test(v)) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid video ID.' });
-      }
-      const segments = await fetchSponsorSegments(v);
-      return sendJson(res, 200, { ok: true, segments });
-    }
-
     if (action === 'version') {
       const manifest = await fetchVersionManifest();
       if (!manifest) {
@@ -6440,7 +6389,7 @@ async function handler(req, res) {
         const reqRange = req.headers?.range ? String(req.headers.range) : '';
         let effectiveRange = reqRange;
         const isServerlessRuntime = Boolean(
-          process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION,
+          process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION,
         );
         const openEndedMatch = reqRange.match(/^bytes=(\d+)-\s*$/i);
         if (openEndedMatch && !filename && isServerlessRuntime) {
@@ -7136,7 +7085,7 @@ async function handler(req, res) {
       const keyPools = freeAiKernel.buildConfiguredKeyPools(preferredProvider, userApiKey);
       const detectedKeyProvider = keyPools.detectedKeyProvider;
       const openRouterHeaders = {
-        'HTTP-Referer': 'https://trick-a4if.vercel.app',
+        'HTTP-Referer': process.env.PUBLIC_APP_URL || 'https://trick-a4if.workers.dev',
         'X-Title': 'TRICK A4IF TUBE',
       };
 

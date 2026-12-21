@@ -1465,43 +1465,29 @@ private fun SafetyControlsDrawerTab(
 
     val faceBlurCard: @Composable () -> Unit = {
         ControlPanelSectionCard(
-            title = "Auto Face Blur (BlazeFace)",
+            title = "Auto Face Blur",
             icon = Icons.Filled.VisibilityOff
         ) {
-            SafetySwitchRow("Women Face Blur (Auto-Detect)", safety.faceBlurMode.isWomenBlurEnabled, true) { checked ->
-                onUpdateSafety { s ->
-                    s.copy(
-                        faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
-                            isWomenBlurEnabled = checked,
-                            isMenBlurEnabled = s.faceBlurMode.isMenBlurEnabled
-                        )
-                    )
-                }
-            }
-            SafetySwitchRow("Men Face Blur (Auto-Detect)", safety.faceBlurMode.isMenBlurEnabled, true) { checked ->
-                onUpdateSafety { s ->
-                    s.copy(
-                        faceBlurMode = FaceBlurMode.fromGenderTogglesStrict(
-                            isWomenBlurEnabled = s.faceBlurMode.isWomenBlurEnabled,
-                            isMenBlurEnabled = checked
-                        )
-                    )
-                }
-            }
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FaceBlurMode.entries.forEach { mode ->
+                listOf(
+                    FaceBlurMode.OFF to "Off",
+                    FaceBlurMode.WOMEN_FACES to "Blur Women",
+                    FaceBlurMode.MEN_FACES to "Blur Men"
+                ).forEach { (mode, label) ->
                     FilterChip(
                         selected = safety.faceBlurMode == mode,
                         onClick = { onUpdateSafety { it.copy(faceBlurMode = mode) } },
-                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.secondary,
                             selectedLabelColor = MaterialTheme.colorScheme.onSecondary
                         ),
-                        modifier = Modifier.testTag("drawer_face_blur_${mode.name.lowercase()}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("drawer_face_blur_${mode.name.lowercase()}")
                     )
                 }
             }
@@ -1543,14 +1529,6 @@ private fun SafetyControlsDrawerTab(
                 parentalPinCard()
                 faceBlurCard()
             }
-
-            DeviceHealthAuditCard(
-                report = deviceHealthAudit,
-                onRunAudit = onRunDeviceHealthAudit,
-                isFixing = isDeviceHealthFixing,
-                fixFeedback = deviceHealthFixFeedback,
-                onFixIssues = onFixDeviceHealthIssues
-            )
 
             Spacer(Modifier.height(24.dp))
         }
@@ -1600,9 +1578,6 @@ private fun PlaybackControlPanelTab(
                 switchTestTag = "thermal_guard_switch"
             ) { checked ->
                 onUpdateSafety { it.copy(thermalGuardEnabled = checked) }
-            }
-            SafetySwitchRow("Auto Sponsor Skip", safety.autoSponsorSkip, true) { checked ->
-                onUpdateSafety { it.copy(autoSponsorSkip = checked) }
             }
             SafetySwitchRow("Auto-Queue (Next Search Video)", safety.autoQueue, true) { checked ->
                 onUpdateSafety { it.copy(autoQueue = checked) }
@@ -1927,29 +1902,6 @@ private fun DownloadsControlPanelTab(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Unlisted YouTube Videos & Direct Gallery Export",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Paste any YouTube or Unlisted video link in Search to play directly in MP4 or MP3 mode or save directly to your device Gallery.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 

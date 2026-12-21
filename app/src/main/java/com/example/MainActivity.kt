@@ -77,7 +77,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChildCare
@@ -942,7 +941,8 @@ private fun TrickA4ifTubeApp(
                                 }
                                 if (!isWideScreen) {
                                     NavigationBar(
-                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        tonalElevation = 0.dp,
                                         windowInsets = WindowInsets.navigationBars
                                     ) {
                                         NavigationBarItem(
@@ -987,7 +987,7 @@ private fun TrickA4ifTubeApp(
                     ) {
                         if (isWideScreen) {
                             NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surface,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .testTag("desktop_navigation_rail")
@@ -1496,7 +1496,23 @@ private fun TrickA4ifTubeApp(
                                     onToggleMenFaceBlur = { viewModel.toggleMenFaceBlur() },
                                     onToggleAutoSponsorSkip = { viewModel.toggleAutoSponsorSkip() },
                                     onDownloadMedia = { item, fmt -> viewModel.downloadMedia(item, fmt) },
+                                    onDownloadWithQuality = { item, fmt, qualityOverride, labelOverride ->
+                                        viewModel.downloadMedia(
+                                            item = item,
+                                            format = fmt,
+                                            qualityOverride = qualityOverride,
+                                            qualityLabelOverride = labelOverride
+                                        )
+                                    },
+                                    availableDownloadStreams = remember(activeMedia.id, uiState.prebufferedVideoIds, uiState.isDirectStreamLoading) {
+                                        viewModel.getCachedDownloadFormats(activeMedia.id)
+                                    },
+                                    onPrevious = { viewModel.playPrevious() },
                                     onNext = { viewModel.playNext() },
+                                    upNextQueue = uiState.upNextQueue,
+                                    onPlayQueuedItem = { queued -> viewModel.playMedia(queued) },
+                                    onRemoveQueuedItem = { idx -> viewModel.removeFromQueue(idx) },
+                                    onClearQueue = { viewModel.clearQueue() },
                                     onVideoEnded = { viewModel.onVideoEnded() },
                                     onRetryStream = { viewModel.retryDirectStream(it) },
                                     onSilentRetryStream = { viewModel.retryDirectStream(it, silent = true) },
@@ -1990,8 +2006,8 @@ private fun BackgroundAudioBar(
     onStop: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        tonalElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpenPlayer)
@@ -2333,7 +2349,7 @@ private fun TubeTopBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = Icons.Filled.SmartToy,
                                 contentDescription = "Open Full-Screen AI Bot Studio",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)

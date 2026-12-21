@@ -157,7 +157,7 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
       const ms = Math.max(1, Date.now() - t0);
       if (!payload || !payload.ok) {
         const missingBaseHint = !base
-          ? 'No Cloudflare Worker URL configured (Vercel fallback is disabled). Set activeWorkerUrl or deploy Worker on the same origin.'
+          ? 'No Cloudflare Worker URL configured. Set activeWorkerUrl in app_config/endpoints or deploy Worker on the same origin.'
           : `Unable to reach ${base}/api/yt?action=health&probe=1.`;
         return {
           payload,
@@ -451,7 +451,7 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
       let note = '';
       if (issueId === 'network_edge' || issueId === 'yt_streams' || issueId === 'mp3_engine') {
         const cleared = webStreamHealthMonitor.clearAllCooldowns();
-        const baseNote = apiBase.trim() ? '' : ' (Note: Cloudflare Worker URL is unset; Vercel fallback disabled.)';
+        const baseNote = apiBase.trim() ? '' : ' (Note: Cloudflare Worker URL is unset in app_config/endpoints.)';
         note = `Reset ${cleared} mirror/relay cooldown(s)${baseNote}.`;
       } else if (issueId === 'ai_pool') {
         const cleared = clearAiProviderCooldowns();
@@ -952,7 +952,7 @@ export const AdminPlatformsPanel: React.FC<AdminPlatformsPanelProps> = ({
     {
       key: 'web',
       title: 'Web App (Browser)',
-      subtitle: 'Vercel web deployment & mobile browser clients',
+      subtitle: 'Cloudflare Workers web deployment & mobile browser clients',
       icon: <Globe size={16} color="#22D3EE" />,
       accent: '#22D3EE',
     },
