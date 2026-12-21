@@ -1598,7 +1598,7 @@ internal fun AiEngineSettingsCard(
                     value = config.customHeadersRaw,
                     onValueChange = { onUpdateConfig(config.copy(customHeadersRaw = it)) },
                     label = { Text("Optional Headers (Key: Value per line)") },
-                    placeholder = { Text("X-Title: TRICK A4IF TUBE") },
+                    placeholder = { Text("Header-Name: value") },
                     maxLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()

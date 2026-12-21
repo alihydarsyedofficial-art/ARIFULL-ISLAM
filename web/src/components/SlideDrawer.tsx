@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Compass,
   Download,
   Filter,
@@ -55,12 +56,6 @@ const DURATION_OPTIONS: ReadonlyArray<readonly [DurationFilter, string]> = [
   ['LONG', 'Long (>20m)'],
 ];
 
-const SORT_OPTIONS: ReadonlyArray<readonly [SearchSortOption, string]> = [
-  ['MOST_RELEVANT', 'Most Relevant'],
-  ['LATEST_UPLOADS', 'Latest Uploads'],
-  ['MOST_VIEWED', 'Most Viewed'],
-];
-
 interface SlideDrawerProps {
   open: boolean;
   activeZoneId: string;
@@ -112,10 +107,8 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   playlists,
   adminConfig,
   durationFilter = 'ALL',
-  searchSort = 'MOST_RELEVANT',
   activeFilterCount,
   onSelectDuration,
-  onSelectSort,
   onResetFilters,
   onClose,
   onSelectZone,
@@ -203,7 +196,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
     typeof activeFilterCount === 'number'
       ? activeFilterCount
       : (durationFilter !== 'ALL' ? 1 : 0) +
-        (searchSort !== 'MOST_RELEVANT' ? 1 : 0) +
         (safety.countryFilter && safety.countryFilter !== 'ALL' ? 1 : 0) +
         (safety.verifiedOnly ? 1 : 0);
   const currentZoneLabel = resolveZoneById(activeZoneId).label;
@@ -585,50 +577,41 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
               />
               <div>
                 <div className="card-meta" style={{ marginBottom: 4 }}>{t(language, 'languageLabel')}</div>
-                <div className="chip-row">
-                  {APP_LANGUAGES.map((opt) => (
-                    <button
-                      key={opt.code}
-                      type="button"
-                      className={`chip ${language === opt.code ? 'selected' : ''}`}
-                      onClick={() => onChangeLanguage(opt.code)}
-                    >
-                      {opt.nativeLabel}
-                    </button>
-                  ))}
+                <div className="select-dropdown-wrap">
+                  <select
+                    className="select-dropdown"
+                    aria-label={t(language, 'languageLabel')}
+                    data-testid="drawer-language-select"
+                    value={language}
+                    onChange={(e) => onChangeLanguage(e.target.value as AppLanguage)}
+                  >
+                    {APP_LANGUAGES.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.nativeLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={15} className="select-dropdown-chevron" aria-hidden="true" />
                 </div>
               </div>
               {onSelectDuration && (
                 <div>
                   <div className="card-meta" style={{ marginBottom: 4 }}>Duration</div>
-                  <div className="chip-row">
-                    {DURATION_OPTIONS.map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        className={`chip ${durationFilter === val ? 'selected' : ''}`}
-                        onClick={() => onSelectDuration(val)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {onSelectSort && (
-                <div>
-                  <div className="card-meta" style={{ marginBottom: 4 }}>Sort By</div>
-                  <div className="chip-row">
-                    {SORT_OPTIONS.map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        className={`chip ${searchSort === val ? 'secondary-selected' : ''}`}
-                        onClick={() => onSelectSort(val)}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                  <div className="select-dropdown-wrap">
+                    <select
+                      className="select-dropdown"
+                      aria-label="Duration"
+                      data-testid="drawer-duration-select"
+                      value={durationFilter}
+                      onChange={(e) => onSelectDuration(e.target.value as DurationFilter)}
+                    >
+                      {DURATION_OPTIONS.map(([val, label]) => (
+                        <option key={val} value={val}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={15} className="select-dropdown-chevron" aria-hidden="true" />
                   </div>
                 </div>
               )}
@@ -783,45 +766,44 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
               </div>
               {onSetSleepTimerMinutes && (
                 <div className="sleep-timer-panel" data-testid="drawer-sleep-timer-panel">
-                  <div className="sleep-timer-chips">
-                    <button
-                      type="button"
-                      className={`mini-btn ${sleepTimerRemainingSec === null && !sleepTimerEndOfVideo ? 'play' : ''}`}
-                      onClick={() => onSetSleepTimerMinutes(0)}
+                  <div className="select-dropdown-wrap">
+                    <select
+                      className="select-dropdown"
+                      aria-label={t(language, 'sleepTimerTitle')}
+                      data-testid="drawer-sleep-timer-select"
+                      value={
+                        sleepTimerEndOfVideo
+                          ? 'eov'
+                          : sleepTimerRemainingSec === null
+                            ? '0'
+                            : sleepTimerRemainingSec <= 900
+                              ? '15'
+                              : sleepTimerRemainingSec <= 1800
+                                ? '30'
+                                : sleepTimerRemainingSec <= 2700
+                                  ? '45'
+                                  : '60'
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'eov') {
+                          onSetSleepTimerEndOfVideo?.(true);
+                        } else {
+                          if (sleepTimerEndOfVideo) onSetSleepTimerEndOfVideo?.(false);
+                          onSetSleepTimerMinutes(Number(val));
+                        }
+                      }}
                     >
-                      {t(language, 'sleepTimerOff')}
-                    </button>
-                    {[15, 30, 45, 60].map((mins) => {
-                      const active =
-                        !sleepTimerEndOfVideo &&
-                        sleepTimerRemainingSec !== null &&
-                        (mins === 15
-                          ? sleepTimerRemainingSec <= 900
-                          : mins === 30
-                            ? sleepTimerRemainingSec > 900 && sleepTimerRemainingSec <= 1800
-                            : mins === 45
-                              ? sleepTimerRemainingSec > 1800 && sleepTimerRemainingSec <= 2700
-                              : sleepTimerRemainingSec > 2700);
-                      return (
-                        <button
-                          key={mins}
-                          type="button"
-                          className={`mini-btn ${active ? 'play' : ''}`}
-                          onClick={() => onSetSleepTimerMinutes(mins)}
-                        >
-                          {mins}m
-                        </button>
-                      );
-                    })}
-                    {onSetSleepTimerEndOfVideo && (
-                      <button
-                        type="button"
-                        className={`mini-btn ${sleepTimerEndOfVideo ? 'play' : ''}`}
-                        onClick={() => onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo)}
-                      >
-                        {t(language, 'sleepTimerEndOfVideo')}
-                      </button>
-                    )}
+                      <option value="0">{t(language, 'sleepTimerOff')}</option>
+                      <option value="15">15 min</option>
+                      <option value="30">30 min</option>
+                      <option value="45">45 min</option>
+                      <option value="60">60 min</option>
+                      {onSetSleepTimerEndOfVideo && (
+                        <option value="eov">{t(language, 'sleepTimerEndOfVideo')}</option>
+                      )}
+                    </select>
+                    <ChevronDown size={15} className="select-dropdown-chevron" aria-hidden="true" />
                   </div>
                 </div>
               )}

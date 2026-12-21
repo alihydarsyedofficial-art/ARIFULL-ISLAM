@@ -269,7 +269,7 @@ fun AdminActivationSection(
                     value = customCodeInput,
                     onValueChange = { customCodeInput = it.uppercase().filter(Char::isLetterOrDigit).take(6) },
                     label = { Text("Code Prefix (server generates random code)") },
-                    placeholder = { Text("TA4") },
+                    placeholder = { Text("Enter prefix") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     singleLine = true,
                     modifier = Modifier

@@ -2224,7 +2224,7 @@ private fun TubeTopBar(
                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                                 RoundedCornerShape(22.dp)
                             )
-                            .padding(start = 12.dp, end = 4.dp),
+                            .padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {

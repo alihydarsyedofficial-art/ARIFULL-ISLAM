@@ -275,6 +275,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [dataSaverOn, setDataSaverOn] = useState(false);
   const [wifiOnlyOn, setWifiOnlyOn] = useState(false);
   const [showDownloadPicker, setShowDownloadPicker] = useState(false);
+  const downloadAnchorRef = useRef<HTMLDivElement | null>(null);
   const [downloadFormatChoice, setDownloadFormatChoice] = useState<'mp4' | 'mp3'>('mp4');
   const [downloadQualityChoice, setDownloadQualityChoice] = useState<'AUTO' | 'HD_720' | 'SD_360'>(
     safety.downloadQuality,
@@ -304,7 +305,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const lastSpokenRef = useRef('');
   const appliedStartSeekRef = useRef(false);
   const seekGuardUntilRef = useRef(0);
-  const lastSkippedSponsorEndRef = useRef(-1);
   const playbackSpeedRef = useRef(safety.playbackSpeed);
   const hdClarityRef = useRef(safety.hdClarity);
   const autoFallbackIdsRef = useRef<Set<string>>(new Set());
@@ -350,7 +350,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   }, [safety.abLoopA, safety.abLoopB]);
 
   useEffect(() => {
-    lastSkippedSponsorEndRef.current = -1;
     setDirectCandidateIdx(0);
     setForceProxyForBlur(false);
     appliedStartSeekRef.current = false;
@@ -361,7 +360,26 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     setSubtitleCues([]);
     setTranslatedCueMap({});
     setSubtitleStatus('');
+    setShowDownloadPicker(false);
   }, [media.id, media.source, media.streamUrl]);
+
+  useEffect(() => {
+    if (!showDownloadPicker) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (downloadAnchorRef.current && !downloadAnchorRef.current.contains(e.target as Node)) {
+        setShowDownloadPicker(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDownloadPicker(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showDownloadPicker]);
 
   useEffect(() => {
     if (subtitleLang === 'off' || !subtitleCues.length) return;
@@ -2316,30 +2334,12 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               </div>
             </div>
           </div>
-          <div className="player-controls-row">
+          <div className="player-controls-anchor" ref={downloadAnchorRef}>
             <div
-              className="player-control-group primary-group"
-              role="group"
-              aria-label="Playback and mode controls"
+              className="player-controls-row"
+              role="toolbar"
+              aria-label="Player feature controls"
             >
-              <button
-                type="button"
-                className="icon-btn primary"
-                disabled={isMp3Mode && bgPlayback.isPreparing}
-                onClick={togglePlayPause}
-                title={effectiveIsPlaying ? 'Pause' : 'Play'}
-                aria-label={effectiveIsPlaying ? 'Pause playback' : 'Play playback'}
-              >
-                {effectiveIsPlaying ? <Pause size={15} /> : <Play size={15} />}
-                <span>
-                  {isMp3Mode && bgPlayback.isPreparing
-                    ? 'Wait…'
-                    : effectiveIsPlaying
-                      ? 'Pause'
-                      : 'Play'}
-                </span>
-              </button>
-
               {(features.mp4Mode || features.mp3Mode) && (
                 <div className="mode-switcher-pill" role="group" aria-label="Playback mode switcher">
                   {features.mp4Mode && (
@@ -2367,167 +2367,19 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                className="icon-btn icon-only"
-                onClick={onNext}
-                title="Next Video"
-                aria-label="Next video"
-              >
-                <SkipForward size={15} />
-              </button>
-            </div>
-
-            <div
-              className="player-control-group"
-              role="group"
-              aria-label="Downloads and share controls"
-            >
               {features.downloads && media.source !== 'OFFLINE_LOCAL' && (
-                <div style={{ position: 'relative' }}>
-                  <button
-                    type="button"
-                    className="icon-btn primary"
-                    data-testid="player-download-btn"
-                    onClick={() => setShowDownloadPicker((v) => !v)}
-                    title="Download video or audio"
-                    aria-label="Download media"
-                    aria-expanded={showDownloadPicker}
-                  >
-                    <Download size={15} />
-                    <span>Download</span>
-                  </button>
-                  {showDownloadPicker && (
-                    <div
-                      role="menu"
-                      aria-label="Unified download options"
-                      style={{
-                        position: 'absolute',
-                        bottom: '115%',
-                        left: 0,
-                        width: 'min(264px, calc(100vw - 24px))',
-                        minWidth: 0,
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        borderRadius: 14,
-                        padding: 10,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                        zIndex: 55,
-                        boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
-                      }}
-                    >
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>
-                        Download Options
-                      </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          type="button"
-                          data-testid="player-download-format-mp4-tab"
-                          className={`icon-btn ${downloadFormatChoice === 'mp4' ? 'primary' : ''}`}
-                          style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
-                          onClick={() => setDownloadFormatChoice('mp4')}
-                        >
-                          <Film size={13} /> MP4 Video
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="player-download-format-mp3-tab"
-                          className={`icon-btn ${downloadFormatChoice === 'mp3' ? 'primary' : ''}`}
-                          style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
-                          onClick={() => setDownloadFormatChoice('mp3')}
-                        >
-                          <Music size={13} /> MP3 Audio
-                        </button>
-                      </div>
-
-                      {downloadFormatChoice === 'mp4' ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          {(
-                            [
-                              ['AUTO', 'Best HD', 'Up to 1080p • auto-resolved'],
-                              ['HD_720', '720p HD', 'Up to 720p • balanced size'],
-                              ['SD_360', '360p Fast', 'Up to 360p • data saver'],
-                            ] as const
-                          ).map(([key, title, desc]) => {
-                            const active = downloadQualityChoice === key;
-                            return (
-                              <button
-                                key={key}
-                                type="button"
-                                data-testid={`player-download-quality-${key.toLowerCase()}`}
-                                className={`icon-btn ${active ? 'primary' : ''}`}
-                                style={{
-                                  width: '100%',
-                                  justifyContent: 'flex-start',
-                                  flexDirection: 'column',
-                                  alignItems: 'flex-start',
-                                  gap: 1,
-                                  padding: '7px 10px',
-                                }}
-                                onClick={() => setDownloadQualityChoice(key)}
-                              >
-                                <span style={{ fontSize: 12, fontWeight: 700 }}>{title}</span>
-                                <span style={{ fontSize: 10, opacity: 0.8 }}>{desc}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div
-                          style={{
-                            borderRadius: 10,
-                            border: '1px solid var(--border)',
-                            padding: '8px 10px',
-                            fontSize: 11,
-                            color: 'var(--text)',
-                          }}
-                        >
-                          <div style={{ fontWeight: 700, marginBottom: 2 }}>Best available audio</div>
-                          <div style={{ opacity: 0.78 }}>
-                            Highest real bitrate extracted automatically when download starts.
-                          </div>
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        data-testid={
-                          downloadFormatChoice === 'mp4'
-                            ? 'player-download-mp4-btn'
-                            : 'player-download-mp3-btn'
-                        }
-                        className="icon-btn primary"
-                        style={{ justifyContent: 'center', width: '100%', fontWeight: 700 }}
-                        onClick={() => {
-                          setShowDownloadPicker(false);
-                          const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
-                          if (wifiOnlyOn && conn?.type === 'cellular') {
-                            showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
-                            return;
-                          }
-                          if (downloadFormatChoice === 'mp4') {
-                            onDownload(media, 'mp4', undefined, downloadQualityChoice);
-                          } else {
-                            onDownload(media, 'mp3');
-                          }
-                        }}
-                      >
-                        <Download size={14} />{' '}
-                        {downloadFormatChoice === 'mp4'
-                          ? `Download ${
-                              downloadQualityChoice === 'AUTO'
-                                ? 'Best HD'
-                                : downloadQualityChoice === 'HD_720'
-                                  ? '720p HD'
-                                  : '360p Fast'
-                            }`
-                          : 'Download MP3'}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  data-testid="player-download-btn"
+                  onClick={() => setShowDownloadPicker((v) => !v)}
+                  title="Download video or audio"
+                  aria-label="Download media"
+                  aria-expanded={showDownloadPicker}
+                >
+                  <Download size={15} />
+                  <span>Download</span>
+                </button>
               )}
 
               <button
@@ -2549,12 +2401,23 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               <button
                 type="button"
                 className="icon-btn icon-only"
+                onClick={onNext}
+                title="Next Video"
+                aria-label="Next video"
+              >
+                <SkipForward size={15} />
+              </button>
+
+              <button
+                type="button"
+                className="icon-btn icon-only"
                 onClick={onMinimize}
                 title="Mini / Floating Player"
                 aria-label="Minimize to floating player"
               >
                 <PictureInPicture2 size={15} />
               </button>
+
               <button
                 type="button"
                 className="icon-btn icon-only"
@@ -2565,6 +2428,137 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 <X size={15} />
               </button>
             </div>
+
+            {features.downloads && media.source !== 'OFFLINE_LOCAL' && showDownloadPicker && (
+              <div
+                role="menu"
+                aria-label="Unified download options"
+                style={{
+                  position: 'absolute',
+                  bottom: 'calc(100% + 8px)',
+                  left: 0,
+                  width: 'min(264px, calc(100vw - 24px))',
+                  minWidth: 0,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 14,
+                  padding: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  zIndex: 55,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>
+                  Download Options
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    data-testid="player-download-format-mp4-tab"
+                    className={`icon-btn ${downloadFormatChoice === 'mp4' ? 'primary' : ''}`}
+                    style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
+                    onClick={() => setDownloadFormatChoice('mp4')}
+                  >
+                    <Film size={13} /> MP4 Video
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="player-download-format-mp3-tab"
+                    className={`icon-btn ${downloadFormatChoice === 'mp3' ? 'primary' : ''}`}
+                    style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
+                    onClick={() => setDownloadFormatChoice('mp3')}
+                  >
+                    <Music size={13} /> MP3 Audio
+                  </button>
+                </div>
+
+                {downloadFormatChoice === 'mp4' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {(
+                      [
+                        ['AUTO', 'Best HD', 'Up to 1080p • auto-resolved'],
+                        ['HD_720', '720p HD', 'Up to 720p • balanced size'],
+                        ['SD_360', '360p Fast', 'Up to 360p • data saver'],
+                      ] as const
+                    ).map(([key, title, desc]) => {
+                      const active = downloadQualityChoice === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          data-testid={`player-download-quality-${key.toLowerCase()}`}
+                          className={`icon-btn ${active ? 'primary' : ''}`}
+                          style={{
+                            width: '100%',
+                            justifyContent: 'flex-start',
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            gap: 1,
+                            padding: '7px 10px',
+                          }}
+                          onClick={() => setDownloadQualityChoice(key)}
+                        >
+                          <span style={{ fontSize: 12, fontWeight: 700 }}>{title}</span>
+                          <span style={{ fontSize: 10, opacity: 0.8 }}>{desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      padding: '8px 10px',
+                      fontSize: 11,
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, marginBottom: 2 }}>Best available audio</div>
+                    <div style={{ opacity: 0.78 }}>
+                      Highest real bitrate extracted automatically when download starts.
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid={
+                    downloadFormatChoice === 'mp4'
+                      ? 'player-download-mp4-btn'
+                      : 'player-download-mp3-btn'
+                  }
+                  className="icon-btn primary"
+                  style={{ justifyContent: 'center', width: '100%', fontWeight: 700 }}
+                  onClick={() => {
+                    setShowDownloadPicker(false);
+                    const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+                    if (wifiOnlyOn && conn?.type === 'cellular') {
+                      showHudToast('Wi-Fi Only ON — connect to Wi-Fi to download');
+                      return;
+                    }
+                    if (downloadFormatChoice === 'mp4') {
+                      onDownload(media, 'mp4', undefined, downloadQualityChoice);
+                    } else {
+                      onDownload(media, 'mp3');
+                    }
+                  }}
+                >
+                  <Download size={14} />{' '}
+                  {downloadFormatChoice === 'mp4'
+                    ? `Download ${
+                        downloadQualityChoice === 'AUTO'
+                          ? 'Best HD'
+                          : downloadQualityChoice === 'HD_720'
+                            ? '720p HD'
+                            : '360p Fast'
+                      }`
+                    : 'Download MP3'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2606,56 +2600,49 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 </button>
               </div>
             </div>
-            <div className="sleep-timer-chips">
-              <button
-                type="button"
-                className={`mini-btn ${!isSleepActive ? 'play' : ''}`}
-                onClick={() => {
-                  onSetSleepTimerMinutes(0);
-                  showHudToast('Sleep Off');
+            <div className="select-dropdown-wrap">
+              <select
+                className="select-dropdown"
+                aria-label={t(language, 'sleepTimerTitle')}
+                data-testid="web-sleep-timer-select"
+                value={
+                  sleepTimerEndOfVideo
+                    ? 'eov'
+                    : sleepTimerRemainingSec === null
+                      ? '0'
+                      : sleepTimerRemainingSec <= 900
+                        ? '15'
+                        : sleepTimerRemainingSec <= 1800
+                          ? '30'
+                          : sleepTimerRemainingSec <= 2700
+                            ? '45'
+                            : '60'
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'eov') {
+                    onSetSleepTimerEndOfVideo?.(true);
+                    showHudToast('Sleep: End of video');
+                  } else {
+                    const mins = Number(val);
+                    if (sleepTimerEndOfVideo) onSetSleepTimerEndOfVideo?.(false);
+                    onSetSleepTimerMinutes(mins);
+                    showHudToast(mins === 0 ? 'Sleep Off' : `Sleep ${mins}m`);
+                  }
                 }}
               >
-                {t(language, 'sleepTimerOff')}
-              </button>
-              {[15, 30, 45, 60].map((mins) => {
-                const isSelected =
-                  !sleepTimerEndOfVideo &&
-                  sleepTimerRemainingSec !== null &&
-                  (mins === 15
-                    ? sleepTimerRemainingSec <= 900
-                    : mins === 30
-                      ? sleepTimerRemainingSec > 900 && sleepTimerRemainingSec <= 1800
-                      : mins === 45
-                        ? sleepTimerRemainingSec > 1800 && sleepTimerRemainingSec <= 2700
-                        : sleepTimerRemainingSec > 2700);
-                return (
-                  <button
-                    key={mins}
-                    type="button"
-                    className={`mini-btn ${isSelected ? 'play' : ''}`}
-                    onClick={() => {
-                      onSetSleepTimerMinutes(mins);
-                      showHudToast(`Sleep ${mins}m`);
-                    }}
-                  >
-                    {mins}m
-                  </button>
-                );
-              })}
-              {onSetSleepTimerEndOfVideo && (
-                <button
-                  type="button"
-                  className={`mini-btn ${sleepTimerEndOfVideo ? 'play' : ''}`}
-                  onClick={() => {
-                    const next = !sleepTimerEndOfVideo;
-                    onSetSleepTimerEndOfVideo(next);
-                    showHudToast(next ? 'Sleep: End of video' : 'Sleep Off');
-                  }}
-                  data-testid="web-sleep-end-of-video"
-                >
-                  {t(language, 'sleepTimerEndOfVideo')}
-                </button>
-              )}
+                <option value="0">{t(language, 'sleepTimerOff')}</option>
+                <option value="15">15 min</option>
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60">60 min</option>
+                {onSetSleepTimerEndOfVideo && (
+                  <option value="eov" data-testid="web-sleep-end-of-video">
+                    {t(language, 'sleepTimerEndOfVideo')}
+                  </option>
+                )}
+              </select>
+              <ChevronDown size={15} className="select-dropdown-chevron" aria-hidden="true" />
             </div>
           </div>
         )}

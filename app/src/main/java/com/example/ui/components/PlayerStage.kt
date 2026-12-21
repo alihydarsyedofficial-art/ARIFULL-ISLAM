@@ -2905,7 +2905,7 @@ fun PlayerStage(
                                     value = relayUrlDraft,
                                     onValueChange = { relayUrlDraft = it },
                                     singleLine = true,
-                                    placeholder = { Text("Worker URL (https://...)") },
+                                    placeholder = { Text("Worker URL") },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("quick_relay_url_input")
@@ -3092,12 +3092,13 @@ fun PlayerStage(
                     }
                 }
 
-                FlowRow(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (features.mp4Mode || features.mp3Mode) {
                         Surface(

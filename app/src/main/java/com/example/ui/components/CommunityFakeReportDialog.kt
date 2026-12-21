@@ -443,7 +443,7 @@ fun CommunityFakeReportDialog(
                                 text = if (isBn) {
                                     "অতিরিক্ত নোট (ঐচ্ছিক)"
                                 } else {
-                                    "Optional note (e.g. actual movie inside)"
+                                    "Optional note"
                                 }
                             )
                         },

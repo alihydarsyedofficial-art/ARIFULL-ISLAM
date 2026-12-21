@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -59,13 +60,14 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -182,7 +184,6 @@ fun SlideDrawerContent(
     var lastSecretTapMs by remember { mutableStateOf(0L) }
     val features = controllerConfig.features
     val activeFilterCount = (if (durationFilter != DurationFilter.ALL) 1 else 0) +
-        (if (searchSort != SearchSortOption.MOST_RELEVANT) 1 else 0) +
         (if (safety.countryFilter != CountryFilter.ALL) 1 else 0) +
         (if (safety.verifiedOnly) 1 else 0)
 
@@ -1284,84 +1285,23 @@ private fun SafetyControlsDrawerTab(
                 testTagPrefix = "drawer"
             )
 
-            Text(AppStrings.languageLabel(safety.appLanguage), style = MaterialTheme.typography.labelMedium)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AppLanguage.entries.forEach { lang ->
-                    FilterChip(
-                        selected = safety.appLanguage == lang,
-                        onClick = { onUpdateSafety { it.copy(appLanguage = lang) } },
-                        label = { Text(lang.nativeLabel, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        modifier = Modifier.testTag("drawer_lang_${lang.code}")
-                    )
-                }
-            }
+            ControlPanelDropdownCard(
+                label = AppStrings.languageLabel(safety.appLanguage),
+                selectedLabel = safety.appLanguage.nativeLabel,
+                options = AppLanguage.entries.map { it to it.nativeLabel },
+                selectedValue = safety.appLanguage,
+                onSelect = { lang -> onUpdateSafety { it.copy(appLanguage = lang) } },
+                testTag = "drawer_language_dropdown"
+            )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.FilterList,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text("Duration", style = MaterialTheme.typography.labelMedium)
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                DurationFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = durationFilter == filter,
-                        onClick = { onDurationFilterChange(filter) },
-                        label = { Text(filter.label, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.testTag("duration_filter_${filter.name.lowercase()}")
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Sort,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text("Sort By", style = MaterialTheme.typography.labelMedium)
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SearchSortOption.entries.forEach { sort ->
-                    FilterChip(
-                        selected = searchSort == sort,
-                        onClick = { onSortChange(sort) },
-                        label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        modifier = Modifier.testTag("sort_filter_${sort.name.lowercase()}")
-                    )
-                }
-            }
+            ControlPanelDropdownCard(
+                label = "Duration",
+                selectedLabel = durationFilter.label,
+                options = DurationFilter.entries.map { it to it.label },
+                selectedValue = durationFilter,
+                onSelect = onDurationFilterChange,
+                testTag = "drawer_duration_dropdown"
+            )
 
             SafetySwitchRow(
                 label = AppStrings.verifiedOnlyLabel(safety.appLanguage),
@@ -1610,40 +1550,38 @@ private fun PlaybackControlPanelTab(
                 }
             }
         ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf(0 to stringResource(R.string.sleep_timer_off), 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
-                    val isActive = when (mins) {
-                        0 -> sleepTimerRemainingSec == null && !sleepTimerEndOfVideo
-                        15 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1..900
-                        30 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 901..1800
-                        45 -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec in 1801..2700
-                        else -> !sleepTimerEndOfVideo && sleepTimerRemainingSec != null && sleepTimerRemainingSec > 2700
-                    }
-                    FilterChip(
-                        selected = isActive,
-                        onClick = { onSetSleepTimerMinutes(mins) },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        modifier = Modifier.testTag("sleep_timer_chip_$mins")
-                    )
-                }
-                FilterChip(
-                    selected = sleepTimerEndOfVideo,
-                    onClick = { onSetSleepTimerEndOfVideo(!sleepTimerEndOfVideo) },
-                    label = { Text(stringResource(R.string.sleep_timer_end_of_video), style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.testTag("sleep_timer_chip_end_video")
-                )
+            val currentSleepKey = when {
+                sleepTimerEndOfVideo -> -1
+                sleepTimerRemainingSec == null -> 0
+                sleepTimerRemainingSec in 1..900 -> 15
+                sleepTimerRemainingSec in 901..1800 -> 30
+                sleepTimerRemainingSec in 1801..2700 -> 45
+                else -> 60
             }
+            val sleepOptions = listOf(
+                0 to stringResource(R.string.sleep_timer_off),
+                15 to "15 min",
+                30 to "30 min",
+                45 to "45 min",
+                60 to "60 min",
+                -1 to stringResource(R.string.sleep_timer_end_of_video)
+            )
+            ControlPanelDropdownCard(
+                label = stringResource(R.string.sleep_timer_title),
+                selectedLabel = sleepOptions.firstOrNull { it.first == currentSleepKey }?.second
+                    ?: stringResource(R.string.sleep_timer_off),
+                options = sleepOptions,
+                selectedValue = currentSleepKey,
+                onSelect = { key ->
+                    if (key == -1) {
+                        onSetSleepTimerEndOfVideo(true)
+                    } else {
+                        if (sleepTimerEndOfVideo) onSetSleepTimerEndOfVideo(false)
+                        onSetSleepTimerMinutes(key)
+                    }
+                },
+                testTag = "drawer_sleep_timer_dropdown"
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -2049,3 +1987,115 @@ private fun DrawerSliderSection(
         )
     }
 }
+
+@Composable
+private fun <T> ControlPanelDropdownCard(
+    label: String,
+    selectedLabel: String,
+    options: List<Pair<T, String>>,
+    selectedValue: T,
+    onSelect: (T) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (expanded) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag(testTag)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = selectedLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "Select $label",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 200.dp)
+        ) {
+            options.forEach { (value, optionLabel) ->
+                val isSelected = value == selectedValue
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                    modifier = Modifier.testTag("${testTag}_option_${value.toString().lowercase()}")
+                )
+            }
+        }
+    }
+}
+

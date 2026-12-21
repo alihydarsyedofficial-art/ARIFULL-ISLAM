@@ -8243,13 +8243,8 @@ export default function App() {
                   />
                   {searchQuery && (
                     <button
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                      }}
+                      type="button"
+                      className="search-clear-btn"
                       aria-label="Clear search"
                       onClick={() => {
                         setSearchQuery('');
@@ -10546,7 +10541,7 @@ export default function App() {
                       <input
                         className="field"
                         value={adminConfig.customLogoUrl}
-                        placeholder="Remote Custom Logo URL (https://...png/jpg)"
+                        placeholder="Remote Custom Logo URL"
                         onChange={(e) =>
                           updateAdminConfig((prev) => ({ ...prev, customLogoUrl: e.target.value }))
                         }
@@ -10822,7 +10817,7 @@ export default function App() {
                     <input
                       className="field"
                       value={adminConfig.customAnnouncementUrl}
-                      placeholder="Optional Action URL (https://...)"
+                      placeholder="Optional Action URL"
                       onChange={(e) =>
                         updateAdminConfig((prev) => ({
                           ...prev,

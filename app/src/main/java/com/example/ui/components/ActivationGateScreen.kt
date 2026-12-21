@@ -118,7 +118,7 @@ fun ActivationGateScreen(
         codeInput = cleaned
         when {
             !ActivationCodeRules.isValidCodeFormat(cleaned) -> {
-                localError = "Enter a valid activation code (e.g. TRK-ABCD-1234)."
+                localError = "Enter a valid activation code."
             }
             cleanNick.length < 2 -> {
                 localError = "Please enter your nickname (at least 2 characters)."
@@ -404,7 +404,7 @@ fun ActivationGateScreen(
                                 localError = null
                             },
                             label = { Text("Activation Code") },
-                            placeholder = { Text("TRK-XXXX-XXXX") },
+                            placeholder = { Text("Enter activation code") },
                             leadingIcon = {
                                 Icon(Icons.Filled.Key, contentDescription = null)
                             },

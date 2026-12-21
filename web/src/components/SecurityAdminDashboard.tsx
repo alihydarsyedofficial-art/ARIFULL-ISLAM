@@ -440,7 +440,7 @@ export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             Active Cloudflare Worker URL (synced to Web / EXE / APK)
-            <input value={settings.activeWorkerUrl} onChange={(e) => setSettings({ ...settings, activeWorkerUrl: e.target.value })} placeholder="Worker URL (https://...)" style={{ padding: 7 }} />
+            <input value={settings.activeWorkerUrl} onChange={(e) => setSettings({ ...settings, activeWorkerUrl: e.target.value })} placeholder="Worker URL" style={{ padding: 7 }} />
           </label>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>

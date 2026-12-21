@@ -355,7 +355,7 @@ fun CloudflareEdgeManagerCard(
                 value = cfUrlDraft,
                 onValueChange = { cfUrlDraft = it },
                 label = { Text(stringResource(R.string.cf_edge_primary_label)) },
-                placeholder = { Text("Worker URL (https://...)") },
+                placeholder = { Text("Worker URL") },
                 singleLine = true,
                 trailingIcon = {
                     IconButton(
@@ -416,7 +416,7 @@ fun CloudflareEdgeManagerCard(
                     value = backupInput,
                     onValueChange = { backupInput = it },
                     label = { Text(stringResource(R.string.cf_edge_backup_label)) },
-                    placeholder = { Text("Backup Worker URL (https://...)") },
+                    placeholder = { Text("Backup Worker URL") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)

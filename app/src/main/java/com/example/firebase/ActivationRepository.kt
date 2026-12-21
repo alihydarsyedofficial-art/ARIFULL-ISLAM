@@ -362,7 +362,7 @@ class ActivationRepository(private val context: Context) {
     ): Result<ActivationAccessState.Allowed> {
         val code = ActivationCodeRules.normalizeCode(rawCode)
         if (!ActivationCodeRules.isValidCodeFormat(code)) {
-            return Result.failure(IllegalArgumentException("Enter a valid activation code (e.g. TRK-ABCD-1234)."))
+            return Result.failure(IllegalArgumentException("Enter a valid activation code."))
         }
 
         val banStatus = adminRepo.checkCurrentClientBan()

@@ -88,7 +88,7 @@
     <string name="drawer_cf_subtitle">Host &amp; stream at 0ms from your own Cloudflare Worker URL</string>
     <string name="drawer_cf_connected">Connected</string>
     <string name="drawer_cf_not_set">Optional</string>
-    <string name="drawer_cf_url_placeholder">Worker URL (https://...)</string>
+    <string name="drawer_cf_url_placeholder">Worker URL</string>
     <string name="drawer_cf_connect_btn">Connect</string>
     <string name="drawer_cf_test_btn">Test Speed</string>
     <string name="drawer_cf_clear_btn">Disconnect</string>
