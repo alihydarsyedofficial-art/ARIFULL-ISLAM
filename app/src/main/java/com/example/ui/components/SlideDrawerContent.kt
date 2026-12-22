@@ -284,50 +284,6 @@ fun SlideDrawerContent(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                // Compact Live Dashboard Summary Strip inside Control Panel
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("control_panel_status_strip")
-                ) {
-                    item(key = "stat_zone") {
-                        ControlPanelStatusPill(
-                            label = ZoneCatalog.findById(activeZoneId).label,
-                            isHighlighted = true
-                        )
-                    }
-                    item(key = "stat_region") {
-                        ControlPanelStatusPill(
-                            label = "${safety.countryFilter.flag} ${safety.countryFilter.label}",
-                            isHighlighted = safety.countryFilter != com.example.model.CountryFilter.ALL
-                        )
-                    }
-                    if (activeFilterCount > 0) {
-                        item(key = "stat_filters") {
-                            ControlPanelStatusPill(
-                                label = "$activeFilterCount Filter(s) Active",
-                                isHighlighted = true
-                            )
-                        }
-                    }
-                    if (safety.islamicMode) {
-                        item(key = "stat_islamic") {
-                            ControlPanelStatusPill(label = "Islamic Safe", isHighlighted = true)
-                        }
-                    }
-                    if (safety.kidsZone) {
-                        item(key = "stat_kids") {
-                            ControlPanelStatusPill(label = "Kids Safe", isHighlighted = true)
-                        }
-                    }
-                    item(key = "stat_theme") {
-                        ControlPanelStatusPill(label = safety.themeMode.label, isHighlighted = false)
-                    }
-                }
-
                 Spacer(Modifier.height(10.dp))
 
                 LazyRow(
@@ -564,42 +520,6 @@ private fun DrawerTabButton(
             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun ControlPanelStatusPill(
-    label: String,
-    isHighlighted: Boolean
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (isHighlighted) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isHighlighted) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-            }
-        )
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isHighlighted) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }

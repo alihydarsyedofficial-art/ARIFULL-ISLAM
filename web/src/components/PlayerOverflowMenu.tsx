@@ -4,7 +4,6 @@ import {
   Cloud,
   EyeOff,
   FastForward,
-  FileText,
   Headphones,
   Languages,
   Lock,
@@ -118,7 +117,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
   onCycleFaceBlur,
   onOpenSleepTimer,
   onOpenDubPanel,
-  onOpenSummarizer,
   onRefreshPlayback,
   onStartBackgroundPlay,
   onSetBlurOff,
@@ -721,21 +719,6 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
               }}
             >
               <Languages size={14} /> Dubbing &amp; Bilingual CC
-            </button>
-          )}
-
-          {/* Summary */}
-          {onOpenSummarizer && (
-            <button
-              type="button"
-              className="icon-btn"
-              style={itemStyle}
-              onClick={() => {
-                onOpenSummarizer();
-                setOpen(false);
-              }}
-            >
-              <FileText size={14} /> Video Summary
             </button>
           )}
 

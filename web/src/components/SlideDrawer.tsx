@@ -41,7 +41,6 @@ import { CountryRegionSelector } from './CountryRegionSelector';
 import {
   ZONES,
   hashPin,
-  resolveZoneById,
 } from '../utils/zones';
 import {
   APP_LANGUAGES,
@@ -198,7 +197,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
       : (durationFilter !== 'ALL' ? 1 : 0) +
         (safety.countryFilter && safety.countryFilter !== 'ALL' ? 1 : 0) +
         (safety.verifiedOnly ? 1 : 0);
-  const currentZoneLabel = resolveZoneById(activeZoneId).label;
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -222,27 +220,6 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
             <button type="button" className="icon-btn" onClick={onClose} aria-label="Close menu">
               <X size={16} />
             </button>
-          </div>
-
-          <div className="control-panel-summary-strip" aria-label="Control Panel active summary">
-            <span className="control-panel-status-pill active">{currentZoneLabel}</span>
-            <span
-              className={`control-panel-status-pill ${safety.countryFilter && safety.countryFilter !== 'ALL' ? 'active' : ''}`}
-            >
-              {safety.countryFilter === 'BD'
-                ? '🇧🇩 Bangladesh'
-                : safety.countryFilter === 'IN'
-                  ? '🇮🇳 India'
-                  : '🌐 Global'}
-            </span>
-            {computedActiveFilterCount > 0 && (
-              <span className="control-panel-status-pill active">
-                {computedActiveFilterCount} Filter(s) Active
-              </span>
-            )}
-            {safety.islamicMode && <span className="control-panel-status-pill active">Islamic Safe</span>}
-            {safety.kidsZone && <span className="control-panel-status-pill active">Kids Safe</span>}
-            <span className="control-panel-status-pill">{safety.themeMode}</span>
           </div>
 
           <div className="control-panel-tabs" role="tablist" aria-label="Control Panel sections">

@@ -2856,13 +2856,13 @@ test('Responsive mobile/desktop dashboards, header filter removal into control p
   assert.ok(webDrawerSrc.includes('onSelectSort'));
   assert.ok(webDrawerSrc.includes('onResetFilters'));
 
-  // 3. Upgraded full-screen Control Panel & Mobile/Windows responsive dashboard parity
-  assert.ok(androidDrawerSrc.includes('ControlPanelStatusPill'));
+  // 3. Upgraded full-screen Control Panel & Mobile/Windows responsive dashboard parity (status strip removed per user request)
+  assert.equal(androidDrawerSrc.includes('control_panel_status_strip'), false);
   assert.ok(androidDrawerSrc.includes('ControlPanelSectionCard'));
   assert.ok(androidDrawerSrc.includes('GridCells.Adaptive'));
   assert.ok(mainActivitySrc.includes('nav_rail_controls'));
 
-  assert.ok(webDrawerSrc.includes('control-panel-summary-strip'));
+  assert.equal(webDrawerSrc.includes('control-panel-summary-strip'), false);
   assert.ok(webDrawerSrc.includes('control-panel-bento-grid'));
   assert.ok(webDrawerSrc.includes('control-panel-section-card'));
   assert.ok(webAppSrc.includes('dashboard-nav'));

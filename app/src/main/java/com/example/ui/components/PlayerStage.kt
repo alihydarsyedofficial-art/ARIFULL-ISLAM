@@ -4391,26 +4391,6 @@ fun PlayerStage(
 
                 // Secondary controls moved inside the single top-right 3-dot overlay menu.
 
-                // Togglable AI-powered Video Summary accordion below the player
-                VideoSummaryAccordion(
-                    currentVideoId = currentMedia.id,
-                    summaryState = videoSummaryState,
-                    appLanguage = safety.appLanguage,
-                    onToggleExpanded = onToggleSummaryExpanded,
-                    onRequestSummary = onSummarizeVideo,
-                    onSeekToSeconds = { targetSec ->
-                        if (playbackMode == PlaybackMode.MP3) {
-                            BackgroundAudioController.seekTo(
-                                context,
-                                targetSec.toLong() * 1000L
-                            )
-                        } else {
-                            seekCommand = System.nanoTime() to targetSec
-                        }
-                    },
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-                )
-
                 // Togglable AI Movie Authenticity (Verified Real vs Non-Verified) & Viewer Comments Analysis
                 MovieVerifyCommentsAccordion(
                     currentVideoId = currentMedia.id,

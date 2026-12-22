@@ -1793,17 +1793,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               onCycleFaceBlur={features.faceBlur ? onCycleFaceBlur : undefined}
               onOpenSleepTimer={onSetSleepTimerMinutes ? () => setShowSleepPanel((v) => !v) : undefined}
               onOpenDubPanel={features.autoDub ? () => setShowDubPanel((v) => !v) : undefined}
-              onOpenSummarizer={
-                features.aiAssistant
-                  ? () => {
-                      if (!showSummarizer && !videoSummary && !summaryBusy) {
-                        void handleSummarizeVideo();
-                      } else {
-                        setShowSummarizer((v) => !v);
-                      }
-                    }
-                  : undefined
-              }
               onRefreshPlayback={
                 media.source === 'YOUTUBE' ? () => onRetryDirectStream(media, currentSec) : undefined
               }
@@ -2743,95 +2732,6 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
               >
                 {missingDubVoiceNotice}
               </div>
-            )}
-          </div>
-        )}
-
-        {features.aiAssistant && (
-          <div className="summarizer-card">
-            <div className="summarizer-header">
-              <button
-                type="button"
-                className="mini-btn"
-                onClick={() => {
-                  if (!showSummarizer && !videoSummary && !summaryBusy) {
-                    void handleSummarizeVideo();
-                  } else {
-                    setShowSummarizer((v) => !v);
-                  }
-                }}
-                style={{ border: 'none', background: 'transparent', padding: 0, fontWeight: 700, color: 'var(--secondary)' }}
-              >
-                <FileText size={14} /> {t(language, 'summarizerTitle')}
-                {showSummarizer ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-              <button
-                type="button"
-                className="mini-btn play"
-                disabled={summaryBusy}
-                onClick={() => void handleSummarizeVideo()}
-              >
-                {summaryBusy ? t(language, 'summarizingButton') : t(language, 'summarizeButton')}
-              </button>
-            </div>
-
-            {showSummarizer && (
-              <>
-                {summaryError && (
-                  <div style={{ fontSize: 12, color: '#fb7185' }}>{summaryError}</div>
-                )}
-                {!videoSummary && !summaryBusy && !summaryError && (
-                  <div className="card-meta">{t(language, 'summaryEmptyHint')}</div>
-                )}
-                {videoSummary && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div>
-                      <div className="summarizer-section-title">
-                        {t(language, 'summaryOverview')}
-                        {videoSummary.provider ? ` • ${videoSummary.provider}` : ''}
-                      </div>
-                      <div className="summarizer-overview">{videoSummary.overview}</div>
-                    </div>
-
-                    {videoSummary.timestamps.length > 0 && (
-                      <div>
-                        <div className="summarizer-section-title">
-                          {t(language, 'summaryTimestamps')}
-                        </div>
-                        <div className="summarizer-timestamps">
-                          {videoSummary.timestamps.map((ts, idx) => (
-                            <div key={`${ts.timeLabel}_${idx}`} className="timestamp-row">
-                              <button
-                                type="button"
-                                className="timestamp-chip"
-                                onClick={() =>
-                                  isMp3Mode ? onSeekMp3(ts.timeSec) : seekTo(ts.timeSec)
-                                }
-                              >
-                                {ts.timeLabel}
-                              </button>
-                              <span>{ts.text}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {videoSummary.techSteps.length > 0 && (
-                      <div>
-                        <div className="summarizer-section-title">
-                          {t(language, 'summaryTechSteps')}
-                        </div>
-                        <ol className="summarizer-steps">
-                          {videoSummary.techSteps.map((step, idx) => (
-                            <li key={idx}>{step}</li>
-                          ))}
-                        </ol>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
             )}
           </div>
         )}
