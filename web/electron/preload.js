@@ -69,6 +69,12 @@ contextBridge.exposeInMainWorld('venomElectron', {
   openOfflineFolder: () => {
     return ipcRenderer.invoke('venom:openOfflineFolder');
   },
+  setMinimizeToTray: (enabled) => {
+    return ipcRenderer.invoke('venom:setMinimizeToTray', Boolean(enabled));
+  },
+  checkAppUpdate: (manifestUrl) => {
+    return ipcRenderer.invoke('venom:checkAppUpdate', String(manifestUrl || ''));
+  },
   onMediaShortcut: (listener) => {
     if (typeof listener !== 'function') return () => {};
     const wrapped = (_event, payload) => listener(payload);

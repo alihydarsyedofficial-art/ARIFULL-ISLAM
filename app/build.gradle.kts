@@ -56,6 +56,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      isCrunchPngs = false
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -68,6 +69,10 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = false
+    renderScript = false
+    resValues = false
+    shaders = false
   }
   testOptions {
     unitTests {
@@ -80,12 +85,27 @@ android {
   }
   androidResources {
     noCompress += listOf("tflite")
+    localeFilters += listOf("en", "bn", "hi", "ur")
+  }
+  packaging {
+    resources {
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/DEPENDENCIES",
+        "/META-INF/LICENSE",
+        "/META-INF/LICENSE.txt",
+        "/META-INF/LICENSE.md",
+        "/META-INF/NOTICE",
+        "/META-INF/NOTICE.txt",
+        "/META-INF/NOTICE.md",
+      )
+    }
   }
 }
 
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
-  arg("room.incremental", "false")
+  arg("room.incremental", "true")
   arg("room.generateKotlin", "true")
 }
 

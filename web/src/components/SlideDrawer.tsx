@@ -95,6 +95,7 @@ interface SlideDrawerProps {
   onSetSleepTimerMinutes?: (minutes: number) => void;
   onSetSleepTimerEndOfVideo?: (enabled: boolean) => void;
   onExtendSleepTimer?: (extraMinutes?: number) => void;
+  batch5Slot?: React.ReactNode;
 }
 
 export const SlideDrawer: React.FC<SlideDrawerProps> = ({
@@ -938,6 +939,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 </div>
               )}
             </section>
+            {batch5Slot}
           </div>
         )}
 

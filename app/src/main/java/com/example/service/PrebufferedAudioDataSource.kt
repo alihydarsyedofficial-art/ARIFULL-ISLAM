@@ -6,7 +6,10 @@ import com.example.util.MediaContainer
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
@@ -82,7 +85,21 @@ object AudioStreamPreloader {
     const val WINDOW_CHUNK_BYTES = 512 * 1024
     const val VIDEO_WINDOW_CHUNK_BYTES = 1536 * 1024
 
+    private val sharedPreloadConnectionPool: ConnectionPool by lazy {
+        ConnectionPool(12, 5, TimeUnit.MINUTES)
+    }
+
+    private val sharedPreloadDispatcher: Dispatcher by lazy {
+        Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        }
+    }
+
     fun createDefaultClient(): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(sharedPreloadDispatcher)
+        .connectionPool(sharedPreloadConnectionPool)
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -90,6 +107,9 @@ object AudioStreamPreloader {
         .build()
 
     fun createFastVideoPreloadClient(): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(sharedPreloadDispatcher)
+        .connectionPool(sharedPreloadConnectionPool)
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(2400, TimeUnit.MILLISECONDS)
         .readTimeout(3000, TimeUnit.MILLISECONDS)
         .callTimeout(3800, TimeUnit.MILLISECONDS)
@@ -98,6 +118,9 @@ object AudioStreamPreloader {
         .build()
 
     fun createStreamingClient(): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(sharedPreloadDispatcher)
+        .connectionPool(sharedPreloadConnectionPool)
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(8, TimeUnit.SECONDS)

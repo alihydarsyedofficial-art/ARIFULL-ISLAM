@@ -70,6 +70,11 @@ export interface PlayerOverflowMenuProps {
   onRefreshPlayback?: () => void;
   onStartBackgroundPlay?: () => void;
   onSetBlurOff?: () => void;
+  batch1Slot?: React.ReactNode;
+  batch2Slot?: React.ReactNode;
+  batch3Slot?: React.ReactNode;
+  batch6Slot?: React.ReactNode;
+  batch7Slot?: React.ReactNode;
 }
 
 const PIN_STORAGE_KEY = 'tricka4if_web_pin_hash_v1';
@@ -120,6 +125,11 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
   onRefreshPlayback,
   onStartBackgroundPlay,
   onSetBlurOff,
+  batch1Slot,
+  batch2Slot,
+  batch3Slot,
+  batch6Slot,
+  batch7Slot,
 }) => {
   const [open, setOpen] = useState(false);
   const [showCcPicker, setShowCcPicker] = useState(false);
@@ -746,6 +756,12 @@ export const PlayerOverflowMenu: React.FC<PlayerOverflowMenuProps> = ({
           >
             <Cast size={14} /> Cast TV
           </button>
+
+          {batch1Slot}
+          {batch2Slot}
+          {batch3Slot}
+          {batch6Slot}
+          {batch7Slot}
 
           {hint && (
             <div style={{ fontSize: 11, color: '#9aa2bf', padding: '4px 8px', borderTop: '1px solid #1e293b' }}>

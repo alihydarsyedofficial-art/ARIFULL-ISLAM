@@ -53,7 +53,89 @@ import {
   Zap,
 } from 'lucide-react';
 import { PlayerHost, ensureYouTubeIframeApi, safeDestroyYtPlayer } from './components/PlayerHost';
+import { resolveWebAdaptiveNetworkProfile } from './shared/player/turboPlayer';
 import { SlideDrawer } from './components/SlideDrawer';
+import { Batch3FeedTools } from './components/Batch3FeedTools';
+import { Batch4HomeTools } from './components/Batch4HomeTools';
+import { Batch4StorageTools } from './components/Batch4StorageTools';
+import {
+  Batch9OfflineIntegrityBar,
+  Batch9PinnedChannelsBar,
+  Batch9QueueTools,
+} from './components/Batch9LibraryTools';
+import {
+  type Batch9LibraryPrefs,
+  loadBatch9Prefs,
+  recordQueueTimestamps,
+} from './utils/batch9LibraryStore';
+import {
+  Batch8DiscoveryTools,
+  ChannelQuickPreviewModal,
+} from './components/Batch8DiscoveryTools';
+import {
+  type Batch8DiscoveryPrefs,
+  blendMultiRegionFeed,
+  extractTopicTags,
+  filterByDurationRange,
+  filterByUploadDate,
+  getChannelRecentVideos,
+  loadBatch8Prefs,
+  matchesSearchOperators,
+  parseSearchOperators,
+  pickSurpriseVideo,
+  rankSmartSuggestions,
+} from './utils/batch8DiscoveryStore';
+import { Batch5PrivacyDrawerSection } from './components/Batch5PrivacyDrawerSection';
+import { Batch5BreakOverlay } from './components/Batch5BreakOverlay';
+import {
+  type Batch5PrivacyPrefs,
+  addTodayScreenTimeSec,
+  loadBatch5Prefs,
+  loadTodayScreenTimeSec,
+  readDeepLinkVideoIdFromLocation,
+} from './utils/batch5PrivacyStore';
+import { Batch10SystemDrawerSection } from './components/Batch10SystemDrawerSection';
+import { Batch10LockOverlay } from './components/Batch10LockOverlay';
+import {
+  type Batch10SystemPrefs,
+  type FamilyProfileId,
+  cleanTrackingUrl,
+  getProfileDefaultSnapshot,
+  hasPinConfigured,
+  incrementFeatureUsage,
+  isAnnouncementActiveAt,
+  loadBatch10Prefs,
+  loadProfileSnapshot,
+  recordWorkerLatencySample,
+  saveBatch10Prefs,
+  saveProfileSnapshot,
+} from './utils/batch10SystemStore';
+import {
+  type Batch7AudioPrefs,
+  loadBatch7Prefs,
+  loadPersistedQueue,
+  savePersistedQueue,
+  shuffleMediaList,
+} from './utils/batch7AudioStore';
+import {
+  type Batch4Prefs,
+  type OfflineFolder,
+  classifyOfflineFolder,
+  deduplicateFeedItems,
+  filterByMoodPreset,
+  loadBatch4Prefs,
+} from './utils/batch4Store';
+import {
+  type Batch3FeedPrefs,
+  type ContinueWatchingEntry,
+  addSearchHistoryEntry,
+  filterBySmartCategory,
+  filterOutBlockedItems,
+  groupSeriesEpisodes,
+  loadBatch3FeedPrefs,
+  loadContinueWatching,
+  removeContinueWatching,
+} from './utils/batch3StudioStore';
 import { loadPersistedAiChat, loadUserAiMemory } from './utils/userAiMemory';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { CountryRegionSelector } from './components/CountryRegionSelector';
@@ -474,6 +556,9 @@ interface VideoCardProps {
   onAnalyzeComments?: (item: MediaItem) => void;
   isReportedFake?: boolean;
   onReportFake?: (item: MediaItem) => void;
+  isWatched?: boolean;
+  dimWatched?: boolean;
+  onOpenChannelPreview?: (channel: string) => void;
 }
 
 const VideoActionMenu = React.memo(function VideoActionMenu({
@@ -676,6 +761,9 @@ const VideoCard = React.memo(function VideoCard({
   onAnalyzeComments,
   isReportedFake = false,
   onReportFake,
+  isWatched = false,
+  dimWatched = false,
+  onOpenChannelPreview,
 }: VideoCardProps) {
   const isAiVerifiedReal = movieVerification?.verdict === 'VERIFIED_REAL';
   const isAiNonVerified = movieVerification?.verdict === 'NON_VERIFIED_FAKE';
@@ -701,9 +789,30 @@ const VideoCard = React.memo(function VideoCard({
             color: '#fbbf24',
           };
   return (
-    <article className="video-card yt-clean-card">
+    <article
+      className="video-card yt-clean-card"
+      style={isWatched && dimWatched ? { opacity: 0.52 } : undefined}
+    >
       <div className="thumb-wrap yt-clean-thumb" onClick={() => onPlay(item)}>
         <img src={item.thumbnailUrl} alt={item.title} loading="lazy" decoding="async" />
+        {isWatched && (
+          <span
+            style={{
+              position: 'absolute',
+              left: 8,
+              top: 8,
+              fontSize: 10,
+              fontWeight: 700,
+              padding: '2px 6px',
+              borderRadius: 6,
+              background: 'rgba(11, 14, 23, 0.85)',
+              border: '1px solid #334155',
+              color: '#cbd5e1',
+            }}
+          >
+            Watched
+          </span>
+        )}
         {isAvailableOffline && (
           <span className="offline-available-badge" title="Saved to your local Offline Library">
             <CheckCircle2 size={11} /> Offline
@@ -714,16 +823,52 @@ const VideoCard = React.memo(function VideoCard({
       <div className="yt-meta-row">
         <div
           className="yt-channel-avatar"
-          style={{ backgroundColor: getChannelAvatarColor(item.channel) }}
-          onClick={() => onPlay(item)}
-          aria-hidden="true"
+          style={{ backgroundColor: getChannelAvatarColor(item.channel), cursor: 'pointer' }}
+          onClick={(e) => {
+            if (onOpenChannelPreview) {
+              e.stopPropagation();
+              onOpenChannelPreview(item.channel);
+            } else {
+              onPlay(item);
+            }
+          }}
+          title={`Preview ${item.channel}`}
+          aria-label={`Preview channel ${item.channel}`}
         >
           {getChannelInitial(item.channel)}
         </div>
         <div className="yt-meta-text" onClick={() => onPlay(item)}>
           <div className="card-title yt-card-title">{item.title}</div>
           <div className="card-meta yt-card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
-            <span>
+            <span
+              role={onOpenChannelPreview ? 'button' : undefined}
+              tabIndex={onOpenChannelPreview ? 0 : undefined}
+              style={
+                onOpenChannelPreview
+                  ? { cursor: 'pointer', textDecoration: 'underline', textDecorationColor: 'rgba(148,163,184,0.35)' }
+                  : undefined
+              }
+              onClick={
+                onOpenChannelPreview
+                  ? (e) => {
+                      e.stopPropagation();
+                      onOpenChannelPreview(item.channel);
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                onOpenChannelPreview
+                  ? (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenChannelPreview(item.channel);
+                      }
+                    }
+                  : undefined
+              }
+              title={onOpenChannelPreview ? `Quick preview ${item.channel}` : undefined}
+            >
               {isPriority ? '★ ' : ''}
               {item.channel}
             </span>
@@ -1137,6 +1282,9 @@ interface VideoGridProps {
   onAnalyzeComments?: (item: MediaItem) => void;
   reportedFakeVideoIds?: Record<string, boolean>;
   onReportFake?: (item: MediaItem) => void;
+  watchedIds?: Set<string>;
+  dimWatched?: boolean;
+  onOpenChannelPreview?: (channel: string) => void;
 }
 
 const VideoGrid = React.memo(function VideoGrid({
@@ -1166,6 +1314,9 @@ const VideoGrid = React.memo(function VideoGrid({
   onAnalyzeComments,
   reportedFakeVideoIds = {},
   onReportFake,
+  watchedIds,
+  dimWatched = false,
+  onOpenChannelPreview,
 }: VideoGridProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const priorityChannelSet = useMemo(
@@ -1262,6 +1413,9 @@ const VideoGrid = React.memo(function VideoGrid({
               onAnalyzeComments={onAnalyzeComments}
               isReportedFake={Boolean(reportedFakeVideoIds[item.id])}
               onReportFake={onReportFake}
+              isWatched={watchedIds?.has(item.id) || false}
+              dimWatched={dimWatched}
+              onOpenChannelPreview={onOpenChannelPreview}
             />
           ))}
         </div>
@@ -1337,6 +1491,9 @@ const VideoGrid = React.memo(function VideoGrid({
               onAnalyzeComments={onAnalyzeComments}
               isReportedFake={Boolean(reportedFakeVideoIds[item.id])}
               onReportFake={onReportFake}
+              isWatched={watchedIds?.has(item.id) || false}
+              dimWatched={dimWatched}
+              onOpenChannelPreview={onOpenChannelPreview}
             />
           ))}
         </div>
@@ -1492,18 +1649,53 @@ export default function App() {
         try {
           const edgeRes = await fetch(`${workerBase}${normalizedPath}`, init);
           const ms = Math.max(1, Date.now() - t0);
-          if (edgeRes.ok || (edgeRes.status >= 400 && edgeRes.status < 500 && edgeRes.status !== 429)) {
+          const isOk =
+            edgeRes.ok || (edgeRes.status >= 400 && edgeRes.status < 500 && edgeRes.status !== 429);
+          recordWorkerLatencySample({
+            tsMs: Date.now(),
+            latencyMs: ms,
+            ok: isOk,
+            statusCode: edgeRes.status,
+          });
+          if (isOk) {
             webStreamHealthMonitor.reportWorkerOutcome(workerBase, true, edgeRes.status, ms);
             return edgeRes;
           }
           webStreamHealthMonitor.reportWorkerOutcome(workerBase, false, edgeRes.status, ms);
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          webStreamHealthMonitor.reportWorkerOutcome(workerBase, false, 0, Math.max(1, Date.now() - t0));
+          const failMs = Math.max(1, Date.now() - t0);
+          recordWorkerLatencySample({
+            tsMs: Date.now(),
+            latencyMs: failMs,
+            ok: false,
+            statusCode: 0,
+          });
+          webStreamHealthMonitor.reportWorkerOutcome(workerBase, false, 0, failMs);
           // Rotate automatically to the next backup Cloudflare Worker before falling back to primary origin
         }
       }
-      return fetch(`${apiBase}${normalizedPath}`, init);
+      const originT0 = Date.now();
+      try {
+        const originRes = await fetch(`${apiBase}${normalizedPath}`, init);
+        recordWorkerLatencySample({
+          tsMs: Date.now(),
+          latencyMs: Math.max(1, Date.now() - originT0),
+          ok: originRes.ok || (originRes.status >= 400 && originRes.status < 500 && originRes.status !== 429),
+          statusCode: originRes.status,
+        });
+        return originRes;
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          recordWorkerLatencySample({
+            tsMs: Date.now(),
+            latencyMs: Math.max(1, Date.now() - originT0),
+            ok: false,
+            statusCode: 0,
+          });
+        }
+        throw err;
+      }
     },
     [apiBase, cloudflareConfig],
   );
@@ -1511,6 +1703,106 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('EXPLORE');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeZoneId, setActiveZoneId] = useState('explore');
+  const [batch3FeedPrefs, setBatch3FeedPrefs] = useState<Batch3FeedPrefs>(() =>
+    loadBatch3FeedPrefs(),
+  );
+  const [batch4Prefs, setBatch4Prefs] = useState<Batch4Prefs>(() => loadBatch4Prefs());
+  const batch4PrefsRef = useRef<Batch4Prefs>(batch4Prefs);
+  useEffect(() => {
+    batch4PrefsRef.current = batch4Prefs;
+  }, [batch4Prefs]);
+  const [batch8Prefs, setBatch8Prefs] = useState<Batch8DiscoveryPrefs>(() => loadBatch8Prefs());
+  const [channelPreviewTarget, setChannelPreviewTarget] = useState<string | null>(null);
+  const [batch9Prefs, setBatch9Prefs] = useState<Batch9LibraryPrefs>(() => loadBatch9Prefs());
+  const [batch10Prefs, setBatch10Prefs] = useState<Batch10SystemPrefs>(() => loadBatch10Prefs());
+  const [b10Locked, setB10Locked] = useState(false);
+  const b10LastActivityRef = useRef<number>(Date.now());
+  const updateBatch10Prefs = useCallback((next: Batch10SystemPrefs) => {
+    setBatch10Prefs(next);
+    saveBatch10Prefs(next);
+  }, []);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-b10-density', batch10Prefs.uiDensity);
+    root.setAttribute('data-b10-contrast', batch10Prefs.highContrastMode ? 'HIGH' : 'NORMAL');
+    root.setAttribute('data-b10-fontscale', '1');
+    root.style.setProperty('--b10-font-scale', String(batch10Prefs.fontScale));
+    if (batch10Prefs.accentColorHex) {
+      root.style.setProperty('--primary', batch10Prefs.accentColorHex);
+    } else {
+      root.style.removeProperty('--primary');
+    }
+  }, [
+    batch10Prefs.uiDensity,
+    batch10Prefs.highContrastMode,
+    batch10Prefs.fontScale,
+    batch10Prefs.accentColorHex,
+  ]);
+  useEffect(() => {
+    if (window.venomElectron?.setMinimizeToTray) {
+      window.venomElectron.setMinimizeToTray(batch10Prefs.minimizeToTray).catch(() => undefined);
+    }
+  }, [batch10Prefs.minimizeToTray]);
+  useEffect(() => {
+    if (batch10Prefs.autoLockMinutes <= 0 || !hasPinConfigured(batch10Prefs)) return;
+    const markActive = () => {
+      b10LastActivityRef.current = Date.now();
+    };
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive);
+    window.addEventListener('touchstart', markActive, { passive: true });
+    const id = window.setInterval(() => {
+      const idleMs = Date.now() - b10LastActivityRef.current;
+      if (idleMs >= batch10Prefs.autoLockMinutes * 60_000) {
+        setB10Locked(true);
+      }
+    }, 15_000);
+    return () => {
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('touchstart', markActive);
+      window.clearInterval(id);
+    };
+  }, [batch10Prefs.autoLockMinutes, batch10Prefs.pinHashHex, batch10Prefs.pinSaltHex]);
+  const [batch5Prefs, setBatch5Prefs] = useState<Batch5PrivacyPrefs>(() => loadBatch5Prefs());
+  const batch5PrefsRef = useRef<Batch5PrivacyPrefs>(batch5Prefs);
+  useEffect(() => {
+    batch5PrefsRef.current = batch5Prefs;
+  }, [batch5Prefs]);
+  const [todayScreenTimeSec, setTodayScreenTimeSec] = useState<number>(() => loadTodayScreenTimeSec());
+  const [breakOverlayMsg, setBreakOverlayMsg] = useState<string | null>(null);
+  const b5SessionSecRef = useRef(0);
+  const b5NextBreakRef = useRef(
+    batch5Prefs.breakReminderMinutes > 0 ? batch5Prefs.breakReminderMinutes * 60 : 0,
+  );
+  const b5NextDailyRef = useRef(
+    batch5Prefs.dailyLimitMinutes > 0 ? batch5Prefs.dailyLimitMinutes * 60 : 0,
+  );
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      b5SessionSecRef.current += 15;
+      const used = addTodayScreenTimeSec(15);
+      setTodayScreenTimeSec(used);
+      const prefs = batch5PrefsRef.current;
+      if (prefs.dailyLimitMinutes > 0 && b5NextDailyRef.current > 0 && used >= b5NextDailyRef.current) {
+        setBreakOverlayMsg(`Daily screen-time limit (${prefs.dailyLimitMinutes}m) reached.`);
+        b5NextDailyRef.current = 0;
+      } else if (
+        prefs.breakReminderMinutes > 0 &&
+        b5NextBreakRef.current > 0 &&
+        b5SessionSecRef.current >= b5NextBreakRef.current
+      ) {
+        setBreakOverlayMsg(`You have been watching for ${prefs.breakReminderMinutes} minutes.`);
+        b5NextBreakRef.current = 0;
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const [activeOfflineFolder, setActiveOfflineFolder] = useState<OfflineFolder | 'ALL'>('ALL');
+  const [activeSmartCategoryId, setActiveSmartCategoryId] = useState<string | null>(null);
+  const [continueWatchingList, setContinueWatchingList] = useState<ContinueWatchingEntry[]>(() =>
+    loadContinueWatching(),
+  );
   const [customTopicLock, setCustomTopicLock] = useState<string>(() => loadTopicLock());
   const [safety, setSafety] = useState<SafetySettings>(() => loadSafetySettings());
   const [language, setLanguage] = useState<AppLanguage>(() => loadAppLanguage());
@@ -1945,14 +2237,26 @@ export default function App() {
         const filtered = rawList.filter(
           (item) => !matchesCrossCountryBleed(item, activeCountry, trimmed),
         );
-        if (filtered.length > 0) {
-          setLiveSuggestions(filtered.slice(0, 8));
+        const smart = rankSmartSuggestions(
+          trimmed,
+          batch3FeedPrefs.searchHistory || [],
+          filtered.length > 0 ? filtered : localDefaults,
+          8,
+        ).map((x) => x.text);
+        if (smart.length > 0) {
+          setLiveSuggestions(smart);
         } else if (!trimmed) {
           setLiveSuggestions(localDefaults);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (!trimmed) setLiveSuggestions(localDefaults);
+        const fallbackSmart = rankSmartSuggestions(
+          trimmed,
+          batch3FeedPrefs.searchHistory || [],
+          localDefaults,
+          8,
+        ).map((x) => x.text);
+        setLiveSuggestions(fallbackSmart.length > 0 ? fallbackSmart : localDefaults);
       }
     }, trimmed ? 160 : 60);
 
@@ -1967,6 +2271,7 @@ export default function App() {
     safety.islamicMode,
     safety.kidsZone,
     language,
+    batch3FeedPrefs.searchHistory,
     fetchApiWithEdgeFallback,
   ]);
 
@@ -2062,7 +2367,26 @@ export default function App() {
   const [isMiniPlayer, setIsMiniPlayer] = useState(false);
   const [isScrollFloatingMini, setIsScrollFloatingMini] = useState(false);
   const [reservedPlayerHeight, setReservedPlayerHeight] = useState(0);
-  const [upNextQueue, setUpNextQueue] = useState<MediaItem[]>([]);
+  const [batch7Prefs, setBatch7Prefs] = useState<Batch7AudioPrefs>(() => loadBatch7Prefs());
+  const batch7PrefsRef = useRef<Batch7AudioPrefs>(batch7Prefs);
+  useEffect(() => {
+    batch7PrefsRef.current = batch7Prefs;
+  }, [batch7Prefs]);
+  const localObjectUrlRef = useRef<string | null>(null);
+  const [duplicateQueuePrompt, setDuplicateQueuePrompt] = useState<MediaItem | null>(null);
+  const [upNextQueue, setUpNextQueue] = useState<MediaItem[]>(() =>
+    loadBatch7Prefs().autoRestoreQueue ? loadPersistedQueue() : [],
+  );
+  useEffect(() => {
+    setBatch9Prefs((prev) => recordQueueTimestamps(prev, upNextQueue));
+  }, [upNextQueue]);
+  const upNextQueueRef = useRef<MediaItem[]>(upNextQueue);
+  useEffect(() => {
+    upNextQueueRef.current = upNextQueue;
+    if (batch7Prefs.autoRestoreQueue) {
+      savePersistedQueue(upNextQueue);
+    }
+  }, [upNextQueue, batch7Prefs.autoRestoreQueue]);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryEntry[]>(() => loadWatchHistory());
   const [downloadQueue, setDownloadQueue] = useState<DownloadQueueTask[]>([]);
   const downloadQueueRef = useRef<DownloadQueueTask[]>([]);
@@ -3555,6 +3879,9 @@ export default function App() {
       loadZoneFeed(safety.lockedCategoryId || activeZoneId);
       return;
     }
+    if (!batch5PrefsRef.current.incognitoMode) {
+      setBatch3FeedPrefs((prev) => addSearchHistoryEntry(prev, q));
+    }
 
     const effectiveZoneId = safety.lockedCategoryId?.trim() || activeZoneId;
     const lockedZone = effectiveZoneId !== 'explore' ? resolveZoneById(effectiveZoneId) : null;
@@ -3693,7 +4020,12 @@ export default function App() {
         scopedParts.push('islamic waz dua');
       }
     }
-    const scopedQuery = scopedParts.join(' ');
+    const parsedOps = parseSearchOperators(q);
+    const scopedQuery = isDirectYtLookup
+      ? q
+      : parsedOps.hasOperators
+        ? [parsedOps.apiQuery, ...scopedParts.slice(1)].filter(Boolean).join(' ')
+        : scopedParts.join(' ');
     try {
       const effectiveCountry: CountryFilter = safety.countryFilter || 'ALL';
       const effectiveGl = effectiveCountry === 'IN' ? 'IN' : 'BD';
@@ -3964,7 +4296,7 @@ export default function App() {
 
   const effectiveFeedZoneId = (safety.lockedCategoryId || '').trim() || activeZoneId;
 
-  const filteredFeed = useMemo(() => {
+  const filteredFeedResult = useMemo(() => {
     const activeFeedZone = resolveZoneById(effectiveFeedZoneId);
     const effectiveFeedSafety: SafetySettings = {
       ...safety,
@@ -3983,14 +4315,21 @@ export default function App() {
           matchesZoneCategory(it, effectiveFeedZoneId, customTopicLock, effectiveFeedSafety),
         );
 
+    const activeSearchRaw = submittedSearchQuery || searchQuery;
+    const parsedSearchOps = isSearchActive ? parseSearchOperators(activeSearchRaw) : null;
+    const opFiltered =
+      parsedSearchOps && parsedSearchOps.hasOperators
+        ? base.filter((it) => matchesSearchOperators(it, parsedSearchOps))
+        : base;
+
     const withoutShorts =
       safety.blockShorts && effectiveFeedZoneId !== 'shorts'
-        ? base.filter((it) => {
+        ? opFiltered.filter((it) => {
             const isShortDur = it.durationSec > 0 && it.durationSec <= 60;
             const isShortTitle = /#shorts?\b/i.test(it.title);
             return !(it.isShort || isShortDur || isShortTitle);
           })
-        : base;
+        : opFiltered;
 
     const byDuration = withoutShorts.filter((it) => {
       if (durationFilter === 'ALL') return true;
@@ -3999,12 +4338,27 @@ export default function App() {
       return it.durationSec > 1200;
     });
 
+    const byRange = filterByDurationRange(
+      byDuration,
+      batch8Prefs.minDurationMin,
+      batch8Prefs.maxDurationMin,
+    );
+
+    const dateRes = filterByUploadDate(byRange, batch8Prefs.uploadDateFilter);
+    const byDate = dateRes.items;
+
+    const watchedLookup = new Set(watchHistory.map((w) => w.id));
+    const byWatched =
+      batch8Prefs.watchedMode === 'HIDE'
+        ? byDate.filter((it) => !watchedLookup.has(it.id))
+        : byDate;
+
     const sorted =
       searchSort === 'LATEST_UPLOADS'
-        ? [...byDuration].sort((a, b) => b.uploadedTimestamp - a.uploadedTimestamp)
+        ? [...byWatched].sort((a, b) => b.uploadedTimestamp - a.uploadedTimestamp)
         : searchSort === 'MOST_VIEWED'
-          ? [...byDuration].sort((a, b) => b.viewsCount - a.viewsCount)
-          : [...byDuration];
+          ? [...byWatched].sort((a, b) => b.viewsCount - a.viewsCount)
+          : [...byWatched];
 
     if (safety.priorityChannels.length > 0) {
       const pSet = new Set(safety.priorityChannels.map((c) => c.toLowerCase()));
@@ -4014,7 +4368,30 @@ export default function App() {
         return aPin - bPin;
       });
     }
-    return sorted;
+    const unblocked = filterOutBlockedItems(sorted, batch3FeedPrefs);
+    const activeSmartCat = activeSmartCategoryId
+      ? batch3FeedPrefs.smartCategories.find((c) => c.id === activeSmartCategoryId) || null
+      : null;
+    const smartFiltered = filterBySmartCategory(unblocked, activeSmartCat);
+    const moodFiltered = !isSearchActive
+      ? filterByMoodPreset(smartFiltered, batch4Prefs.moodPreset)
+      : smartFiltered;
+    const deduped = batch4Prefs.dedupeEnabled
+      ? deduplicateFeedItems(moodFiltered)
+      : { items: moodFiltered, removedCount: 0 };
+    const mixed = blendMultiRegionFeed(
+      deduped.items,
+      batch8Prefs.regionMixEnabled,
+      batch8Prefs.bdRatioPct,
+    );
+    return {
+      items: mixed.items,
+      removedCount: deduped.removedCount,
+      unknownTimestampCount: dateRes.unknownTimestampCount,
+      bdCount: mixed.bdCount,
+      inCount: mixed.inCount,
+      topicTags: extractTopicTags(deduped.items, 10),
+    };
   }, [
     rawFeed,
     isSearchActive,
@@ -4026,7 +4403,29 @@ export default function App() {
     safety,
     durationFilter,
     searchSort,
+    batch3FeedPrefs,
+    activeSmartCategoryId,
+    batch4Prefs.dedupeEnabled,
+    batch4Prefs.moodPreset,
+    batch8Prefs.uploadDateFilter,
+    batch8Prefs.minDurationMin,
+    batch8Prefs.maxDurationMin,
+    batch8Prefs.regionMixEnabled,
+    batch8Prefs.bdRatioPct,
+    batch8Prefs.watchedMode,
+    watchHistory,
   ]);
+  const filteredFeed = filteredFeedResult.items;
+  const batch4DedupeRemoved = filteredFeedResult.removedCount;
+  const batch8UnknownTsCount = filteredFeedResult.unknownTimestampCount;
+  const batch8BdCount = filteredFeedResult.bdCount;
+  const batch8InCount = filteredFeedResult.inCount;
+  const batch8TopicTags = filteredFeedResult.topicTags;
+
+  const batch3SeriesGroups = useMemo(
+    () => (batch3FeedPrefs.seriesGroupingEnabled ? groupSeriesEpisodes(filteredFeed) : []),
+    [batch3FeedPrefs.seriesGroupingEnabled, filteredFeed],
+  );
 
   const togglePriorityChannel = (channel: string) => {
     const clean = channel.trim();
@@ -5651,7 +6050,9 @@ export default function App() {
 
     setPlaybackMode(nextMode);
     setCurrentMedia(item);
-    setWatchHistory((prev) => recordWatchHistoryItem(prev, item));
+    if (!batch5PrefsRef.current.incognitoMode) {
+      setWatchHistory((prev) => recordWatchHistoryItem(prev, item));
+    }
     setIsMiniPlayer(false);
     setIsScrollFloatingMini(false);
     setActiveTab('EXPLORE');
@@ -6761,7 +7162,8 @@ export default function App() {
   const executeDownloadTaskRef = useRef<(taskId: string) => Promise<void>>(async () => {});
 
   const pumpDownloadQueue = useCallback(() => {
-    while (activeDownloadTasksRef.current.size < MAX_CONCURRENT_DOWNLOADS) {
+    const maxLimit = batch4PrefsRef.current.maxConcurrentDownloads || 2;
+    while (activeDownloadTasksRef.current.size < maxLimit) {
       const nextTask = downloadQueueRef.current.find(
         (task) =>
           task.status === 'QUEUED' && !activeDownloadTasksRef.current.has(task.taskId),
@@ -7575,6 +7977,26 @@ export default function App() {
 
   const playMediaRef = useRef(playMedia);
   playMediaRef.current = playMedia;
+  // #48 Deep-Link receiver (?v=<id> or #play=<id>) on Web/EXE startup
+  useEffect(() => {
+    const deepLinkId = readDeepLinkVideoIdFromLocation();
+    if (!deepLinkId) return;
+    const timer = window.setTimeout(() => {
+      playMediaRef.current({
+        id: deepLinkId,
+        title: `Shared Video (${deepLinkId})`,
+        channel: 'Shared Link',
+        durationSec: 0,
+        durationText: '',
+        viewsText: '',
+        viewsCount: 0,
+        uploadedTimestamp: 0,
+        thumbnailUrl: `https://i.ytimg.com/vi/${deepLinkId}/hqdefault.jpg`,
+        source: 'YOUTUBE',
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const handleDownloadRef = useRef(handleDownload);
   handleDownloadRef.current = handleDownload;
   const loadZoneFeedRef = useRef(loadZoneFeed);
@@ -7620,8 +8042,8 @@ export default function App() {
   const prebufferMp4Head = useCallback(
     async (videoId: string, payload: Record<string, unknown>) => {
       if (!videoId || prebufferedHeadIdsRef.current.has(videoId)) return;
-      const net = detectNetworkProfile();
-      if (net.saveData || net.isSlowNetwork) return;
+      const netProfile = resolveWebAdaptiveNetworkProfile();
+      if (netProfile.preloadBytes <= 0) return;
       const rawCands = (Array.isArray(payload.videoCandidates)
         ? payload.videoCandidates
         : []) as StreamCandidate[];
@@ -7642,15 +8064,15 @@ export default function App() {
         const targetProxyUrl = probed.selectedProxyUrl;
         if (!targetProxyUrl) return;
         const ctrl = new AbortController();
-        const timer = window.setTimeout(() => ctrl.abort(), 3000);
+        const timer = window.setTimeout(() => ctrl.abort(), netProfile.headFetchTimeoutMs || 5000);
         try {
           const res = await fetch(targetProxyUrl, {
             method: 'GET',
-            headers: { Range: 'bytes=0-65535' },
+            headers: { Range: `bytes=0-${netProfile.preloadBytes - 1}` },
             signal: ctrl.signal,
           });
           if (res.ok) {
-            // Drain body so HTTP/Edge caches commit the warmed 64KB slice instead of aborting
+            // Drain body so HTTP/Edge caches commit the warmed slice instead of aborting
             await res.arrayBuffer();
           }
         } finally {
@@ -7669,8 +8091,8 @@ export default function App() {
     prewarmThumbnailsBackground(filteredFeed, 8);
 
     let cancelled = false;
-    const net = detectNetworkProfile();
-    // Pre-resolve streams for top visible videos in background so tapping starts playback near-instantly
+    const netProfile = resolveWebAdaptiveNetworkProfile();
+    // Pre-resolve streams for top visible videos in background scaled by real network speed
     const streamPrewarmTargets = filteredFeed
       .filter(
         (it) =>
@@ -7678,15 +8100,15 @@ export default function App() {
           /^[a-zA-Z0-9_-]{11}$/.test(it.id) &&
           !prewarmedFeedIdsRef.current.has(it.id),
       )
-      .slice(0, net.isSlowNetwork ? 3 : 6);
+      .slice(0, netProfile.feedPrefetchCount);
 
     if (streamPrewarmTargets.length > 0) {
       for (const it of streamPrewarmTargets) prewarmedFeedIdsRef.current.add(it.id);
       const timer = window.setTimeout(() => {
         void Promise.allSettled(
           streamPrewarmTargets.map(async (it, idx) => {
-            const payload = await resolveStreamsFast(it.id, 6500, false, 'all');
-            if (!cancelled && idx < 2) {
+            const payload = await resolveStreamsFast(it.id, netProfile.streamResolveTimeoutMs, false, 'all');
+            if (!cancelled && idx < 2 && netProfile.preloadBytes > 0) {
               await prebufferMp4Head(it.id, payload);
             }
           }),
@@ -7720,11 +8142,39 @@ export default function App() {
     };
   }, [filteredFeed, movieVerifications, prebufferMp4Head, resolveStreamsFast, verifyMovieCardWeb, verifyingMovieIds]);
 
-  // Worker 4b: Pre-warm & pre-buffer next 2 upcoming queue/feed videos while watching so Next/autoplay is instant
+  // Worker 4a: Instant Fallback Pre-Initializer for the active YouTube video
+  // Resolves & warms the first 256KB slice silently in the background so embed failures switch in 0ms.
+  useEffect(() => {
+    if (!currentMedia || currentMedia.source !== 'YOUTUBE' || playbackMode !== 'MP4') return;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(currentMedia.id)) return;
+    if (prebufferedHeadIdsRef.current.has(currentMedia.id)) return;
+    const netProfile = resolveWebAdaptiveNetworkProfile();
+    if (netProfile.saveData) return;
+    let cancelled = false;
+    const activeId = currentMedia.id;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const payload = await resolveStreamsFast(activeId, netProfile.streamResolveTimeoutMs, false, 'all');
+          if (!cancelled && netProfile.preloadBytes > 0) {
+            await prebufferMp4Head(activeId, payload);
+          }
+        } catch {
+          // silent background fallback warm-up
+        }
+      })();
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentMedia, playbackMode, prebufferMp4Head, resolveStreamsFast]);
+
+  // Worker 4b: Pre-warm & pre-buffer upcoming queue/feed videos scaled by real network speed
   useEffect(() => {
     if (!currentMedia) return;
-    const net = detectNetworkProfile();
-    if (net.saveData) return;
+    const netProfile = resolveWebAdaptiveNetworkProfile();
+    if (netProfile.upcomingPrefetchCount <= 0) return;
     const activeIdx = filteredFeed.findIndex((it) => it.id === currentMedia.id);
     const upcomingPool = [
       ...upNextQueue.filter((it) => it.id !== currentMedia.id),
@@ -7733,7 +8183,7 @@ export default function App() {
     const targets: MediaItem[] = [];
     const seen = new Set<string>([currentMedia.id]);
     for (const cand of upcomingPool) {
-      if (targets.length >= (net.isSlowNetwork ? 1 : 2)) break;
+      if (targets.length >= netProfile.upcomingPrefetchCount) break;
       if (
         cand.source === 'YOUTUBE' &&
         /^[a-zA-Z0-9_-]{11}$/.test(cand.id) &&
@@ -7750,8 +8200,8 @@ export default function App() {
     const timer = window.setTimeout(() => {
       void Promise.allSettled(
         targets.map(async (it, idx) => {
-          const payload = await resolveStreamsFast(it.id, 6500, false, 'all');
-          if (!cancelled && idx === 0) {
+          const payload = await resolveStreamsFast(it.id, netProfile.streamResolveTimeoutMs, false, 'all');
+          if (!cancelled && idx === 0 && netProfile.preloadBytes > 0) {
             await prebufferMp4Head(it.id, payload);
           }
         }),
@@ -7823,8 +8273,50 @@ export default function App() {
   }, []);
 
   const handleAddToQueueGridItem = useCallback((item: MediaItem) => {
+    if (batch7PrefsRef.current.duplicateQueueGuard && upNextQueueRef.current.some((x) => x.id === item.id)) {
+      setDuplicateQueuePrompt(item);
+      return;
+    }
     setUpNextQueue((q) => [...q, item]);
     setStatusBanner(`Added "${item.title}" to Up Next queue.`);
+  }, []);
+
+  const handlePlayLocalFile = useCallback((file: File) => {
+    if (localObjectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(localObjectUrlRef.current);
+      } catch {
+        // ignore
+      }
+    }
+    const objUrl = URL.createObjectURL(file);
+    localObjectUrlRef.current = objUrl;
+    const isAudio = file.type.startsWith('audio/');
+    const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Local Media';
+    const localItem: MediaItem = {
+      id: `local_${Date.now()}`,
+      title: cleanTitle,
+      channel: 'Local Device',
+      durationSec: 0,
+      durationText: '',
+      viewsText: '',
+      viewsCount: 0,
+      uploadedTimestamp: Date.now(),
+      thumbnailUrl: '',
+      source: 'OFFLINE_LOCAL',
+      streamUrl: objUrl,
+      mimeType: file.type || (isAudio ? 'audio/mpeg' : 'video/mp4'),
+    };
+    playMediaRef.current(localItem, isAudio ? 'MP3' : 'MP4');
+  }, []);
+
+  const handleShuffleLikedMix = useCallback((tracks: MediaItem[]) => {
+    if (!tracks.length) return;
+    const mixed = shuffleMediaList(tracks);
+    const [first, ...rest] = mixed;
+    setUpNextQueue(rest);
+    playMediaRef.current(first);
+    setStatusBanner(`Playing shuffled Liked mix (${mixed.length} tracks).`);
   }, []);
 
   const handleSelectZoneChip = useCallback(
@@ -7899,14 +8391,19 @@ export default function App() {
   }, [offlineRecords]);
 
   const filteredOfflineRecords = useMemo(() => {
+    let base = offlineRecords;
     if (offlineFilter === 'VIDEO') {
-      return offlineRecords.filter((r) => !r.mimeType.startsWith('audio/'));
+      base = base.filter((r) => !r.mimeType.startsWith('audio/'));
+    } else if (offlineFilter === 'AUDIO') {
+      base = base.filter((r) => r.mimeType.startsWith('audio/'));
     }
-    if (offlineFilter === 'AUDIO') {
-      return offlineRecords.filter((r) => r.mimeType.startsWith('audio/'));
+    if (activeOfflineFolder !== 'ALL') {
+      base = base.filter((r) => classifyOfflineFolder(r.title, r.channel) === activeOfflineFolder);
     }
-    return offlineRecords;
-  }, [offlineRecords, offlineFilter]);
+    return base;
+  }, [offlineRecords, offlineFilter, activeOfflineFolder]);
+
+  const watchedIdSet = useMemo(() => new Set(watchHistory.map((w) => w.id)), [watchHistory]);
 
   const selectedOfflineSummary = useMemo(() => {
     let count = 0;
@@ -8556,7 +9053,11 @@ export default function App() {
           </div>
         )}
 
-        {adminConfig.showCustomAnnouncement &&
+        {isAnnouncementActiveAt(
+          adminConfig.showCustomAnnouncement,
+          batch10Prefs.announcementStartAtMs,
+          batch10Prefs.announcementEndAtMs,
+        ) &&
           !announcementDismissed &&
           (adminConfig.customAnnouncementTitle || adminConfig.customAnnouncementBody) && (
             <div className="admin-announcement-banner">
@@ -8679,6 +9180,7 @@ export default function App() {
                   // ignore
                 }
               }}
+              onPrevious={handlePreviousBg}
               onNext={handleNext}
               onVideoEnded={handleVideoEnded}
               onRetryDirectStream={handleRetryDirectStream}
@@ -8722,8 +9224,68 @@ export default function App() {
               onSetSleepTimerMinutes={setSleepTimerMinutes}
               onSetSleepTimerEndOfVideo={setSleepTimerEndOfVideoMode}
               onExtendSleepTimer={extendSleepTimerMinutes}
+              onPlayLocalFile={handlePlayLocalFile}
+              onShuffleLikedMix={handleShuffleLikedMix}
+              batch7PrefsOverride={batch7Prefs}
+              onBatch7PrefsChanged={setBatch7Prefs}
             />
             </div>
+            {duplicateQueuePrompt && (
+              <div
+                role="dialog"
+                aria-label="Duplicate queue item"
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(0,0,0,0.6)',
+                  zIndex: 120,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 16,
+                }}
+              >
+                <div
+                  style={{
+                    background: '#121624',
+                    border: '1px solid #2b324a',
+                    borderRadius: 14,
+                    padding: 16,
+                    maxWidth: 340,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                    color: '#f1f5f9',
+                  }}
+                >
+                  <strong style={{ fontSize: 14 }}>Already in Up Next Queue</strong>
+                  <span style={{ fontSize: 12, color: '#cbd5e1' }}>
+                    &ldquo;{duplicateQueuePrompt.title}&rdquo; is already queued. Add it again or skip?
+                  </span>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setDuplicateQueuePrompt(null)}
+                    >
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn primary"
+                      onClick={() => {
+                        const target = duplicateQueuePrompt;
+                        setDuplicateQueuePrompt(null);
+                        setUpNextQueue((q) => [...q, target]);
+                      }}
+                    >
+                      Add Anyway
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             {!effectiveIsMiniPlayer && (
               <aside className="watch-up-next-rail" aria-label="Up Next and Related videos">
                 <div className="watch-rail-header">
@@ -9013,6 +9575,9 @@ export default function App() {
                   blockShorts={safety.blockShorts}
                   onOpenShortsZone={() => handleSelectZoneChip('shorts')}
                   onPlay={handlePlayGridItem}
+                  watchedIds={watchedIdSet}
+                  dimWatched={batch8Prefs.watchedMode === 'DIM'}
+                  onOpenChannelPreview={(ch) => setChannelPreviewTarget(ch)}
                   onTogglePriority={handleTogglePriorityChannel}
                   onToggleSubscribe={toggleSubscribeChannel}
                   onDownload={handleDownloadGridItem}
@@ -9025,13 +9590,15 @@ export default function App() {
                     setFullScreenAiOpen(true);
                   }}
                   onShare={(item) => {
-                    const url = `https://www.youtube.com/watch?v=${item.id}`;
+                    const rawUrl = `https://www.youtube.com/watch?v=${item.id}`;
+                    const url = batch10Prefs.stripTrackingOnShare ? cleanTrackingUrl(rawUrl).cleaned : rawUrl;
+                    incrementFeatureUsage('share_link');
                     if (navigator.share) {
                       navigator.share({ title: item.title, url }).catch(() => {});
                     } else if (navigator.clipboard) {
                       navigator.clipboard
                         .writeText(url)
-                        .then(() => setStatusBanner(`Copied video link: ${url}`))
+                        .then(() => setStatusBanner(`Copied clean link: ${url}`))
                         .catch(() => {});
                     }
                   }}
@@ -9248,13 +9815,15 @@ export default function App() {
                   setFullScreenAiOpen(true);
                 }}
                 onShare={(item) => {
-                  const url = `https://www.youtube.com/watch?v=${item.id}`;
+                  const rawUrl = `https://www.youtube.com/watch?v=${item.id}`;
+                  const url = batch10Prefs.stripTrackingOnShare ? cleanTrackingUrl(rawUrl).cleaned : rawUrl;
+                  incrementFeatureUsage('share_link');
                   if (navigator.share) {
                     navigator.share({ title: item.title, url }).catch(() => {});
                   } else if (navigator.clipboard) {
                     navigator.clipboard
                       .writeText(url)
-                      .then(() => setStatusBanner(`Copied video link: ${url}`))
+                      .then(() => setStatusBanner(`Copied clean link: ${url}`))
                       .catch(() => {});
                   }
                 }}
@@ -9284,40 +9853,34 @@ export default function App() {
                 </button>
               </div>
             )}
-            {upNextQueue.map((item, idx) => (
-              <div
-                key={`${item.id}_${idx}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: 10,
-                  borderRadius: 12,
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600 }}>{item.title}</div>
-                  <div className="card-meta">{item.channel}</div>
-                </div>
-                <button
-                  className="mini-btn play"
-                  onClick={() => {
-                    setUpNextQueue((q) => q.filter((_, i) => i !== idx));
-                    playMedia(item);
-                  }}
-                >
-                  <Play size={12} /> Play
-                </button>
-                <button
-                  className="mini-btn"
-                  onClick={() => setUpNextQueue((q) => q.filter((_, i) => i !== idx))}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
+            <Batch9QueueTools
+              prefs={batch9Prefs}
+              queue={upNextQueue}
+              playlists={playlists}
+              watchHistory={watchHistory}
+              feedPool={rawFeed}
+              onUpdatePrefs={setBatch9Prefs}
+              onUpdateQueue={setUpNextQueue}
+              onAddPlaylist={(name, items) => {
+                setPlaylists((prev) => [
+                  {
+                    id: `pl_${Date.now()}`,
+                    name,
+                    createdAt: Date.now(),
+                    items,
+                  },
+                  ...prev,
+                ]);
+              }}
+              onPlayMedia={(item) => playMedia(item)}
+              onQueueItems={(items) => {
+                setUpNextQueue((prev) => {
+                  const seen = new Set(prev.map((x) => x.id));
+                  return [...prev, ...items.filter((x) => !seen.has(x.id))];
+                });
+              }}
+              onExportMessage={(msg) => setStatusBanner(msg)}
+            />
 
             {watchHistory.length > 0 && (
               <div className="watch-history-section" data-testid="watch_history_section">
@@ -9489,6 +10052,38 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            <Batch4StorageTools
+              prefs={batch4Prefs}
+              offlineRecords={offlineRecords}
+              watchedIds={watchedIdSet}
+              activeFolder={activeOfflineFolder}
+              activeDownloadSpeedBytesPerSec={downloadQueue.reduce(
+                (acc, task) => acc + (task.status === 'DOWNLOADING' ? task.speedBytesPerSec || 0 : 0),
+                0,
+              )}
+              onSelectFolder={setActiveOfflineFolder}
+              onUpdatePrefs={(next) => {
+                setBatch4Prefs(next);
+                batch4PrefsRef.current = next;
+                pumpDownloadQueue();
+              }}
+              onDeleteWatchedOffline={(ids) => {
+                void (async () => {
+                  if (!ids.length) return;
+                  const deleted = await deleteOfflineMediaBatch(ids);
+                  stopPlaybackIfDeleted(new Set(ids));
+                  await refreshOfflineRef.current();
+                  setStatusBanner(`Removed ${deleted} watched offline file(s).`);
+                })();
+              }}
+            />
+
+            <Batch9OfflineIntegrityBar
+              records={offlineRecords}
+              prefs={batch9Prefs}
+              onUpdatePrefs={setBatch9Prefs}
+            />
 
             <DownloadQueuePanel
               tasks={downloadQueue}
@@ -9972,7 +10567,228 @@ export default function App() {
         onSetSleepTimerMinutes={setSleepTimerMinutes}
         onSetSleepTimerEndOfVideo={setSleepTimerEndOfVideoMode}
         onExtendSleepTimer={extendSleepTimerMinutes}
+        batch5Slot={
+          <>
+            <details
+              style={{
+                borderRadius: 12,
+                border: '1px solid rgba(255,255,255,0.1)',
+                background: 'rgba(255,255,255,0.03)',
+                padding: '10px 12px',
+                marginBottom: 10,
+              }}
+            >
+              <summary
+                style={{
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  color: 'var(--text)',
+                }}
+              >
+                Feed &amp; Discovery Tools
+              </summary>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                <Batch9PinnedChannelsBar
+                  channels={[...safety.priorityChannels, ...(safety.subscribedChannels || [])]}
+                  onSelectChannel={(ch) => {
+                    setDrawerOpen(false);
+                    setChannelPreviewTarget(ch);
+                  }}
+                />
+                <Batch8DiscoveryTools
+                  prefs={batch8Prefs}
+                  currentSearchQuery={isSearchActive ? submittedSearchQuery || searchQuery : searchQuery}
+                  isSearchActive={isSearchActive}
+                  unknownTimestampCount={batch8UnknownTsCount}
+                  bdItemCount={batch8BdCount}
+                  inItemCount={batch8InCount}
+                  topicTags={batch8TopicTags}
+                  onUpdatePrefs={setBatch8Prefs}
+                  onRunSearchQuery={(q) => {
+                    setDrawerOpen(false);
+                    setSearchQuery(q);
+                    void runSearch(q);
+                  }}
+                  onSurpriseMe={() => {
+                    const picked = pickSurpriseVideo(
+                      filteredFeed.length > 0 ? filteredFeed : rawFeed,
+                      watchedIdSet,
+                      batch3FeedPrefs.blockedChannels || [],
+                      batch3FeedPrefs.blockedKeywords || [],
+                    );
+                    if (picked) {
+                      setDrawerOpen(false);
+                      playMedia(picked);
+                    }
+                  }}
+                />
+                <Batch4HomeTools
+                  prefs={batch4Prefs}
+                  dedupeRemovedCount={batch4DedupeRemoved}
+                  blockShorts={safety.blockShorts}
+                  onUpdatePrefs={(next) => {
+                    setBatch4Prefs(next);
+                    batch4PrefsRef.current = next;
+                    pumpDownloadQueue();
+                  }}
+                  onToggleBlockShorts={() =>
+                    setSafety((s) => ({ ...s, blockShorts: !s.blockShorts }))
+                  }
+                  onImportPlaylistToQueue={(items) => {
+                    setUpNextQueue((prev) => {
+                      const existing = new Set(prev.map((x) => x.id));
+                      return [...prev, ...items.filter((x) => !existing.has(x.id))];
+                    });
+                  }}
+                />
+                <Batch3FeedTools
+                  continueWatching={
+                    batch4Prefs.hiddenHomeSections.includes('continue') ? [] : continueWatchingList
+                  }
+                  feedPrefs={batch3FeedPrefs}
+                  activeSmartCategoryId={activeSmartCategoryId}
+                  seriesGroups={
+                    batch4Prefs.hiddenHomeSections.includes('series') ? [] : batch3SeriesGroups
+                  }
+                  onResumeMedia={(item) => {
+                    setDrawerOpen(false);
+                    playMedia(item);
+                    setContinueWatchingList(loadContinueWatching());
+                  }}
+                  onRemoveContinueWatching={(id) => {
+                    setContinueWatchingList(removeContinueWatching(id));
+                  }}
+                  onSelectSmartCategory={(id) => setActiveSmartCategoryId(id)}
+                  onUpdateFeedPrefs={(next) => setBatch3FeedPrefs(next)}
+                  onSelectSearchHistory={(q) => {
+                    setDrawerOpen(false);
+                    setSearchQuery(q);
+                    void runSearch(q);
+                  }}
+                />
+              </div>
+            </details>
+            <Batch5PrivacyDrawerSection
+              prefs={batch5Prefs}
+              todayScreenTimeSec={todayScreenTimeSec}
+              onUpdatePrefs={(next) => {
+                setBatch5Prefs(next);
+                batch5PrefsRef.current = next;
+                b5NextBreakRef.current =
+                  next.breakReminderMinutes > 0
+                    ? b5SessionSecRef.current + next.breakReminderMinutes * 60
+                    : 0;
+                b5NextDailyRef.current =
+                  next.dailyLimitMinutes > 0
+                    ? Math.max(todayScreenTimeSec, next.dailyLimitMinutes * 60)
+                    : 0;
+              }}
+              onSelectProfile={(profile) => {
+                setSafety((s) => ({ ...s, blockShorts: profile.forceHideShorts }));
+                setBatch4Prefs((prev) => {
+                  const next = { ...prev, moodPreset: profile.defaultMood };
+                  batch4PrefsRef.current = next;
+                  return next;
+                });
+              }}
+              onBackupRestored={() => {
+                setBatch3FeedPrefs(loadBatch3FeedPrefs());
+                setBatch4Prefs(loadBatch4Prefs());
+                setBatch5Prefs(loadBatch5Prefs());
+                const nextB7 = loadBatch7Prefs();
+                setBatch7Prefs(nextB7);
+                batch7PrefsRef.current = nextB7;
+                setBatch8Prefs(loadBatch8Prefs());
+                setBatch9Prefs(loadBatch9Prefs());
+                setBatch10Prefs(loadBatch10Prefs());
+              }}
+            />
+            <Batch10SystemDrawerSection
+              prefs={batch10Prefs}
+              isAdminAuthorized={Boolean(controllerUnlocked && adminSession?.emailVerified)}
+              announcementEnabled={adminConfig.showCustomAnnouncement}
+              onUpdatePrefs={updateBatch10Prefs}
+              onSwitchProfile={(nextProfile: FamilyProfileId) => {
+                saveProfileSnapshot(batch10Prefs.activeProfile, {
+                  blockShorts: safety.blockShorts,
+                  moodPreset: batch4Prefs.moodPreset,
+                  activeZoneId,
+                  savedAtMs: Date.now(),
+                });
+                try {
+                  window.localStorage.setItem(
+                    `tricka4if_b10_profile_${batch10Prefs.activeProfile}_queue_v1`,
+                    JSON.stringify(upNextQueueRef.current.slice(0, 100)),
+                  );
+                } catch {
+                  // ignore quota errors
+                }
+                const restored = loadProfileSnapshot(nextProfile) || getProfileDefaultSnapshot(nextProfile);
+                try {
+                  const rawQueue = window.localStorage.getItem(
+                    `tricka4if_b10_profile_${nextProfile}_queue_v1`,
+                  );
+                  const parsedQueue = rawQueue ? JSON.parse(rawQueue) : [];
+                  setUpNextQueue(Array.isArray(parsedQueue) ? parsedQueue : []);
+                } catch {
+                  setUpNextQueue([]);
+                }
+                setSafety((s) => ({ ...s, blockShorts: restored.blockShorts }));
+                setBatch4Prefs((prev) => {
+                  const next = {
+                    ...prev,
+                    moodPreset: (['all', 'relax', 'focus', 'comedy', 'late_night'].includes(restored.moodPreset)
+                      ? restored.moodPreset
+                      : 'all') as typeof prev.moodPreset,
+                  };
+                  batch4PrefsRef.current = next;
+                  return next;
+                });
+                handleSelectZoneChip(restored.activeZoneId || 'explore');
+                updateBatch10Prefs({ ...batch10Prefs, activeProfile: nextProfile });
+                incrementFeatureUsage('profile_switch');
+              }}
+              onLockNow={() => setB10Locked(true)}
+              onProbeWorkerLatency={async () => {
+                try {
+                  await fetchApiWithEdgeFallback('/api/yt?action=health');
+                } catch {
+                  // recorded inside fetchApiWithEdgeFallback
+                }
+              }}
+            />
+          </>
+        }
       />
+
+      {b10Locked && hasPinConfigured(batch10Prefs) && (
+        <Batch10LockOverlay
+          prefs={batch10Prefs}
+          onUnlocked={() => {
+            b10LastActivityRef.current = Date.now();
+            setB10Locked(false);
+          }}
+        />
+      )}
+
+      {breakOverlayMsg && (
+        <Batch5BreakOverlay
+          title="Take a Short Break"
+          subtitle={breakOverlayMsg}
+          onDismissAndClose={() => {
+            setBreakOverlayMsg(null);
+            setCurrentMedia(null);
+          }}
+          onContinue={() => {
+            setBreakOverlayMsg(null);
+            b5NextBreakRef.current = b5SessionSecRef.current + 600;
+            if (batch5Prefs.dailyLimitMinutes > 0) {
+              b5NextDailyRef.current = todayScreenTimeSec + 600;
+            }
+          }}
+        />
+      )}
 
       {fullScreenAiOpen && (
         <Suspense fallback={null}>
@@ -10051,9 +10867,22 @@ export default function App() {
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {controllerUnlocked && adminSession?.emailVerified && (
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => {
+                    setAdminSidebarOpen(false);
+                    setShowHiddenController(false);
+                  }}
+                >
+                  YouTube
+                </button>
+              )}
               <button
                 type="button"
                 className="mini-btn"
+                aria-label="Minimize Admin Studio"
                 onClick={() => {
                   setAdminSidebarOpen(false);
                   setShowHiddenController(false);
@@ -11023,6 +11852,36 @@ export default function App() {
         </div>
       )}
 
+      {controllerUnlocked && adminSession?.emailVerified && !showHiddenController && (
+        <button
+          type="button"
+          onClick={() => {
+            setControllerStatus('');
+            setShowHiddenController(true);
+          }}
+          style={{
+            position: 'fixed',
+            right: 16,
+            bottom: 84,
+            zIndex: 1200,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '10px 14px',
+            borderRadius: 999,
+            border: '1px solid rgba(34,211,238,0.55)',
+            background: 'rgba(15,23,42,0.92)',
+            color: '#67E8F9',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+          }}
+        >
+          Admin Studio
+        </button>
+      )}
+
       {addToPlaylistTarget && (
         <div
           className="drawer-backdrop"
@@ -11099,6 +11958,34 @@ export default function App() {
             onTriggerReAudit={(item) => void verifyMovieCardWeb(item, true)}
           />
         </Suspense>
+      )}
+
+      {channelPreviewTarget && (
+        <ChannelQuickPreviewModal
+          channelName={channelPreviewTarget}
+          videos={getChannelRecentVideos(channelPreviewTarget, [
+            ...rawFeed,
+            ...watchHistory.map((w) => ({
+              id: w.id,
+              title: w.title,
+              channel: w.channel,
+              thumbnailUrl: w.thumbnailUrl,
+              durationSec: w.durationSec,
+              durationText: w.durationText,
+              viewsText: w.viewsText,
+              viewsCount: 0,
+              uploadedTimestamp: w.watchedAtMs,
+              source: w.source,
+            })),
+          ])}
+          onClose={() => setChannelPreviewTarget(null)}
+          onPlay={(item) => playMedia(item)}
+          onAddToQueue={(item) => handleAddToQueueGridItem(item)}
+          onSearchFullChannel={(ch) => {
+            setSearchQuery(ch);
+            void runSearch(ch);
+          }}
+        />
       )}
 
       {safety.eyeWarmth > 0.01 && (

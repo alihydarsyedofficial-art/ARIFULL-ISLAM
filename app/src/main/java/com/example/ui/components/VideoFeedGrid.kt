@@ -77,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -220,6 +221,10 @@ fun VideoFeedGrid(
     scrollToTopNonce: Int = 0,
     onScrollAwayFromPlayerChanged: (Boolean) -> Unit = {},
     onVisibleItemsChanged: (List<MediaItem>) -> Unit = {},
+    homeToolsHeader: (@Composable () -> Unit)? = null,
+    watchedMediaIds: Set<String> = emptySet(),
+    dimWatched: Boolean = false,
+    onOpenChannelPreview: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val features = controllerConfig.features
@@ -428,6 +433,11 @@ fun VideoFeedGrid(
                     .fillMaxSize()
                     .testTag("explore_video_grid")
             ) {
+                if (homeToolsHeader != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "b3_home_tools_header") {
+                        homeToolsHeader()
+                    }
+                }
                 // Show Topic Lock context strip only when topic-locked (search title already shown cleanly by MainActivity when needed)
                 if (customTopicLock.isNotBlank()) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "search_context_bar") {
@@ -640,7 +650,10 @@ fun VideoFeedGrid(
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
                             onDownloadMp3 = { onDownloadMedia(item, "mp3") },
-                            onAskAi = { onAskAiAboutVideo(item) }
+                            onAskAi = { onAskAiAboutVideo(item) },
+                            isWatched = item.id in watchedMediaIds,
+                            dimWatched = dimWatched,
+                            onChannelPreview = onOpenChannelPreview
                         )
                     }
 
@@ -691,7 +704,10 @@ fun VideoFeedGrid(
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
                             onDownloadMp3 = { onDownloadMedia(item, "mp3") },
-                            onAskAi = { onAskAiAboutVideo(item) }
+                            onAskAi = { onAskAiAboutVideo(item) },
+                            isWatched = item.id in watchedMediaIds,
+                            dimWatched = dimWatched,
+                            onChannelPreview = onOpenChannelPreview
                         )
                     }
 
@@ -742,7 +758,10 @@ fun VideoFeedGrid(
                             onAddToPlaylist = { onAddToPlaylist(item) },
                             onDownloadMp4 = { onDownloadMedia(item, "mp4") },
                             onDownloadMp3 = { onDownloadMedia(item, "mp3") },
-                            onAskAi = { onAskAiAboutVideo(item) }
+                            onAskAi = { onAskAiAboutVideo(item) },
+                            isWatched = item.id in watchedMediaIds,
+                            dimWatched = dimWatched,
+                            onChannelPreview = onOpenChannelPreview
                         )
                     }
                 }
@@ -1398,7 +1417,10 @@ private fun YouTubeVideoFeedCard(
     onAddToPlaylist: () -> Unit,
     onDownloadMp4: () -> Unit,
     onDownloadMp3: () -> Unit,
-    onAskAi: () -> Unit = {}
+    onAskAi: () -> Unit = {},
+    isWatched: Boolean = false,
+    dimWatched: Boolean = false,
+    onChannelPreview: ((String) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val thumbShape = RoundedCornerShape(14.dp)
@@ -1406,6 +1428,7 @@ private fun YouTubeVideoFeedCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (isWatched && dimWatched) 0.52f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f))
             .clickable(onClick = onPlay)
@@ -1497,6 +1520,23 @@ private fun YouTubeVideoFeedCard(
                 }
             }
 
+            if (isWatched) {
+                Surface(
+                    color = Color(0xD90B0E17),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "Watched",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFCBD5E1),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
             if (isAvailableOffline) {
                 Surface(
                     color = Color(0xFF047857).copy(alpha = 0.92f),
@@ -1557,23 +1597,32 @@ private fun YouTubeVideoFeedCard(
                 ),
             verticalAlignment = Alignment.Top
         ) {
-            // Circular YouTube Channel Avatar
+            // Circular YouTube Channel Avatar (tap for Channel Quick-Preview #78)
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(channelAvatarColor(item.channel)),
+                    .size(48.dp)
+                    .clickable(enabled = onChannelPreview != null && item.channel.isNotBlank()) {
+                        onChannelPreview?.invoke(item.channel)
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = channelInitial(item.channel),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(channelAvatarColor(item.channel)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = channelInitial(item.channel),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -1600,7 +1649,14 @@ private fun YouTubeVideoFeedCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onChannelPreview != null && item.channel.isNotBlank()) {
+                        Modifier
+                            .heightIn(min = 24.dp)
+                            .clickable { onChannelPreview(item.channel) }
+                    } else {
+                        Modifier
+                    }
                 )
                 val aiVerdict = verificationState?.verdict ?: MovieVerifyVerdict.UNKNOWN
                 val isAiVerifiedReal = aiVerdict == MovieVerifyVerdict.VERIFIED_REAL

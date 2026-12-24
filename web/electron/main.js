@@ -28,6 +28,8 @@ let appTray = null;
 let localApiServer = null;
 let localApiPort = 0;
 let audioPowerSaveBlockerId = null;
+let minimizeToTrayEnabled = false;
+let latestUpdateStatusLabel = 'Check for Updates';
 const activeDownloads = new Map();
 
 function sendMediaShortcut(action) {
@@ -48,35 +50,7 @@ function setupSystemTrayAndShortcuts() {
         : nativeImage.createEmpty();
       appTray = new Tray(icon);
       appTray.setToolTip('TRICK A4IF TUBE — by TRICK A4IF Team');
-      const contextMenu = Menu.buildFromTemplate([
-        {
-          label: 'Show / Hide Player',
-          click: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            if (mainWindow.isVisible()) mainWindow.hide();
-            else {
-              mainWindow.show();
-              mainWindow.focus();
-            }
-          },
-        },
-        { type: 'separator' },
-        { label: 'Play / Pause', click: () => sendMediaShortcut('play_pause') },
-        { label: 'Next Video', click: () => sendMediaShortcut('next') },
-        { label: 'Previous Video', click: () => sendMediaShortcut('prev') },
-        { label: 'Mute / Unmute', click: () => sendMediaShortcut('mute') },
-        { type: 'separator' },
-        {
-          label: 'Open Offline Folder',
-          click: async () => {
-            const baseDir = getOfflineDir();
-            await fs.mkdir(baseDir, { recursive: true });
-            await shell.openPath(baseDir);
-          },
-        },
-        { label: 'Quit TRICK A4IF TUBE', click: () => app.quit() },
-      ]);
-      appTray.setContextMenu(contextMenu);
+      rebuildTrayContextMenu();
       appTray.on('double-click', () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.show();
@@ -101,6 +75,95 @@ function setupSystemTrayAndShortcuts() {
     } catch {
       // OS may reserve specific hardware media key
     }
+  }
+}
+
+function rebuildTrayContextMenu() {
+  if (!appTray) return;
+  try {
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: 'Show / Hide Player',
+        click: () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          if (mainWindow.isVisible()) mainWindow.hide();
+          else {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      {
+        label: `Minimize to Tray: ${minimizeToTrayEnabled ? 'ON' : 'OFF'}`,
+        click: () => {
+          minimizeToTrayEnabled = !minimizeToTrayEnabled;
+          rebuildTrayContextMenu();
+        },
+      },
+      { type: 'separator' },
+      { label: 'Play / Pause', click: () => sendMediaShortcut('play_pause') },
+      { label: 'Next Video', click: () => sendMediaShortcut('next') },
+      { label: 'Previous Video', click: () => sendMediaShortcut('prev') },
+      { label: 'Mute / Unmute', click: () => sendMediaShortcut('mute') },
+      { type: 'separator' },
+      {
+        label: latestUpdateStatusLabel,
+        click: () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          mainWindow.show();
+          mainWindow.focus();
+          sendMediaShortcut('check_update');
+        },
+      },
+      {
+        label: 'Open Offline Folder',
+        click: async () => {
+          const baseDir = getOfflineDir();
+          await fs.mkdir(baseDir, { recursive: true });
+          await shell.openPath(baseDir);
+        },
+      },
+      { label: 'Quit TRICK A4IF TUBE', click: () => app.quit() },
+    ]);
+    appTray.setContextMenu(contextMenu);
+  } catch {
+    // ignore tray menu rebuild errors
+  }
+}
+
+function compareSemver(a, b) {
+  const parse = (v) =>
+    String(v || '0.0.0')
+      .replace(/^v/i, '')
+      .split('.')
+      .slice(0, 3)
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] > pb[i]) return 1;
+    if (pa[i] < pb[i]) return -1;
+  }
+  return 0;
+}
+
+function isSafePublicHttpsUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -470,6 +533,13 @@ function createWindow(apiPort) {
     mainWindow.loadURL(`http://127.0.0.1:${apiPort}/`);
   }
 
+  mainWindow.on('minimize', (event) => {
+    if (minimizeToTrayEnabled && appTray && !mainWindow.isDestroyed()) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     setAudioKeepAwakeState(false);
     for (const controller of activeDownloads.values()) {
@@ -664,6 +734,86 @@ ipcMain.handle('venom:openOfflineFolder', async () => {
   const baseDir = getOfflineDir();
   await fs.mkdir(baseDir, { recursive: true });
   await shell.openPath(baseDir);
+});
+
+ipcMain.handle('venom:setMinimizeToTray', async (_event, enabled) => {
+  minimizeToTrayEnabled = Boolean(enabled);
+  rebuildTrayContextMenu();
+  return minimizeToTrayEnabled;
+});
+
+ipcMain.handle('venom:checkAppUpdate', async (_event, manifestUrlRaw) => {
+  const currentVersion = app.getVersion() || '0.0.0';
+  const manifestUrl = String(
+    manifestUrlRaw || process.env.TRICK_A4IF_UPDATE_MANIFEST_URL || '',
+  ).trim();
+  if (!manifestUrl) {
+    return {
+      ok: false,
+      currentVersion,
+      updateAvailable: false,
+      error: 'No HTTPS release manifest URL configured.',
+    };
+  }
+  if (!isSafePublicHttpsUrl(manifestUrl)) {
+    return {
+      ok: false,
+      currentVersion,
+      updateAvailable: false,
+      error: 'Update manifest URL must be a public HTTPS URL.',
+    };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(manifestUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        currentVersion,
+        updateAvailable: false,
+        error: `Manifest HTTP ${res.status}`,
+      };
+    }
+    const data = await res.json();
+    const latestVersion = String(data?.version || data?.latestVersion || '').trim();
+    const downloadUrl = String(data?.downloadUrl || data?.exeDownloadUrl || '').trim();
+    const notes = String(data?.notes || '').trim().slice(0, 400);
+    if (!latestVersion) {
+      return {
+        ok: false,
+        currentVersion,
+        updateAvailable: false,
+        error: 'Release manifest missing version field.',
+      };
+    }
+    const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+    latestUpdateStatusLabel = updateAvailable
+      ? `Update Available: v${latestVersion}`
+      : `Up to date (v${currentVersion})`;
+    rebuildTrayContextMenu();
+    return {
+      ok: true,
+      currentVersion,
+      latestVersion,
+      updateAvailable,
+      downloadUrl: isSafePublicHttpsUrl(downloadUrl) ? downloadUrl : '',
+      notes,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion,
+      updateAvailable: false,
+      error: err instanceof Error ? err.message : 'Update check failed.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 });
 
 app.whenReady().then(async () => {

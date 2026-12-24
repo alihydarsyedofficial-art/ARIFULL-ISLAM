@@ -112,6 +112,7 @@ data class TubeUiState(
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val isMiniPlayer: Boolean = false,
     val upNextQueue: List<MediaItem> = emptyList(),
+    val pendingDuplicateQueueItem: MediaItem? = null,
     val shuffleOffline: Boolean = false,
     val statusBanner: String? = null,
     val lastDownloadedMedia: MediaItem? = null,
@@ -628,6 +629,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private var directStreamJob: Job? = null
     private var startupWarmupJob: Job? = null
     private var feedPrefetchJob: Job? = null
+    private var upcomingPrewarmJob: Job? = null
     private var wifiBackupJob: Job? = null
     private var lastNewMoviesFetchAtMs: Long = 0L
     private var activeDirectStreamVideoId: String? = null
@@ -673,6 +675,13 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         hydrateCachedExploreFeed()
         hydrateSavedPlaybackPositions()
         hydratePersistedDownloadQueue()
+        // #65 Auto-Restore Last Queue on Launch
+        if (com.example.util.Batch7AudioManager.loadSettings(getApplication()).autoRestoreQueue) {
+            val savedQueue = com.example.util.Batch7AudioManager.loadQueue(getApplication())
+            if (savedQueue.isNotEmpty()) {
+                _uiState.update { it.copy(upNextQueue = savedQueue) }
+            }
+        }
         startBackgroundStartupPrewarm()
         loadExploreFeed()
         startPeriodicUpdateChecks()
@@ -936,12 +945,28 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             delay(250L)
             if (_uiState.value.isDirectStreamLoading) return@launch
             if (mediaApi.isDirectIpBotBlocked() && !mediaApi.hasHealthyCloudRelay()) return@launch
-            val isWifi = runCatching { mediaApi.isUnmeteredWifi(getApplication()) }.getOrDefault(false)
-            val concurrency = if (isWifi) 2 else 1
-            val effectivePrewarmCount = if (isWifi) prewarmHeadCount.coerceIn(1, 4) else prewarmHeadCount.coerceIn(1, 2)
+            val appCtx = getApplication<android.app.Application>()
+            val isWifi = runCatching { mediaApi.isUnmeteredWifi(appCtx) }.getOrDefault(false)
+            val downKbps = runCatching {
+                val cm = appCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                caps?.linkDownstreamBandwidthKbps ?: 0
+            }.getOrDefault(0)
+            val concurrency = if (isWifi || downKbps >= 10_000) 2 else 1
+            val effectiveMaxCount = when {
+                isWifi || downKbps >= 10_000 -> candidates.size
+                downKbps >= 3_000 -> minOf(candidates.size, 4)
+                else -> minOf(candidates.size, 2)
+            }
+            val effectivePrewarmCount = when {
+                isWifi || downKbps >= 10_000 -> prewarmHeadCount.coerceIn(1, 4)
+                downKbps >= 3_000 -> prewarmHeadCount.coerceIn(1, 2)
+                else -> 1
+            }
+            val effectiveCandidates = candidates.take(effectiveMaxCount)
             val sem = kotlinx.coroutines.sync.Semaphore(concurrency)
             kotlinx.coroutines.coroutineScope {
-                candidates.forEachIndexed { idx, candidate ->
+                effectiveCandidates.forEachIndexed { idx, candidate ->
                     launch(Dispatchers.IO) {
                         sem.acquire()
                         try {
@@ -1412,8 +1437,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 isMiniPlayer = if (it.currentMedia != null) true else it.isMiniPlayer
             )
         }
+        val apiSearchQuery = if (isDirectYoutubeId) {
+            rawQuery
+        } else {
+            val parsed = com.example.util.Batch8DiscoveryManager.parseSearchOperators(rawQuery)
+            if (parsed.hasOperators) parsed.apiQuery else rawQuery
+        }
         fetchSearchFeed(
-            query = rawQuery,
+            query = apiSearchQuery,
             sortOption = _uiState.value.searchSort,
             isVoiceQuery = isVoiceQuery,
             voiceAlternatives = voiceAlternatives,
@@ -1930,7 +1961,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrNull()
             if (!paginationTracker.isSessionActive(session.sessionId)) return@launch
             val rawIncoming = pageResult?.items.orEmpty().distinctBy { it.id }
-            val itemsWithDirect = if (isDirectYoutubeId && directVideoId != null) {
+            val itemsWithDirect = if (isDirectYoutubeId) {
                 val matchedDirect = rawIncoming.firstOrNull { it.id == directVideoId }
                     ?: runCatching { mediaApi.fetchVideoById(directVideoId) }.getOrNull()
                     ?: MediaItem(
@@ -1984,7 +2015,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 items
             }
-            val directControlItem = if (!isZoneBrowse && isDirectYoutubeId && directVideoId != null) {
+            val directControlItem = if (!isZoneBrowse && isDirectYoutubeId) {
                 finalFeedItems.firstOrNull { it.id == directVideoId } ?: finalFeedItems.firstOrNull()
             } else null
             _uiState.update {
@@ -2247,6 +2278,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun recordWatchHistory(item: MediaItem) {
+        if (com.example.util.Batch5PrivacyManager.loadSettings(getApplication()).incognitoMode) {
+            return
+        }
         viewModelScope.launch {
             runCatching { watchHistoryDao.recordWatch(WatchHistoryEntity.fromMediaItem(item)) }
         }
@@ -2390,6 +2424,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (launchMedia.source == MediaSource.YOUTUBE) {
                 retryDirectStream(launchMedia, silent = !wasFailedSameMedia, fastStartup = true)
+                prewarmUpcomingVideosAfter(item.id)
             } else if (instantCachedMedia != null) {
                 // Already started in 0ms from background cache — pre-warm next 2 videos!
                 prewarmUpcomingVideosAfter(item.id)
@@ -2405,20 +2440,44 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val feed = state.rawFeed
         val curIdx = feed.indexOfFirst { it.id == activeVideoId }
         val nextFromFeed = if (curIdx >= 0) {
-            feed.drop(curIdx + 1).take(2)
+            feed.drop(curIdx + 1).take(3)
         } else {
-            feed.filter { it.id != activeVideoId }.take(2)
+            feed.filter { it.id != activeVideoId }.take(3)
+        }
+        val appCtx = getApplication<android.app.Application>()
+        val isWifi = runCatching { mediaApi.isUnmeteredWifi(appCtx) }.getOrDefault(false)
+        val downKbps = runCatching {
+            val cm = appCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            caps?.linkDownstreamBandwidthKbps ?: 0
+        }.getOrDefault(0)
+        // Scale background next-video loading across 2G / 3G / 4G / 5G / Wi-Fi
+        val maxTargets = when {
+            isWifi || downKbps >= 10_000 -> 3
+            downKbps >= 3_000 -> 2
+            else -> 1 // 3G and 2G still pre-resolve next 1 video safely
+        }
+        val headPrewarmLimit = when {
+            isWifi || downKbps >= 10_000 -> 2
+            downKbps >= 1_000 -> 1
+            else -> 0 // 2G: URL metadata only (0 heavy head bytes so active video never stalls)
         }
         val targets = (state.upNextQueue.take(2) + nextFromFeed)
             .filter { it.id != activeVideoId && it.source == MediaSource.YOUTUBE && UrlSecurity.isValidYouTubeId(it.id) }
             .distinctBy { it.id }
-            .take(3)
+            .take(maxTargets)
         if (targets.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            delay(1400L)
+        upcomingPrewarmJob?.cancel()
+        upcomingPrewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(if (isWifi || downKbps >= 10_000) 1800L else 2800L)
             if (_uiState.value.currentMedia?.id != activeVideoId) return@launch
+            if (_uiState.value.isDirectStreamLoading) {
+                delay(2400L)
+                if (_uiState.value.currentMedia?.id != activeVideoId || _uiState.value.isDirectStreamLoading) return@launch
+            }
             for ((idx, nextItem) in targets.withIndex()) {
                 if (_uiState.value.currentMedia?.id != activeVideoId) break
+                if (_uiState.value.isDirectStreamLoading) break
                 val snap = _thermalGuard.value
                 val s = safetySettings.value
                 val streams = mediaApi.getCachedStreamFor(nextItem.id)
@@ -2432,7 +2491,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }.getOrNull()
                 if (streams != null && streams.videoCandidates.isNotEmpty()) {
-                    if (idx < 2) {
+                    if (idx < headPrewarmLimit) {
                         runCatching { mediaApi.prewarmVideoStreamHead(nextItem.id, streams) }
                     }
                     _uiState.update { st ->
@@ -2907,7 +2966,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun reportPlaybackProgress(mediaId: String, positionMs: Long, isPlaying: Boolean) {
         val current = _uiState.value.currentMedia
         val knownDurMs = if (current?.id == mediaId && current.durationSec > 0) {
-            current.durationSec.toLong() * 1000L
+            current.durationSec * 1000L
         } else {
             0L
         }
@@ -3884,10 +3943,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     silent &&
                     fastStartup &&
                     lastKnownForegroundPlaying &&
-                    lastKnownPlaybackPositionMs > 2500L &&
                     !safetySettings.value.faceBlurMode.needsFaceDetection
                 ) {
-                    // Video is already smoothly playing in YouTubeWebPlayer; do NOT hijack & reset it mid-playback
+                    // Video is already playing in YouTubeWebPlayer; never tear down & flash black to swap engines
                     _uiState.update {
                         it.copy(
                             isDirectStreamLoading = false,
@@ -3896,6 +3954,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                             mirrorProbeStatus = com.example.data.MirrorProbeStatus()
                         )
                     }
+                    prewarmUpcomingVideosAfter(media.id)
                     return@launch
                 }
 
@@ -3947,24 +4006,87 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addToQueue(item: MediaItem) {
+    fun addToQueue(item: MediaItem, forceAllowDuplicate: Boolean = false) {
+        val guardOn = com.example.util.Batch7AudioManager.loadSettings(getApplication()).duplicateQueueGuard
+        if (!forceAllowDuplicate && guardOn && _uiState.value.upNextQueue.any { it.id == item.id }) {
+            _uiState.update { it.copy(pendingDuplicateQueueItem = item) }
+            return
+        }
+        val nextQueue = _uiState.value.upNextQueue + item
+        persistBatch7QueueIfEnabled(nextQueue)
         _uiState.update {
             it.copy(
-                upNextQueue = it.upNextQueue + item,
+                upNextQueue = nextQueue,
+                pendingDuplicateQueueItem = null,
                 statusBanner = "Added to Up Next: ${item.title}"
             )
         }
     }
 
+    fun confirmDuplicateQueueAdd() {
+        val item = _uiState.value.pendingDuplicateQueueItem ?: return
+        addToQueue(item, forceAllowDuplicate = true)
+    }
+
+    fun dismissDuplicateQueuePrompt() {
+        _uiState.update { it.copy(pendingDuplicateQueueItem = null) }
+    }
+
+    /** #63 Replace queue with real shuffled Liked tracks and start playing first item. */
+    fun shuffleLikedMix(tracks: List<MediaItem>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        val first = shuffled.first()
+        val rest = shuffled.drop(1)
+        persistBatch7QueueIfEnabled(rest)
+        _uiState.update {
+            it.copy(
+                upNextQueue = rest,
+                statusBanner = "Playing shuffled Liked mix (${shuffled.size} tracks)"
+            )
+        }
+        playMedia(first)
+    }
+
     fun removeFromQueue(index: Int) {
         _uiState.update { state ->
             if (index !in state.upNextQueue.indices) state
-            else state.copy(upNextQueue = state.upNextQueue.filterIndexed { i, _ -> i != index })
+            else {
+                val next = state.upNextQueue.filterIndexed { i, _ -> i != index }
+                persistBatch7QueueIfEnabled(next)
+                state.copy(upNextQueue = next)
+            }
         }
     }
 
     fun clearQueue() {
+        persistBatch7QueueIfEnabled(emptyList())
         _uiState.update { it.copy(upNextQueue = emptyList()) }
+    }
+
+    fun replaceQueue(items: List<MediaItem>) {
+        persistBatch7QueueIfEnabled(items)
+        _uiState.update { it.copy(upNextQueue = items) }
+    }
+
+    fun enqueueBatch(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        _uiState.update { state ->
+            val existingIds = state.upNextQueue.map { it.id }.toSet()
+            val added = items.distinctBy { it.id }.filterNot { it.id in existingIds }
+            val next = state.upNextQueue + added
+            persistBatch7QueueIfEnabled(next)
+            state.copy(
+                upNextQueue = next,
+                statusBanner = "Added ${added.size} item(s) to Up Next Queue"
+            )
+        }
+    }
+
+    private fun persistBatch7QueueIfEnabled(items: List<MediaItem>) {
+        if (com.example.util.Batch7AudioManager.loadSettings(getApplication()).autoRestoreQueue) {
+            com.example.util.Batch7AudioManager.saveQueue(getApplication(), items)
+        }
     }
 
     fun toggleShuffleOffline() {
@@ -4169,7 +4291,11 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private fun pumpDownloadQueue() {
         val currentQueue = _uiState.value.downloadQueue
         val activeCount = currentQueue.count { it.status == DownloadTaskStatus.DOWNLOADING }
-        val availableSlots = (maxConcurrentDownloads - activeCount).coerceAtLeast(0)
+        val limit = com.example.util.Batch4Manager
+            .loadSettings(getApplication())
+            .maxConcurrentDownloads
+            .coerceIn(1, 3)
+        val availableSlots = (limit - activeCount).coerceAtLeast(0)
         if (availableSlots <= 0) return
 
         val toStart = currentQueue
@@ -4180,6 +4306,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         for (task in toStart) {
             launchDownloadTask(task)
         }
+    }
+
+    fun refreshDownloadQueueConcurrency() {
+        pumpDownloadQueue()
     }
 
     private fun launchDownloadTask(initialTask: DownloadQueueTask) {
@@ -5337,6 +5467,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         directStreamJob?.cancel()
         startupWarmupJob?.cancel()
         feedPrefetchJob?.cancel()
+        upcomingPrewarmJob?.cancel()
         aiJob?.cancel()
         sleepTimerJob?.cancel()
         dubJob?.cancel()

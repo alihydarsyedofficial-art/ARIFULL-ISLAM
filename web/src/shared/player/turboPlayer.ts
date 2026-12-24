@@ -14,6 +14,133 @@ import {
   resolveWorkerApiUrl,
 } from '../../config/endpoints';
 
+export type WebNetworkTier = 'fast' | 'good' | 'constrained' | 'slow';
+
+export interface WebAdaptiveNetworkProfile {
+  tier: WebNetworkTier;
+  label: string;
+  saveData: boolean;
+  initialBitrateBps: number;
+  startLevel: number;
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  backBufferLength: number;
+  fragLoadingTimeOut: number;
+  streamResolveTimeoutMs: number;
+  headFetchTimeoutMs: number;
+  preloadBytes: number;
+  feedPrefetchCount: number;
+  upcomingPrefetchCount: number;
+  allowForceHd: boolean;
+}
+
+export function resolveWebAdaptiveNetworkProfile(): WebAdaptiveNetworkProfile {
+  const navConn =
+    typeof navigator !== 'undefined'
+      ? (
+          navigator as unknown as {
+            connection?: {
+              effectiveType?: string;
+              downlink?: number;
+              rtt?: number;
+              saveData?: boolean;
+            };
+          }
+        ).connection
+      : undefined;
+  const saveData = Boolean(navConn?.saveData);
+  const eff = String(navConn?.effectiveType || '').toLowerCase();
+  const downlink = Number(navConn?.downlink || 0);
+  const rtt = Number(navConn?.rtt || 0);
+
+  let tier: WebNetworkTier = 'fast';
+  if (saveData || eff === 'slow-2g' || eff === '2g' || (downlink > 0 && downlink < 1)) {
+    tier = 'slow';
+  } else if (eff === '3g' || (downlink > 0 && downlink < 3) || rtt >= 250) {
+    tier = 'constrained';
+  } else if (downlink >= 3 && downlink < 8) {
+    tier = 'good';
+  } else if (eff === '4g' && downlink <= 0) {
+    tier = 'good';
+  }
+
+  switch (tier) {
+    case 'slow':
+      return {
+        tier,
+        label: '2G',
+        saveData,
+        initialBitrateBps: 280_000,
+        startLevel: 0,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
+        backBufferLength: 6,
+        fragLoadingTimeOut: 14_000,
+        streamResolveTimeoutMs: 13_000,
+        headFetchTimeoutMs: 0,
+        preloadBytes: 0,
+        feedPrefetchCount: saveData ? 0 : 1,
+        upcomingPrefetchCount: saveData ? 0 : 1, // URL-only light pre-resolve on 2G
+        allowForceHd: false,
+      };
+    case 'constrained':
+      return {
+        tier,
+        label: '3G',
+        saveData,
+        initialBitrateBps: 550_000,
+        startLevel: 0,
+        maxBufferLength: 18,
+        maxMaxBufferLength: 36,
+        backBufferLength: 8,
+        fragLoadingTimeOut: 11_000,
+        streamResolveTimeoutMs: 10_500,
+        headFetchTimeoutMs: 7_000,
+        preloadBytes: 65_536,
+        feedPrefetchCount: 2,
+        upcomingPrefetchCount: 1,
+        allowForceHd: false,
+      };
+    case 'good':
+      return {
+        tier,
+        label: '4G',
+        saveData,
+        initialBitrateBps: 1_200_000,
+        startLevel: 0,
+        maxBufferLength: 24,
+        maxMaxBufferLength: 48,
+        backBufferLength: 12,
+        fragLoadingTimeOut: 9_000,
+        streamResolveTimeoutMs: 8_000,
+        headFetchTimeoutMs: 5_000,
+        preloadBytes: 131_072,
+        feedPrefetchCount: 4,
+        upcomingPrefetchCount: 2,
+        allowForceHd: true,
+      };
+    case 'fast':
+    default:
+      return {
+        tier: 'fast',
+        label: '5G/WIFI',
+        saveData,
+        initialBitrateBps: 2_800_000,
+        startLevel: -1,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        backBufferLength: 15,
+        fragLoadingTimeOut: 8_000,
+        streamResolveTimeoutMs: 6_500,
+        headFetchTimeoutMs: 3_500,
+        preloadBytes: 262_144,
+        feedPrefetchCount: 6,
+        upcomingPrefetchCount: 2,
+        allowForceHd: true,
+      };
+  }
+}
+
 export const TURBO_HLS_CONFIG: Partial<HlsConfig> = {
   lowLatencyMode: false,
   enableWorker: true,

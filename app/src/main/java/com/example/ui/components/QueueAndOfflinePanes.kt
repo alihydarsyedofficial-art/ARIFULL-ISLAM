@@ -76,6 +76,9 @@ import com.example.data.PlaylistWithItems
 import com.example.data.WatchHistoryEntity
 import com.example.model.DownloadQueueTask
 import com.example.model.MediaItem
+import com.example.util.Batch4Manager
+import com.example.util.Batch4Settings
+import com.example.util.OfflineFolder
 
 private enum class OfflineFilter(val label: String) {
     ALL("All"),
@@ -98,6 +101,8 @@ fun UpNextQueuePane(
     loadingMediaId: String? = null,
     streamStateFeedback: String = "",
     prebufferedVideoIds: Set<String> = emptySet(),
+    topToolsHeader: (@Composable () -> Unit)? = null,
+    hideDefaultQueueRows: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -138,6 +143,12 @@ fun UpNextQueuePane(
             }
         }
 
+        if (topToolsHeader != null) {
+            item(key = "batch9_queue_tools") {
+                topToolsHeader()
+            }
+        }
+
         if (queue.isEmpty()) {
             item(key = "queue_empty") {
                 Surface(
@@ -155,7 +166,7 @@ fun UpNextQueuePane(
                     )
                 }
             }
-        } else {
+        } else if (!hideDefaultQueueRows) {
             itemsIndexed(queue, key = { idx, item -> "q_${item.id}_$idx" }) { index, item ->
                 val isItemLoading = loadingMediaId == item.id
                 val isItemPrebuffered = item.id in prebufferedVideoIds
@@ -398,18 +409,25 @@ fun OfflineLibraryPane(
     onCancelDownload: (String) -> Unit = {},
     onClearCompletedDownloads: () -> Unit = {},
     onPlayCompletedDownload: (MediaItem) -> Unit = {},
+    batch4Settings: Batch4Settings = Batch4Settings(),
+    watchedIds: Set<String> = emptySet(),
+    onUpdateBatch4Settings: (Batch4Settings) -> Unit = {},
+    topToolsHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var filter by remember { mutableStateOf(OfflineFilter.ALL) }
+    var selectedFolder by remember { mutableStateOf<OfflineFolder?>(null) }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val filteredItems = remember(offlineItems, filter) {
-        when (filter) {
+    val filteredItems = remember(offlineItems, filter, selectedFolder) {
+        val byType = when (filter) {
             OfflineFilter.ALL -> offlineItems
             OfflineFilter.VIDEO -> offlineItems.filter { it.mimeType.startsWith("video/") }
             OfflineFilter.AUDIO -> offlineItems.filter { it.mimeType.startsWith("audio/") }
         }
+        val f = selectedFolder
+        if (f == null) byType else byType.filter { Batch4Manager.classifyOfflineFolder(it.title, it.channel) == f }
     }
 
     LaunchedEffect(offlineItems) {
@@ -542,6 +560,8 @@ fun OfflineLibraryPane(
             }
         }
 
+        topToolsHeader?.invoke()
+
         if (downloadQueue.isNotEmpty()) {
             DownloadQueuePanel(
                 queue = downloadQueue,
@@ -640,6 +660,17 @@ fun OfflineLibraryPane(
                 }
             }
         }
+
+        // #36–#41 Network Quality, Data Meter, Download Limiter, Storage Manager, Offline Folders & Clip Trimmer
+        Batch4StorageSection(
+            settings = batch4Settings,
+            offlineItems = offlineItems,
+            watchedIds = watchedIds,
+            selectedFolder = selectedFolder,
+            onSelectFolder = { selectedFolder = it },
+            onUpdateSettings = onUpdateBatch4Settings,
+            onDeleteWatchedOffline = onDeleteMultipleOffline
+        )
 
         // All / Video / Audio Filter Chips + Play All (FlowRow wraps cleanly on compact 320-360dp phones)
         FlowRow(

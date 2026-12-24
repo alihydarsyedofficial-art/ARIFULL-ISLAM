@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
@@ -31,8 +35,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +62,9 @@ fun DeviceHealthAuditCard(
     onFixIssues: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var copiedReportFeedback by remember { mutableStateOf(false) }
+
     LaunchedEffect(report == null) {
         if (report == null) {
             onRunAudit()
@@ -295,6 +307,52 @@ fun DeviceHealthAuditCard(
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val warns = report?.checks?.filter { it.status == AuditCheckStatus.WARN }.orEmpty()
+                        val sb = StringBuilder()
+                        sb.appendLine("TRICK A4IF TUBE — ডিভাইস হেলথ ডায়াগনস্টিক রিপোর্ট")
+                        sb.appendLine("নেটওয়ার্ক: ${report?.networkTransportLabel.orEmpty()} | ফ্রি স্টোরেজ: ${"%.1f".format(report?.freeStorageGb ?: 0.0)} GB")
+                        sb.appendLine("অবশিষ্ট সমস্যা (${warns.size}টি):")
+                        warns.forEachIndexed { i, check ->
+                            val hint = when (check.id) {
+                                "network_security" -> "Wi-Fi বা মোবাইল ডেটা চালু করুন এবং ইন্টারনেট যাচাই করুন।"
+                                "device_lock" -> "Android Settings -> Security -> Screen lock চালু করুন।"
+                                "storage_health" -> "ফোনের স্টোরেজ থেকে অপ্রয়োজনীয় ফাইল ডিলিট করুন।"
+                                "thermal_health" -> "ডিভাইস কিছুটা ঠান্ডা হতে দিন।"
+                                "ram_health" -> "ব্যাকগ্রাউন্ডের ভারী অ্যাপগুলো বন্ধ করুন।"
+                                "os_patch" -> "Android সিস্টেম আপডেট চেক করুন।"
+                                "apk_integrity" -> "অফিসিয়াল APK পুনরায় ইনস্টল করুন।"
+                                "debugger_check" -> "USB debugging বন্ধ করুন।"
+                                else -> "সংশ্লিষ্ট সেটিংস/মডিউল (${check.category}) চেক করুন।"
+                            }
+                            sb.appendLine("${i + 1}. [${check.category}] ${check.title}")
+                            sb.appendLine("   বিবরণ: ${check.detail}")
+                            sb.appendLine("   করণীয়: $hint")
+                        }
+                        if (!fixFeedback.isNullOrBlank()) {
+                            sb.appendLine("সর্বশেষ Fix ফলাফল: $fixFeedback")
+                        }
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cb?.setPrimaryClip(ClipData.newPlainText("TRICK A4IF Health Report", sb.toString()))
+                        copiedReportFeedback = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_device_audit_report_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = "Copy diagnostic report",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (copiedReportFeedback) "বাংলা রিপোর্ট কপি হয়েছে!" else "সমস্যার বাংলা রিপোর্ট কপি করুন",
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
             } else {
                 Button(

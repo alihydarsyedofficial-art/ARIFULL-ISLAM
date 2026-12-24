@@ -177,7 +177,9 @@ fun SlideDrawerContent(
     onSortChange: (SearchSortOption) -> Unit = {},
     onResetFilters: () -> Unit = {},
     onOpenHiddenController: () -> Unit = {},
-    onOpenFullScreenAi: () -> Unit = {}
+    onOpenFullScreenAi: () -> Unit = {},
+    feedToolsSlot: (@Composable () -> Unit)? = null,
+    batch5Slot: (@Composable () -> Unit)? = null
 ) {
     var activeTab by remember { mutableStateOf(DrawerTab.ZONES) }
     var secretTapCount by remember { mutableStateOf(0) }
@@ -428,7 +430,8 @@ fun SlideDrawerContent(
                             isDeviceHealthFixing = isDeviceHealthFixing,
                             deviceHealthFixFeedback = deviceHealthFixFeedback,
                             onRunDeviceHealthAudit = onRunDeviceHealthAudit,
-                            onFixDeviceHealthIssues = onFixDeviceHealthIssues
+                            onFixDeviceHealthIssues = onFixDeviceHealthIssues,
+                            feedToolsSlot = feedToolsSlot
                         )
 
                         DrawerTab.PLAYBACK -> PlaybackControlPanelTab(
@@ -445,7 +448,8 @@ fun SlideDrawerContent(
                         DrawerTab.DOWNLOADS -> DownloadsControlPanelTab(
                             safety = safety,
                             onUpdateSafety = onUpdateSafety,
-                            onTogglePriorityChannel = onTogglePriorityChannel
+                            onTogglePriorityChannel = onTogglePriorityChannel,
+                            batch5Slot = batch5Slot
                         )
 
                         DrawerTab.SUPPORT -> SupportFeedbackDrawerTab(
@@ -1170,10 +1174,12 @@ private fun SafetyControlsDrawerTab(
     isDeviceHealthFixing: Boolean = false,
     deviceHealthFixFeedback: String? = null,
     onRunDeviceHealthAudit: () -> Unit = {},
-    onFixDeviceHealthIssues: () -> Unit = {}
+    onFixDeviceHealthIssues: () -> Unit = {},
+    feedToolsSlot: (@Composable () -> Unit)? = null
 ) {
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+    var feedToolsExpanded by remember { mutableStateOf(false) }
 
     val filtersAndRegionCard: @Composable () -> Unit = {
         ControlPanelSectionCard(
@@ -1341,6 +1347,35 @@ private fun SafetyControlsDrawerTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         filtersAndRegionCard()
+                        if (feedToolsSlot != null) {
+                            ControlPanelSectionCard(
+                                title = "Feed & Discovery Tools",
+                                icon = Icons.Filled.Tune,
+                                trailing = {
+                                    TextButton(
+                                        onClick = { feedToolsExpanded = !feedToolsExpanded },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("drawer_toggle_feed_tools_btn")
+                                    ) {
+                                        Text(
+                                            text = if (feedToolsExpanded) "Hide" else "Open",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            ) {
+                                if (feedToolsExpanded) {
+                                    feedToolsSlot()
+                                } else {
+                                    Text(
+                                        text = "Pinned channels, topics, Surprise Me, upload date, duration range, moods, dedupe, continue watching, series & blocklist.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                         parentalPinCard()
                     }
                     Column(
@@ -1348,12 +1383,55 @@ private fun SafetyControlsDrawerTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         safetyShieldsCard()
+                        DeviceHealthAuditCard(
+                            report = deviceHealthAudit,
+                            onRunAudit = onRunDeviceHealthAudit,
+                            isFixing = isDeviceHealthFixing,
+                            fixFeedback = deviceHealthFixFeedback,
+                            onFixIssues = onFixDeviceHealthIssues
+                        )
                     }
                 }
             } else {
                 filtersAndRegionCard()
+                if (feedToolsSlot != null) {
+                    ControlPanelSectionCard(
+                        title = "Feed & Discovery Tools",
+                        icon = Icons.Filled.Tune,
+                        trailing = {
+                            TextButton(
+                                onClick = { feedToolsExpanded = !feedToolsExpanded },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("drawer_toggle_feed_tools_btn")
+                            ) {
+                                Text(
+                                    text = if (feedToolsExpanded) "Hide" else "Open",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    ) {
+                        if (feedToolsExpanded) {
+                            feedToolsSlot()
+                        } else {
+                            Text(
+                                text = "Pinned channels, topics, Surprise Me, upload date, duration range, moods, dedupe, continue watching, series & blocklist.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 safetyShieldsCard()
                 parentalPinCard()
+                DeviceHealthAuditCard(
+                    report = deviceHealthAudit,
+                    onRunAudit = onRunDeviceHealthAudit,
+                    isFixing = isDeviceHealthFixing,
+                    fixFeedback = deviceHealthFixFeedback,
+                    onFixIssues = onFixDeviceHealthIssues
+                )
             }
 
             Spacer(Modifier.height(24.dp))
@@ -1679,7 +1757,8 @@ private fun PlaybackControlPanelTab(
 private fun DownloadsControlPanelTab(
     safety: SafetySettings,
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
-    onTogglePriorityChannel: (String) -> Unit
+    onTogglePriorityChannel: (String) -> Unit,
+    batch5Slot: (@Composable () -> Unit)? = null
 ) {
     val qualityAndDestCard: @Composable () -> Unit = {
         ControlPanelSectionCard(
@@ -1781,6 +1860,10 @@ private fun DownloadsControlPanelTab(
             } else {
                 qualityAndDestCard()
                 priorityChannelsCard()
+            }
+
+            if (batch5Slot != null) {
+                batch5Slot()
             }
 
             Spacer(Modifier.height(24.dp))

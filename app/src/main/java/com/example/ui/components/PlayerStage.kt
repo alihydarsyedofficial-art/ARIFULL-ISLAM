@@ -2,21 +2,28 @@ package com.example.ui.components
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.provider.Settings
 import android.widget.Toast
 import android.media.PlaybackParams
+import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.NoiseSuppressor
+import android.media.audiofx.PresetReverb
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.net.Uri
 import android.os.Build
@@ -81,6 +88,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -145,6 +153,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -192,6 +201,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaApiClient
@@ -220,11 +231,31 @@ import com.example.service.PrewarmedVideoHeadEntry
 import com.example.firebase.CloudUserSyncRepository
 import com.example.security.PinBiometricLockHelper
 import com.example.util.AppStrings
+import com.example.util.Batch1AspectMode
+import com.example.util.Batch1PlayerSettings
+import com.example.util.Batch1PlayerStore
+import com.example.util.Batch2AudioSettings
+import com.example.util.Batch2AudioStore
+import com.example.util.Batch3PlayerSettings
+import com.example.util.Batch3StudioStore
+import com.example.util.AbClipBookmark
+import com.example.util.Batch6PlayerManager
+import com.example.util.Batch6PlayerSettings
+import com.example.util.Batch7AudioManager
+import com.example.util.Batch7AudioSettings
+import com.example.util.CustomEqPreset
+import com.example.util.TrackTrim
+import com.example.util.VideoChapter
+import com.example.util.VideoChaptersParser
+import com.example.util.SubtitleVerticalPos
 import com.example.util.DetectedGender
 import com.example.util.FaceGenderBlurEngine
 import com.example.util.FaceScanResult
 import com.example.util.NetworkDataSaver
+import com.example.util.RepeatEndAction
+import com.example.util.TimestampBookmark
 import com.example.util.VideoDubbingSpeaker
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -298,6 +329,8 @@ fun PlayerStage(
     onSetSleepTimerMinutes: (Int) -> Unit = {},
     onSetSleepTimerEndOfVideo: (Boolean) -> Unit = {},
     onExtendSleepTimer: (Int) -> Unit = {},
+    onPlayLocalMedia: ((MediaItem) -> Unit)? = null,
+    onShuffleLikedMix: ((List<MediaItem>) -> Unit)? = null,
     isInPipMode: Boolean = false,
     isMiniPlayer: Boolean = false,
     isFullscreenLandscape: Boolean = false,
@@ -441,6 +474,253 @@ fun PlayerStage(
     var seekCommand by remember(currentMedia.id, currentMedia.source) {
         mutableStateOf<Pair<Long, Int>?>(null)
     }
+    var seekMsCommand by remember(currentMedia.id, currentMedia.source) {
+        mutableStateOf<Pair<Long, Long>?>(null)
+    }
+    var batch1Settings by remember {
+        mutableStateOf(Batch1PlayerStore.loadSettings(context))
+    }
+    var batch2Settings by remember {
+        mutableStateOf(Batch2AudioStore.loadSettings(context))
+    }
+    var batch6Settings by remember {
+        mutableStateOf(Batch6PlayerManager.loadSettings(context))
+    }
+    var batch7Settings by remember {
+        mutableStateOf(Batch7AudioManager.loadSettings(context))
+    }
+    var isCurrentLiked by remember(currentMedia.id) {
+        mutableStateOf(Batch7AudioManager.isTrackLiked(context, currentMedia.id))
+    }
+    var likedTracksCount by remember(currentMedia.id) {
+        mutableIntStateOf(Batch7AudioManager.loadLikedTracks(context).size)
+    }
+    var customEqPresets by remember {
+        mutableStateOf(Batch7AudioManager.loadCustomEqPresets(context))
+    }
+    var lyricsNote by remember(currentMedia.id) {
+        mutableStateOf(Batch7AudioManager.loadLyricsNote(context, currentMedia.id))
+    }
+    var savedChannelSpeed by remember(currentMedia.channel) {
+        mutableStateOf(Batch7AudioManager.getSavedSpeedForChannel(context, currentMedia.channel))
+    }
+    fun updateBatch7Settings(next: Batch7AudioSettings) {
+        batch7Settings = Batch7AudioManager.saveSettings(context, next)
+    }
+    var batch6SpeedOverride by remember(safety.playbackSpeed) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(currentMedia.channel, batch7Settings.perChannelSpeedMemory) {
+        val chSpd = Batch7AudioManager.getSavedSpeedForChannel(context, currentMedia.channel)
+        savedChannelSpeed = chSpd
+        if (batch7Settings.perChannelSpeedMemory && chSpd != null) {
+            batch6SpeedOverride = chSpd
+        }
+    }
+    var isHold2xActive by remember { mutableStateOf(false) }
+    var batch6VolumeOverridePct by remember { mutableStateOf<Int?>(null) }
+    var trackTrim by remember(currentMedia.id) {
+        mutableStateOf(Batch6PlayerManager.loadTrackTrim(context, currentMedia.id))
+    }
+    var appliedIntroTrim by remember(currentMedia.id) { mutableStateOf(false) }
+    var appliedOutroTrim by remember(currentMedia.id) { mutableStateOf(false) }
+    var chaptersText by remember(currentMedia.id) {
+        mutableStateOf(Batch6PlayerManager.loadChaptersText(context, currentMedia.id))
+    }
+    val videoChapters = remember(chaptersText) { VideoChaptersParser.parse(chaptersText) }
+    var abClips by remember(currentMedia.id) {
+        mutableStateOf(Batch6PlayerManager.loadAbClips(context, currentMedia.id))
+    }
+    var ambientColorArgb by remember(currentMedia.id) { mutableStateOf<Int?>(null) }
+    var showDrivingMode by remember { mutableStateOf(false) }
+    val effectivePlaybackSpeed = when {
+        isHold2xActive -> 2.0f
+        batch2Settings.slowedReverb -> 0.85f
+        else -> batch6SpeedOverride ?: safety.playbackSpeed
+    }
+    fun updateBatch2Settings(next: Batch2AudioSettings) {
+        batch2Settings = next
+        Batch2AudioStore.saveSettings(context, next)
+    }
+    fun updateBatch6Settings(next: Batch6PlayerSettings) {
+        val saved = Batch6PlayerManager.saveSettings(context, next)
+        batch6Settings = saved
+    }
+    LaunchedEffect(batch6Settings.rotationLock, isFullscreenLandscape) {
+        Batch6PlayerManager.applyRotationLock(
+            activity = context as? Activity,
+            lock = batch6Settings.rotationLock,
+            fullscreenOverride = isFullscreenLandscape
+        )
+    }
+    LaunchedEffect(batch6Settings.ambientGlowEnabled, currentMedia.id, currentMedia.thumbnailUrl) {
+        if (!batch6Settings.ambientGlowEnabled) {
+            ambientColorArgb = null
+            return@LaunchedEffect
+        }
+        ambientColorArgb = Batch6PlayerManager.sampleAmbientColorArgb(currentMedia.thumbnailUrl)
+    }
+    var batch3Settings by remember {
+        mutableStateOf(Batch3StudioStore.loadPlayerSettings(context))
+    }
+    fun updateBatch3Settings(next: Batch3PlayerSettings) {
+        batch3Settings = next
+        Batch3StudioStore.savePlayerSettings(context, next)
+    }
+    var subtitleExportFeedback by remember(currentMedia.id) { mutableStateOf<String?>(null) }
+    var pendingSubtitleExport by remember(currentMedia.id) { mutableStateOf<Pair<Long, String>?>(null) }
+    LaunchedEffect(pendingSubtitleExport) {
+        val req = pendingSubtitleExport ?: return@LaunchedEffect
+        val format = req.second
+        val cuesSnapshot = autoDubState.cues
+        val titleSnapshot = currentMedia.title
+        val bilingualSnapshot = safety.bilingualCaptions
+        val res = withContext(Dispatchers.IO) {
+            Batch3StudioStore.exportSubtitlesToDownloads(
+                context = context,
+                videoTitle = titleSnapshot,
+                cues = cuesSnapshot,
+                format = format,
+                bilingual = bilingualSnapshot
+            )
+        }
+        subtitleExportFeedback = res.fold(
+            onSuccess = { it },
+            onFailure = { it.message ?: "Subtitle export failed." }
+        )
+    }
+    LaunchedEffect(subtitleExportFeedback) {
+        if (subtitleExportFeedback != null) {
+            delay(4000L)
+            subtitleExportFeedback = null
+        }
+    }
+    val continueWatchingBucket = currentPlaybackSec / 5
+    LaunchedEffect(currentMedia.id, continueWatchingBucket) {
+        if (currentPlaybackSec >= 10) {
+            val durSec = currentMedia.durationSec.toInt().coerceAtLeast(0)
+            val snapshotMedia = currentMedia
+            val snapshotPos = currentPlaybackSec
+            withContext(Dispatchers.IO) {
+                if (!com.example.util.Batch5PrivacyManager.loadSettings(context).incognitoMode) {
+                    Batch3StudioStore.recordContinueWatching(
+                        context = context,
+                        media = snapshotMedia,
+                        positionSec = snapshotPos,
+                        durationSec = durSec
+                    )
+                }
+            }
+        }
+    }
+    var allBookmarks by remember {
+        mutableStateOf(Batch1PlayerStore.loadBookmarks(context))
+    }
+    val currentVideoBookmarks = remember(allBookmarks, currentMedia.id) {
+        allBookmarks.filter { it.videoId == currentMedia.id }.sortedBy { it.timeSec }
+    }
+    var touchLocked by remember(currentMedia.id) { mutableStateOf(false) }
+    var isUnlockPressing by remember(currentMedia.id) { mutableStateOf(false) }
+    var holdUnlockProgress by remember(currentMedia.id) { mutableFloatStateOf(0f) }
+    var repeatCompletedCount by remember(currentMedia.id, currentMedia.source) { mutableIntStateOf(0) }
+    var autoplayCountdownSec by remember(currentMedia.id, currentMedia.source) { mutableStateOf<Int?>(null) }
+    var activeSurfaceHostView by remember(currentMedia.id, currentMedia.source) { mutableStateOf<View?>(null) }
+    var snapshotFeedback by remember(currentMedia.id) { mutableStateOf<String?>(null) }
+    var isCapturingSnapshot by remember(currentMedia.id) { mutableStateOf(false) }
+    var stagePinchZoomScale by remember(currentMedia.id, currentMedia.source) { mutableFloatStateOf(1f) }
+    var stageGestureHud by remember(currentMedia.id, currentMedia.source) { mutableStateOf<String?>(null) }
+    var stageBrightnessLevel by remember {
+        val initB = runCatching {
+            (context as? Activity)?.window?.attributes?.screenBrightness?.takeIf { it in 0.05f..1f } ?: 0.55f
+        }.getOrDefault(0.55f)
+        mutableFloatStateOf(initB)
+    }
+
+    LaunchedEffect(batch1Settings.repeatTargetCount) {
+        repeatCompletedCount = 0
+    }
+
+    LaunchedEffect(autoplayCountdownSec) {
+        val sec = autoplayCountdownSec ?: return@LaunchedEffect
+        if (sec <= 0) {
+            autoplayCountdownSec = null
+            onNext()
+        } else {
+            delay(1000L)
+            if (autoplayCountdownSec == sec) {
+                autoplayCountdownSec = sec - 1
+            }
+        }
+    }
+
+    LaunchedEffect(isUnlockPressing, touchLocked) {
+        if (!touchLocked || !isUnlockPressing) {
+            holdUnlockProgress = 0f
+            return@LaunchedEffect
+        }
+        val stepCount = 13
+        val stepDelayMs = 50L
+        for (i in 1..stepCount) {
+            holdUnlockProgress = i.toFloat() / stepCount.toFloat()
+            delay(stepDelayMs)
+            if (!isUnlockPressing) {
+                holdUnlockProgress = 0f
+                return@LaunchedEffect
+            }
+        }
+        touchLocked = false
+        isUnlockPressing = false
+        holdUnlockProgress = 0f
+        playerHudFeedback = System.nanoTime() to "Unlocked"
+    }
+
+    LaunchedEffect(stageGestureHud) {
+        if (stageGestureHud != null) {
+            delay(950L)
+            stageGestureHud = null
+        }
+    }
+
+    LaunchedEffect(snapshotFeedback) {
+        if (snapshotFeedback != null) {
+            delay(3200L)
+            snapshotFeedback = null
+        }
+    }
+
+    fun updateBatch1Settings(next: Batch1PlayerSettings) {
+        batch1Settings = next
+        Batch1PlayerStore.saveSettings(context, next)
+    }
+
+    fun triggerStepSeekMs(deltaMs: Long) {
+        if (playbackMode == PlaybackMode.MP3) {
+            val targetMs = (backgroundPlayback.positionMs + deltaMs).coerceAtLeast(0L)
+            BackgroundAudioController.seekTo(context, targetMs)
+            currentPlaybackSec = (targetMs / 1000L).toInt()
+        } else if (currentMedia.source == MediaSource.DIRECT_STREAM) {
+            val baseMs = (currentPlaybackSec.toLong() * 1000L).coerceAtLeast(0L)
+            val targetMs = (baseMs + deltaMs).coerceAtLeast(0L)
+            seekMsCommand = System.nanoTime() to targetMs
+            currentPlaybackSec = (targetMs / 1000L).toInt()
+        } else {
+            // YouTube WebView iframe API exposes integer-second seekTo
+            val deltaSec = if (kotlin.math.abs(deltaMs) < 1000L) {
+                if (deltaMs > 0) 1 else -1
+            } else {
+                (deltaMs / 1000L).toInt()
+            }
+            val targetSec = (currentPlaybackSec + deltaSec).coerceAtLeast(0)
+            currentPlaybackSec = targetSec
+            seekCommand = System.nanoTime() to targetSec
+        }
+        val label = when {
+            deltaMs == 1000L -> "+1s"
+            deltaMs == -1000L -> "-1s"
+            deltaMs > 0L -> "+1f"
+            else -> "-1f"
+        }
+        playerHudFeedback = System.nanoTime() to label
+    }
+
     var vocalFilterActive by remember(safety.islamicMode) {
         mutableStateOf(safety.islamicMode)
     }
@@ -461,6 +741,109 @@ fun PlayerStage(
     }
     var nativePlayPauseToggleTick by remember(currentMedia.id, currentMedia.source) {
         mutableStateOf(0L)
+    }
+
+    // Batch 2 (#16): Real headphone disconnect (ACTION_AUDIO_BECOMING_NOISY) & incoming call AudioFocus pause/auto-resume
+    val latestIsPlayingForFocus by rememberUpdatedState(isVideoPlaying)
+    val latestMediaSourceForFocus by rememberUpdatedState(currentMedia.source)
+    val latestPlaybackModeForFocus by rememberUpdatedState(playbackMode)
+    DisposableEffect(context) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        var resumeAfterTransientLoss = false
+
+        fun pauseVideoFromSystem() {
+            if (latestPlaybackModeForFocus != PlaybackMode.MP4) return
+            if (latestMediaSourceForFocus == MediaSource.YOUTUBE) {
+                webPauseCommand = System.nanoTime() to true
+                isVideoPlaying = false
+            } else if (latestIsPlayingForFocus) {
+                nativePlayPauseToggleTick += 1L
+                isVideoPlaying = false
+            }
+        }
+
+        fun resumeVideoFromSystem() {
+            if (latestPlaybackModeForFocus != PlaybackMode.MP4) return
+            if (latestMediaSourceForFocus == MediaSource.YOUTUBE) {
+                webPauseCommand = System.nanoTime() to false
+                isVideoPlaying = true
+            } else if (!latestIsPlayingForFocus) {
+                nativePlayPauseToggleTick += 1L
+                isVideoPlaying = true
+            }
+        }
+
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && latestIsPlayingForFocus) {
+                    resumeAfterTransientLoss = false
+                    pauseVideoFromSystem()
+                }
+            }
+        }
+
+        val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    resumeAfterTransientLoss = false
+                    if (latestIsPlayingForFocus) pauseVideoFromSystem()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (latestIsPlayingForFocus) {
+                        resumeAfterTransientLoss = true
+                        pauseVideoFromSystem()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    if (resumeAfterTransientLoss) {
+                        resumeAfterTransientLoss = false
+                        resumeVideoFromSystem()
+                    }
+                }
+            }
+        }
+
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+
+        val focusReq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && am != null) {
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+                .also { runCatching { am.requestAudioFocus(it) } }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                am?.requestAudioFocus(
+                    focusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+            null
+        }
+
+        onDispose {
+            runCatching { context.unregisterReceiver(noisyReceiver) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReq != null && am != null) {
+                runCatching { am.abandonAudioFocusRequest(focusReq) }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { am?.abandonAudioFocus(focusListener) }
+            }
+        }
     }
 
     val latestSafetyState by rememberUpdatedState(safety)
@@ -547,8 +930,8 @@ fun PlayerStage(
             currentMedia.source == MediaSource.YOUTUBE &&
             embedError == null
         ) {
-            // Brief settle grace prevents transient embed/fallback handoff from flashing an error overlay
-            delay(1200L)
+            // Settle grace prevents transient embed/fallback handoff from flashing an error overlay prematurely
+            delay(3500L)
             if (
                 !isDirectStreamLoading &&
                 directStreamFailed &&
@@ -591,7 +974,7 @@ fun PlayerStage(
         ) {
             return@LaunchedEffect
         }
-        delay(5000L)
+        delay(9000L)
         if (
             !isVideoPlaying &&
             !hasEverStartedPlaying &&
@@ -601,7 +984,7 @@ fun PlayerStage(
         ) {
             if (!directStreamFailed) {
                 onSilentRetryStream(currentMedia.copy(startPositionMs = currentPlaybackSec * 1000L))
-                delay(4000L)
+                delay(6500L)
                 if (!isVideoPlaying && !hasEverStartedPlaying && !isDirectStreamLoading && currentMedia.source == MediaSource.YOUTUBE && embedError == null) {
                     hasIframeError = true
                     embedError = "Unable to load this video right now."
@@ -647,9 +1030,10 @@ fun PlayerStage(
         else -> 78
     }
 
-    LaunchedEffect(showOnVideoControls, isVideoPlaying, onVideoControlsInteractionTick) {
-        if (showOnVideoControls && isVideoPlaying) {
-            delay(3000L)
+    LaunchedEffect(showOnVideoControls, isVideoPlaying, onVideoControlsInteractionTick, batch3Settings.autoHideDelaySec) {
+        val delaySec = batch3Settings.autoHideDelaySec
+        if (showOnVideoControls && isVideoPlaying && delaySec > 0) {
+            delay(delaySec * 1000L)
             showOnVideoControls = false
         }
     }
@@ -697,10 +1081,65 @@ fun PlayerStage(
         safety.abLoopA != null && safety.abLoopB != null && safety.abLoopB > safety.abLoopA
 
     var isVideoEndedOverlay by remember(currentMedia.id, currentMedia.source) { mutableStateOf(false) }
-    val latestAudioVolumePercent by rememberUpdatedState(audioVolumePercent)
+    val baseVolForFade = batch6VolumeOverridePct ?: audioVolumePercent
+    val sleepFadeMult = Batch7AudioManager.computeSleepFadeMultiplier(
+        enabled = batch7Settings.sleepFadeOutEnabled,
+        remainingSec = sleepTimerRemainingSec
+    )
+    val latestAudioVolumePercent by rememberUpdatedState(
+        (baseVolForFade * sleepFadeMult).toInt().coerceIn(0, 100)
+    )
+    LaunchedEffect(currentPlaybackSec, isVideoPlaying, trackTrim, playbackMode) {
+        if (playbackMode != PlaybackMode.MP4 || !isVideoPlaying) return@LaunchedEffect
+        val durSec = currentMedia.durationSec.toInt().coerceAtLeast(0)
+        if (trackTrim.introSec > 0 && !appliedIntroTrim && currentPlaybackSec < trackTrim.introSec) {
+            appliedIntroTrim = true
+            currentPlaybackSec = trackTrim.introSec
+            seekCommand = System.nanoTime() to trackTrim.introSec
+            seekMsCommand = System.nanoTime() to (trackTrim.introSec * 1000L)
+            playerHudFeedback = System.nanoTime() to "Skipped intro (${VideoChapter.formatTimestamp(trackTrim.introSec)})"
+        } else if (
+            trackTrim.outroSec > 0 &&
+            !appliedOutroTrim &&
+            durSec > trackTrim.introSec + trackTrim.outroSec + 2 &&
+            currentPlaybackSec >= durSec - trackTrim.outroSec
+        ) {
+            appliedOutroTrim = true
+            onVideoEnded()
+        }
+    }
     val latestOnVideoEnded by rememberUpdatedState<() -> Unit> {
-        isVideoEndedOverlay = true
-        onVideoEnded()
+        val nextCompleted = repeatCompletedCount + 1
+        when (Batch1PlayerStore.resolveEndedRepeatAction(nextCompleted, batch1Settings.repeatTargetCount)) {
+            RepeatEndAction.REPEAT -> {
+                repeatCompletedCount = nextCompleted
+                isVideoEndedOverlay = false
+                autoplayCountdownSec = null
+                currentPlaybackSec = 0
+                seekCommand = System.nanoTime() to 0
+                seekMsCommand = System.nanoTime() to 0L
+                webPauseCommand = System.nanoTime() to false
+                playerHudFeedback = System.nanoTime() to (
+                    if (batch1Settings.repeatTargetCount == 0) "Looping ∞"
+                    else "Repeat $nextCompleted/${batch1Settings.repeatTargetCount}"
+                )
+            }
+            RepeatEndAction.STOP -> {
+                repeatCompletedCount = batch1Settings.repeatTargetCount
+                autoplayCountdownSec = null
+                isVideoEndedOverlay = true
+            }
+            RepeatEndAction.NEXT -> {
+                repeatCompletedCount = 0
+                if (batch1Settings.autoplayCountdownEnabled) {
+                    isVideoEndedOverlay = false
+                    autoplayCountdownSec = 5
+                } else {
+                    isVideoEndedOverlay = true
+                    onVideoEnded()
+                }
+            }
+        }
     }
     val latestOnSilentRetryStream by rememberUpdatedState(onSilentRetryStream)
     val latestOnSwitchPlaybackMode by rememberUpdatedState(onSwitchPlaybackMode)
@@ -722,7 +1161,7 @@ fun PlayerStage(
                         val allowWebViewFallback =
                             WebViewRuntimeGuard.canSafelyUseWebView() && !rendererCrashTripped
                         var showInitialDirectShield by remember(currentMedia.id, webReloadNonce) {
-                            mutableStateOf(!latestDirectStreamFailed || latestIsDirectStreamLoading || !allowWebViewFallback)
+                            mutableStateOf(!allowWebViewFallback)
                         }
                         LaunchedEffect(
                             currentMedia.id,
@@ -749,16 +1188,7 @@ fun PlayerStage(
                                         showInitialDirectShield = true
                                     }
                                 }
-                                latestIsDirectStreamLoading -> {
-                                    showInitialDirectShield = true
-                                    delay(4500L)
-                                    showInitialDirectShield = false
-                                }
-                                latestDirectStreamFailed -> showInitialDirectShield = false
-                                else -> {
-                                    delay(900L)
-                                    showInitialDirectShield = false
-                                }
+                                else -> showInitialDirectShield = false
                             }
                         }
                         if (
@@ -812,76 +1242,104 @@ fun PlayerStage(
                                 }
                             }
                         } else if (allowWebViewFallback && embedError == null) {
-                            if (!isVideoPlaying && currentMedia.thumbnailUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = currentMedia.thumbnailUrl,
-                                    contentDescription = currentMedia.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                    alpha = 0.45f
-                                )
+                            var webPosterDismissed by remember(currentMedia.id, webReloadNonce) {
+                                mutableStateOf(false)
                             }
-                            YouTubeWebPlayer(
-                                videoId = currentMedia.id,
-                                reloadNonce = webReloadNonce,
-                                safety = latestSafetyState,
-                                audioVolumePercent = latestAudioVolumePercent,
-                                seekCommand = seekCommand,
-                                isPausedCommand = webPauseCommand,
-                                startPositionSec = (currentMedia.startPositionMs / 1000L).toInt().coerceAtLeast(0),
-                                forceSoftwareLayer = !WebViewRuntimeGuard.hasHardwareRenderNode,
-                                onTimeUpdate = { sec -> currentPlaybackSec = sec },
-                                onPlayStateChanged = { playing ->
-                                    isVideoPlaying = playing
-                                    if (playing) {
-                                        showInitialDirectShield = false
-                                        hasIframeError = false
-                                        embedError = null
-                                    }
-                                },
-                                onVideoDimensions = { vw, vh ->
-                                    if (vw > 0 && vh > 0) {
-                                        videoAspectRatio = vw.toFloat() / vh.toFloat()
-                                    }
-                                },
-                                onEnded = latestOnVideoEnded,
-                                onRendererGone = {
-                                    userRequestedSafeWebPlayer = false
-                                    rendererCrashTripped = true
-                                    if (!autoFallbackTriggered) {
-                                        autoFallbackTriggered = true
-                                        embedError = null
-                                        latestOnSilentRetryStream(
-                                            currentMedia.copy(
-                                                startPositionMs = currentPlaybackSec * 1000L
+                            LaunchedEffect(currentMedia.id, webReloadNonce, isVideoPlaying) {
+                                if (isVideoPlaying) {
+                                    webPosterDismissed = true
+                                } else {
+                                    delay(7000L)
+                                    webPosterDismissed = true
+                                }
+                            }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                YouTubeWebPlayer(
+                                    videoId = currentMedia.id,
+                                    reloadNonce = webReloadNonce,
+                                    safety = latestSafetyState.copy(playbackSpeed = effectivePlaybackSpeed),
+                                    audioVolumePercent = latestAudioVolumePercent,
+                                    seekCommand = seekCommand,
+                                    isPausedCommand = webPauseCommand,
+                                    startPositionSec = (currentMedia.startPositionMs / 1000L).toInt().coerceAtLeast(0),
+                                    forceSoftwareLayer = !WebViewRuntimeGuard.hasHardwareRenderNode,
+                                    onTimeUpdate = { sec -> currentPlaybackSec = sec },
+                                    onPlayStateChanged = { playing ->
+                                        isVideoPlaying = playing
+                                        if (playing) {
+                                            showInitialDirectShield = false
+                                            webPosterDismissed = true
+                                            hasIframeError = false
+                                            embedError = null
+                                        }
+                                    },
+                                    onVideoDimensions = { vw, vh ->
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                        }
+                                    },
+                                    onEnded = latestOnVideoEnded,
+                                    onRendererGone = {
+                                        userRequestedSafeWebPlayer = false
+                                        rendererCrashTripped = true
+                                        if (!autoFallbackTriggered) {
+                                            autoFallbackTriggered = true
+                                            embedError = null
+                                            latestOnSilentRetryStream(
+                                                currentMedia.copy(
+                                                    startPositionMs = currentPlaybackSec * 1000L
+                                                )
                                             )
-                                        )
-                                    } else {
-                                        hasIframeError = true
-                                        embedError = "Unable to play this video right now."
+                                        } else {
+                                            hasIframeError = true
+                                        }
+                                    },
+                                    onError = { code ->
+                                        if (latestIsDirectStreamLoading) {
+                                            embedError = null
+                                        } else if (
+                                            code in setOf(-1, 2, 4, 5, 100, 101, 150, 152, 153) &&
+                                            !autoFallbackTriggered &&
+                                            !latestDirectStreamFailed
+                                        ) {
+                                            autoFallbackTriggered = true
+                                            embedError = null
+                                            latestOnSilentRetryStream(
+                                                currentMedia.copy(
+                                                    startPositionMs = currentPlaybackSec * 1000L
+                                                )
+                                            )
+                                        } else {
+                                            // Mark error softly so settle grace waits for active fallback handoff before showing UI error
+                                            hasIframeError = true
+                                        }
                                     }
-                                },
-                                onError = { code ->
-                                    if (latestIsDirectStreamLoading) {
-                                        embedError = null
-                                    } else if (
-                                        code in setOf(-1, 2, 4, 5, 100, 101, 150, 152, 153) &&
-                                        !autoFallbackTriggered &&
-                                        !latestDirectStreamFailed
+                                )
+                                if (!isVideoPlaying && !hasEverStartedPlaying && !webPosterDismissed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        autoFallbackTriggered = true
-                                        embedError = null
-                                        latestOnSilentRetryStream(
-                                            currentMedia.copy(
-                                                startPositionMs = currentPlaybackSec * 1000L
+                                        if (currentMedia.thumbnailUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = currentMedia.thumbnailUrl,
+                                                contentDescription = currentMedia.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                                alpha = 0.6f
                                             )
+                                        }
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(if (compactSurface) 26.dp else 40.dp),
+                                            strokeWidth = if (compactSurface) 2.dp else 2.6.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = Color.White.copy(alpha = 0.16f)
                                         )
-                                    } else {
-                                        hasIframeError = true
-                                        embedError = "Unable to play this video right now."
                                     }
                                 }
-                            )
+                            }
                         }
                     }
 
@@ -918,41 +1376,77 @@ fun PlayerStage(
                         }
 
                         if (useEmbedRecoveryFallback && canFallbackToEmbed && embedError == null) {
-                            YouTubeWebPlayer(
-                                videoId = currentMedia.id,
-                                reloadNonce = webReloadNonce,
-                                safety = latestSafetyState,
-                                audioVolumePercent = latestAudioVolumePercent,
-                                seekCommand = seekCommand,
-                                isPausedCommand = webPauseCommand,
-                                startPositionSec = currentPlaybackSec.coerceAtLeast(0),
-                                forceSoftwareLayer = !WebViewRuntimeGuard.hasHardwareRenderNode,
-                                onTimeUpdate = { sec -> currentPlaybackSec = sec },
-                                onPlayStateChanged = { playing ->
-                                    isVideoPlaying = playing
-                                    if (playing) {
-                                        hasEverStartedPlaying = true
-                                        hasIframeError = false
-                                        embedError = null
-                                    }
-                                },
-                                onVideoDimensions = { vw, vh ->
-                                    if (vw > 0 && vh > 0) {
-                                        videoAspectRatio = vw.toFloat() / vh.toFloat()
-                                    }
-                                },
-                                onEnded = latestOnVideoEnded,
-                                onRendererGone = {
-                                    useEmbedRecoveryFallback = false
-                                    hasIframeError = true
-                                    embedError = "Unable to play this video right now."
-                                },
-                                onError = { _ ->
-                                    useEmbedRecoveryFallback = false
-                                    hasIframeError = true
-                                    embedError = "Unable to play this video right now."
+                            var recoveryPosterDismissed by remember(currentMedia.id, webReloadNonce) {
+                                mutableStateOf(false)
+                            }
+                            LaunchedEffect(currentMedia.id, webReloadNonce, isVideoPlaying) {
+                                if (isVideoPlaying) {
+                                    recoveryPosterDismissed = true
+                                } else {
+                                    delay(7000L)
+                                    recoveryPosterDismissed = true
                                 }
-                            )
+                            }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                YouTubeWebPlayer(
+                                    videoId = currentMedia.id,
+                                    reloadNonce = webReloadNonce,
+                                    safety = latestSafetyState.copy(playbackSpeed = effectivePlaybackSpeed),
+                                    audioVolumePercent = latestAudioVolumePercent,
+                                    seekCommand = seekCommand,
+                                    isPausedCommand = webPauseCommand,
+                                    startPositionSec = currentPlaybackSec.coerceAtLeast(0),
+                                    forceSoftwareLayer = !WebViewRuntimeGuard.hasHardwareRenderNode,
+                                    onTimeUpdate = { sec -> currentPlaybackSec = sec },
+                                    onPlayStateChanged = { playing ->
+                                        isVideoPlaying = playing
+                                        if (playing) {
+                                            hasEverStartedPlaying = true
+                                            recoveryPosterDismissed = true
+                                            hasIframeError = false
+                                            embedError = null
+                                        }
+                                    },
+                                    onVideoDimensions = { vw, vh ->
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = vw.toFloat() / vh.toFloat()
+                                        }
+                                    },
+                                    onEnded = latestOnVideoEnded,
+                                    onRendererGone = {
+                                        useEmbedRecoveryFallback = false
+                                        hasIframeError = true
+                                        embedError = "Unable to play this video right now."
+                                    },
+                                    onError = { _ ->
+                                        hasIframeError = true
+                                    }
+                                )
+                                if (!isVideoPlaying && !hasEverStartedPlaying && !recoveryPosterDismissed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (currentMedia.thumbnailUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = currentMedia.thumbnailUrl,
+                                                contentDescription = currentMedia.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                                alpha = 0.6f
+                                            )
+                                        }
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(if (compactSurface) 26.dp else 40.dp),
+                                            strokeWidth = if (compactSurface) 2.dp else 2.6.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = Color.White.copy(alpha = 0.16f)
+                                        )
+                                    }
+                                }
+                            }
                         } else {
                             val activeDirectUrl = currentMedia.streamUrl.orEmpty()
                             val useMedia3Engine = currentMedia.source == MediaSource.DIRECT_STREAM &&
@@ -962,25 +1456,44 @@ fun PlayerStage(
                                 Media3StreamPlayer(
                                     media = currentMedia,
                                     streamUrl = activeDirectUrl,
+                                    fallbackStreamUrls = currentMedia.streamCandidates.filter {
+                                        it.startsWith("https://") && it != activeDirectUrl
+                                    }.distinct().take(4),
                                     adaptiveAudioUrl = currentMedia.audioUrl?.takeIf {
                                         it.startsWith("https://") &&
                                             it != activeDirectUrl &&
                                             currentMedia.mimeType?.contains("mpegurl", ignoreCase = true) != true
                                     },
                                     userAgent = currentMedia.streamUserAgents.firstOrNull().orEmpty(),
-                                    playbackSpeed = latestSafetyState.playbackSpeed,
+                                    playbackSpeed = effectivePlaybackSpeed,
                                     volumeFraction = (latestAudioVolumePercent / 100f).coerceIn(0f, 1f),
                                     vocalFilterEnabled = vocalFilterActive,
+                                    loudnessNormalize = batch2Settings.loudnessNormalize,
+                                    slowedReverb = batch2Settings.slowedReverb,
+                                    manualBassStrength = batch2Settings.manualBassStrength,
+                                    manualVocalBoostMb = batch2Settings.manualVocalBoostMb,
+                                    smoothFade = batch2Settings.smoothFade,
+                                    stereoBalance = batch2Settings.stereoBalance,
+                                    monoOutput = batch2Settings.monoOutput,
+                                    pitchLockEnabled = batch7Settings.pitchLockEnabled,
+                                    rumbleCutHz = if (batch7Settings.rumbleCutEnabled) batch7Settings.rumbleCutHz else 0,
                                     hideHud = compactSurface || latestIsInPipMode,
                                     fillCrop = latestSafetyState.videoFillCrop,
+                                    aspectMode = batch1Settings.aspectMode,
+                                    skipSilenceEnabled = batch1Settings.autoSkipSilence,
+                                    videoBrightness = batch1Settings.videoBrightness,
+                                    videoContrast = batch1Settings.videoContrast,
+                                    videoSaturation = batch1Settings.videoSaturation,
                                     startPositionMs = currentMedia.startPositionMs,
                                     seekCommand = seekCommand,
+                                    seekMsCommand = seekMsCommand,
                                     externalPlayPauseToggleTick = nativePlayPauseToggleTick,
                                     enableFaceBlurScan = latestSafetyState.faceBlurMode.needsFaceDetection,
                                     blurWomenEnabled = latestSafetyState.faceBlurMode.isWomenBlurEnabled,
                                     blurMenEnabled = latestSafetyState.faceBlurMode.isMenBlurEnabled,
                                     faceScanIntervalMs = latestThermalGuard.recommendedFaceScanIntervalMs,
                                     onFaceScanResult = { result -> faceScanResult = result },
+                                    onSurfaceHostViewChanged = { view -> activeSurfaceHostView = view },
                                     onTimeUpdate = { sec -> currentPlaybackSec = sec },
                                     onPlayStateChanged = { playing -> isVideoPlaying = playing },
                                     onPreparedChanged = { ready -> isDirectVideoReady = ready },
@@ -1008,15 +1521,24 @@ fun PlayerStage(
                             } else {
                                 NativeDspMediaPlayer(
                                     media = currentMedia,
-                                    safety = latestSafetyState,
+                                    safety = latestSafetyState.copy(playbackSpeed = effectivePlaybackSpeed),
                                     thermalGuard = latestThermalGuard,
                                     audioVolumePercent = latestAudioVolumePercent,
                                     seekCommand = seekCommand,
+                                    seekMsCommand = seekMsCommand,
+                                    aspectMode = batch1Settings.aspectMode,
+                                    videoBrightness = batch1Settings.videoBrightness,
+                                    videoContrast = batch1Settings.videoContrast,
+                                    videoSaturation = batch1Settings.videoSaturation,
+                                    batch2Settings = batch2Settings,
+                                    storyboardPreviewEnabled = batch6Settings.storyboardPreviewEnabled,
+                                    chapters = videoChapters,
                                     hideHud = compactSurface || latestIsInPipMode,
                                     isStreamLoading = latestIsDirectStreamLoading,
                                     streamStateFeedback = latestStreamStateFeedback,
                                     externalPlayPauseToggleTick = nativePlayPauseToggleTick,
                                     onToggleVideoFillCrop = onToggleVideoFillCrop,
+                                    onSurfaceHostViewChanged = { view -> activeSurfaceHostView = view },
                                     onTimeUpdate = { sec -> currentPlaybackSec = sec },
                                     onPlayStateChanged = { playing -> isVideoPlaying = playing },
                                     onPreparedChanged = { ready -> isDirectVideoReady = ready },
@@ -1971,7 +2493,31 @@ fun PlayerStage(
                     }
                     }
                 } else {
-                    liveMp4MediaSurface(false)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (batch6Settings.ambientGlowEnabled && ambientColorArgb != null && !isInPipMode) {
+                                    Modifier.background(
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                Color(ambientColorArgb!!).copy(alpha = 0.28f),
+                                                Color.Black
+                                            )
+                                        )
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clipToBounds()
+                            .graphicsLayer {
+                                scaleX = stagePinchZoomScale
+                                scaleY = stagePinchZoomScale
+                            }
+                    ) {
+                        liveMp4MediaSurface(false)
+                    }
                 }
 
                 if (
@@ -2201,17 +2747,41 @@ fun PlayerStage(
                 }
 
 
+                // #24 Non-blocking Extra Night Dimmer & Warm Eye-Care Tint overlay
+                if (batch3Settings.nightDimmerPct > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = (batch3Settings.nightDimmerPct / 100f).coerceIn(0f, 0.75f)))
+                    )
+                }
+                if (batch3Settings.warmTintPct > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFFFF8C1A).copy(alpha = (batch3Settings.warmTintPct / 100f * 0.5f).coerceIn(0f, 0.25f)))
+                    )
+                }
+
                 if (
                     isDubActive &&
                     autoDubState.showSubtitles &&
                     activeDubCue != null &&
                     embedError == null
                 ) {
+                    val subAlign = when (batch3Settings.subtitlePosition) {
+                        SubtitleVerticalPos.TOP -> Alignment.TopCenter
+                        SubtitleVerticalPos.LOWER_MID -> Alignment.Center
+                        SubtitleVerticalPos.BOTTOM -> Alignment.BottomCenter
+                    }
+                    val subTextColor = Color(batch3Settings.subtitleColorHex)
+                    val subBgAlpha = batch3Settings.subtitleBgOpacity.coerceIn(0f, 0.95f)
+                    val subFontSp = batch3Settings.subtitleFontSizeSp.coerceIn(12f, 26f)
                     Surface(
-                        color = Color(0xD9090910),
+                        color = Color.Black.copy(alpha = subBgAlpha),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
+                            .align(subAlign)
                             .padding(
                                 horizontal = 12.dp,
                                 vertical = if (isInPipMode) 6.dp else 12.dp
@@ -2238,7 +2808,12 @@ fun PlayerStage(
                             ) {
                                 Text(
                                     text = activeDubCue.originalText,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = androidx.compose.ui.unit.TextUnit(
+                                            (subFontSp - 2f).coerceAtLeast(10f),
+                                            androidx.compose.ui.unit.TextUnitType.Sp
+                                        )
+                                    ),
                                     color = Color(0xFFCBD5E1),
                                     textAlign = TextAlign.Center,
                                     maxLines = 2,
@@ -2264,8 +2839,17 @@ fun PlayerStage(
                                 }
                                 Text(
                                     text = activeDubCue.dubbedText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = androidx.compose.ui.unit.TextUnit(
+                                            subFontSp,
+                                            androidx.compose.ui.unit.TextUnitType.Sp
+                                        ),
+                                        lineHeight = androidx.compose.ui.unit.TextUnit(
+                                            subFontSp * 1.32f,
+                                            androidx.compose.ui.unit.TextUnitType.Sp
+                                        )
+                                    ),
+                                    color = subTextColor,
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center,
                                     maxLines = 3,
@@ -2398,7 +2982,7 @@ fun PlayerStage(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = 56.dp, bottom = 52.dp)
-                            .pointerInput(currentMedia.id, currentMedia.source) {
+                            .pointerInput(currentMedia.id, currentMedia.source, batch1Settings.doubleTapSeekSec) {
                                 detectTapGestures(
                                     onTap = {
                                         showOnVideoControls = !showOnVideoControls
@@ -2408,12 +2992,13 @@ fun PlayerStage(
                                     },
                                     onDoubleTap = { offset ->
                                         val third = size.width / 3f
+                                        val dtSec = batch1Settings.doubleTapSeekSec
                                         when {
                                             offset.x < third -> {
-                                                triggerQuickSeek(-10)
+                                                triggerQuickSeek(-dtSec)
                                             }
                                             offset.x > third * 2f -> {
-                                                triggerQuickSeek(10)
+                                                triggerQuickSeek(dtSec)
                                             }
                                             else -> {
                                                 togglePlayPauseAction()
@@ -2422,8 +3007,150 @@ fun PlayerStage(
                                     }
                                 )
                             }
+                            .pointerInput(currentMedia.id, currentMedia.source) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    var didPinch = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.count { it.pressed }
+                                        if (pressed >= 2) {
+                                            val zoom = event.calculateZoom()
+                                            if (kotlin.math.abs(zoom - 1f) > 0.005f) {
+                                                didPinch = true
+                                                val nextScale = (stagePinchZoomScale * zoom).coerceIn(1f, 2.5f)
+                                                stagePinchZoomScale = nextScale
+                                                stageGestureHud = if (nextScale <= 1.05f) {
+                                                    "Fit"
+                                                } else {
+                                                    "Zoom ${String.format(java.util.Locale.US, "%.1fx", nextScale)}"
+                                                }
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                    if (didPinch && stagePinchZoomScale < 1.08f) {
+                                        stagePinchZoomScale = 1f
+                                    }
+                                }
+                            }
+                            .pointerInput(currentMedia.id, currentMedia.source) {
+                                var dragIsLeft = true
+                                detectVerticalDragGestures(
+                                    onDragStart = { startOffset ->
+                                        dragIsLeft = startOffset.x < size.width / 2f
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        if (kotlin.math.abs(dragAmount) < 1f) return@detectVerticalDragGestures
+                                        change.consume()
+                                        val deltaNorm = (-dragAmount) / (size.height.coerceAtLeast(220).toFloat() * 0.85f)
+                                        if (dragIsLeft) {
+                                            stageBrightnessLevel = (stageBrightnessLevel + deltaNorm).coerceIn(0.05f, 1.0f)
+                                            (context as? Activity)?.window?.let { win ->
+                                                runCatching {
+                                                    val lp = win.attributes
+                                                    lp.screenBrightness = stageBrightnessLevel
+                                                    win.attributes = lp
+                                                }
+                                            }
+                                            stageGestureHud = "Brightness ${(stageBrightnessLevel * 100).toInt()}%"
+                                        } else {
+                                            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                            if (am != null) {
+                                                runCatching {
+                                                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                                    val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                                    val nextFrac = ((curVol.toFloat() / maxVol.toFloat()) + deltaNorm).coerceIn(0f, 1f)
+                                                    val targetVol = (nextFrac * maxVol).toInt().coerceIn(0, maxVol)
+                                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                                    stageGestureHud = "Volume ${((targetVol.toFloat() / maxVol.toFloat()) * 100).toInt()}%"
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            .pointerInput(currentMedia.id, currentMedia.source, currentPlaybackSec) {
+                                var startSec = 0
+                                var accumPx = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        startSec = currentPlaybackSec
+                                        accumPx = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        accumPx += dragAmount
+                                        val deltaSec = ((accumPx / size.width.coerceAtLeast(240).toFloat()) * 90f).toInt()
+                                        val targetSec = (startSec + deltaSec).coerceAtLeast(0)
+                                        val sign = if (deltaSec >= 0) "+" else ""
+                                        stageGestureHud = "${Batch1PlayerStore.formatTimestamp(targetSec)} (${sign}${deltaSec}s)"
+                                    },
+                                    onDragEnd = {
+                                        val deltaSec = ((accumPx / size.width.coerceAtLeast(240).toFloat()) * 90f).toInt()
+                                        if (kotlin.math.abs(deltaSec) >= 2) {
+                                            val targetSec = (startSec + deltaSec).coerceAtLeast(0)
+                                            currentPlaybackSec = targetSec
+                                            seekCommand = System.nanoTime() to targetSec
+                                        }
+                                    }
+                                )
+                            }
+                            .pointerInput(currentMedia.id, currentMedia.source, batch6Settings.holdTo2xEnabled) {
+                                if (!batch6Settings.holdTo2xEnabled) return@pointerInput
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val startPos = down.position
+                                    var cancelledEarly = false
+                                    val held = withTimeoutOrNull(380L) {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val p = event.changes.firstOrNull { it.id == down.id }
+                                            if (p == null || !p.pressed || event.changes.count { it.pressed } > 1) {
+                                                cancelledEarly = true
+                                                return@withTimeoutOrNull false
+                                            }
+                                            if ((p.position - startPos).getDistance() > 16f) {
+                                                cancelledEarly = true
+                                                return@withTimeoutOrNull false
+                                            }
+                                        }
+                                    }
+                                    if (!cancelledEarly && held == null) {
+                                        isHold2xActive = true
+                                        try {
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.changes.none { it.pressed }) break
+                                            }
+                                        } finally {
+                                            isHold2xActive = false
+                                        }
+                                    }
+                                }
+                            }
                             .testTag("player_video_gesture_layer")
                     )
+
+                    if (isHold2xActive) {
+                        Surface(
+                            color = Color(0xE00B0F18),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                                .testTag("b6_hold2x_pill")
+                        ) {
+                            Text(
+                                text = "2.0× Hold",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showOnVideoControls,
@@ -2604,6 +3331,138 @@ fun PlayerStage(
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
+                    }
+                }
+
+                // Batch 1 minimal gesture HUD pill (brightness / volume / swipe seek / zoom)
+                if (!isInPipMode && stageGestureHud != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC090910),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 14.dp)
+                            .testTag("b1_gesture_hud")
+                    ) {
+                        Text(
+                            text = stageGestureHud.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                // Batch 1 (#12) Cancelable 5-second Autoplay Countdown Overlay
+                if (!isInPipMode && autoplayCountdownSec != null && embedError == null) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color(0xD80A0C12))
+                            .testTag("b1_autoplay_countdown_overlay"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Text(
+                                text = "Next video in ${autoplayCountdownSec}s",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        autoplayCountdownSec = null
+                                        latestOnNext()
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("b1_autoplay_play_now_btn")
+                                ) {
+                                    Text("Play Now")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        autoplayCountdownSec = null
+                                        isVideoEndedOverlay = true
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("b1_autoplay_cancel_btn")
+                                ) {
+                                    Text("Cancel", color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Batch 1 (#1) Touch / Pocket Lock Overlay (hold continuously to unlock)
+                if (!isInPipMode && touchLocked) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color(0x2E000000))
+                            .pointerInput(currentMedia.id) {
+                                detectTapGestures(
+                                    onPress = {
+                                        isUnlockPressing = true
+                                        tryAwaitRelease()
+                                        isUnlockPressing = false
+                                    }
+                                )
+                            }
+                            .testTag("b1_touch_lock_overlay"),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xD90A0C12),
+                            modifier = Modifier
+                                .padding(bottom = 18.dp)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "Screen locked",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Locked • Hold to unlock",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                                if (holdUnlockProgress > 0f) {
+                                    Spacer(Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { holdUnlockProgress },
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .height(4.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4101,6 +4960,217 @@ fun PlayerStage(
                                         color = MaterialTheme.colorScheme.secondary
                                     )
                                 }
+                                Batch1ControlsSection(
+                                    settings = batch1Settings,
+                                    isDirectVideoStream = currentMedia.source == MediaSource.DIRECT_STREAM && playbackMode == PlaybackMode.MP4,
+                                    isVideoMode = playbackMode == PlaybackMode.MP4,
+                                    currentPlaybackSec = currentPlaybackSec,
+                                    repeatCompletedCount = repeatCompletedCount,
+                                    bookmarks = currentVideoBookmarks,
+                                    captionCues = autoDubState.cues,
+                                    snapshotFeedback = snapshotFeedback,
+                                    isCapturingSnapshot = isCapturingSnapshot,
+                                    onUpdateSettings = { next -> updateBatch1Settings(next) },
+                                    onEnableTouchLock = {
+                                        showMoreOptionsMenu = false
+                                        showOnVideoControls = false
+                                        touchLocked = true
+                                    },
+                                    onStepSeekMs = { deltaMs -> triggerStepSeekMs(deltaMs) },
+                                    onCaptureSnapshot = {
+                                        if (isCapturingSnapshot) return@Batch1ControlsSection
+                                        playerScope.launch {
+                                            isCapturingSnapshot = true
+                                            val result = Batch1PlayerStore.captureAndSaveFrame(
+                                                context = context,
+                                                surfaceHostView = activeSurfaceHostView,
+                                                videoTitle = currentMedia.title
+                                            )
+                                            snapshotFeedback = result.fold(
+                                                onSuccess = { msg -> msg },
+                                                onFailure = { err -> err.message ?: "Snapshot unavailable on this stream." }
+                                            )
+                                            isCapturingSnapshot = false
+                                        }
+                                    },
+                                    onAddBookmark = { note ->
+                                        allBookmarks = Batch1PlayerStore.addBookmark(
+                                            context = context,
+                                            videoId = currentMedia.id,
+                                            videoTitle = currentMedia.title,
+                                            timeSec = currentPlaybackSec,
+                                            note = note
+                                        )
+                                    },
+                                    onDeleteBookmark = { id ->
+                                        allBookmarks = Batch1PlayerStore.deleteBookmark(context, id)
+                                    },
+                                    onJumpToSec = { targetSec ->
+                                        currentPlaybackSec = targetSec
+                                        seekCommand = System.nanoTime() to targetSec
+                                        showMoreOptionsMenu = false
+                                    }
+                                )
+                                val activeDirectUrlForMenu = currentMedia.streamUrl.orEmpty()
+                                val isMedia3ForMenu = currentMedia.source == MediaSource.DIRECT_STREAM &&
+                                    activeDirectUrlForMenu.startsWith("https://") &&
+                                    isMedia3PreferredStream(activeDirectUrlForMenu, currentMedia.mimeType)
+                                Batch2AudioSection(
+                                    settings = batch2Settings,
+                                    isDirectMediaStream = currentMedia.source == MediaSource.DIRECT_STREAM && playbackMode == PlaybackMode.MP4,
+                                    isMedia3Engine = isMedia3ForMenu,
+                                    onUpdateSettings = { next -> updateBatch2Settings(next) },
+                                    onOpenDrivingMode = {
+                                        showMoreOptionsMenu = false
+                                        showDrivingMode = true
+                                    }
+                                )
+                                Batch3PlayerSection(
+                                    settings = batch3Settings,
+                                    bilingualCaptions = safety.bilingualCaptions,
+                                    hasSubtitleCues = autoDubState.cues.isNotEmpty(),
+                                    exportFeedback = subtitleExportFeedback,
+                                    onUpdateSettings = { next -> updateBatch3Settings(next) },
+                                    onToggleBilingualCaptions = onToggleBilingualCaptions,
+                                    onExportSubtitles = { fmt ->
+                                        pendingSubtitleExport = System.nanoTime() to fmt
+                                    }
+                                )
+                                Batch6PlayerSection(
+                                    settings = batch6Settings,
+                                    activeSpeed = effectivePlaybackSpeed,
+                                    volumePct = latestAudioVolumePercent,
+                                    currentSec = currentPlaybackSec,
+                                    durationSec = currentMedia.durationSec.toInt().coerceAtLeast(0),
+                                    isDirectMediaStream = currentMedia.source == MediaSource.DIRECT_STREAM && playbackMode == PlaybackMode.MP4,
+                                    trim = trackTrim,
+                                    chaptersText = chaptersText,
+                                    chapters = videoChapters,
+                                    abLoopA = safety.abLoopA,
+                                    abLoopB = safety.abLoopB,
+                                    abClips = abClips,
+                                    onUpdateSettings = { next -> updateBatch6Settings(next) },
+                                    onSelectSpeed = { spd ->
+                                        batch6SpeedOverride = spd
+                                        playerHudFeedback = System.nanoTime() to "${spd}×"
+                                    },
+                                    onStepVolume = { delta ->
+                                        val next = (latestAudioVolumePercent + delta).coerceIn(0, 100)
+                                        batch6VolumeOverridePct = next
+                                        playerHudFeedback = System.nanoTime() to "Volume $next%"
+                                    },
+                                    onUpdateTrim = { next ->
+                                        trackTrim = Batch6PlayerManager.saveTrackTrim(context, currentMedia.id, next)
+                                    },
+                                    onSaveChaptersText = { text ->
+                                        Batch6PlayerManager.saveChaptersText(context, currentMedia.id, text)
+                                        chaptersText = text
+                                    },
+                                    onJumpToSec = { sec ->
+                                        currentPlaybackSec = sec
+                                        seekCommand = System.nanoTime() to sec
+                                        seekMsCommand = System.nanoTime() to (sec * 1000L)
+                                        showMoreOptionsMenu = false
+                                    },
+                                    onSaveAbClip = { label ->
+                                        val a = safety.abLoopA ?: return@Batch6PlayerSection
+                                        val b = safety.abLoopB ?: return@Batch6PlayerSection
+                                        if (b <= a) return@Batch6PlayerSection
+                                        Batch6PlayerManager.addAbClip(
+                                            context = context,
+                                            videoId = currentMedia.id,
+                                            videoTitle = currentMedia.title,
+                                            channel = currentMedia.channel,
+                                            thumbnailUrl = currentMedia.thumbnailUrl,
+                                            startSec = a,
+                                            endSec = b,
+                                            label = label
+                                        )
+                                        abClips = Batch6PlayerManager.loadAbClips(context, currentMedia.id)
+                                    },
+                                    onApplyAbClip = { clip ->
+                                        onUpdateAbLoop(clip.startSec, clip.endSec)
+                                        currentPlaybackSec = clip.startSec
+                                        seekCommand = System.nanoTime() to clip.startSec
+                                        seekMsCommand = System.nanoTime() to (clip.startSec * 1000L)
+                                        showMoreOptionsMenu = false
+                                    },
+                                    onDeleteAbClip = { clipId ->
+                                        Batch6PlayerManager.removeAbClip(context, clipId)
+                                        abClips = Batch6PlayerManager.loadAbClips(context, currentMedia.id)
+                                    }
+                                )
+                                Batch7AudioSection(
+                                    settings = batch7Settings,
+                                    isDirectMediaStream = currentMedia.source == MediaSource.DIRECT_STREAM && playbackMode == PlaybackMode.MP4,
+                                    isMedia3Engine = isMedia3ForMenu,
+                                    isLiked = isCurrentLiked,
+                                    likedCount = likedTracksCount,
+                                    customEqPresets = customEqPresets,
+                                    lyricsNote = lyricsNote,
+                                    channelName = currentMedia.channel,
+                                    savedChannelSpeed = savedChannelSpeed,
+                                    activeSpeed = effectivePlaybackSpeed,
+                                    onUpdateSettings = { next -> updateBatch7Settings(next) },
+                                    onPlayLocalMedia = { localItem ->
+                                        showMoreOptionsMenu = false
+                                        onPlayLocalMedia?.invoke(localItem)
+                                    },
+                                    onToggleLike = {
+                                        val (liked, list) = Batch7AudioManager.toggleLikedTrack(context, currentMedia)
+                                        isCurrentLiked = liked
+                                        likedTracksCount = list.size
+                                    },
+                                    onShuffleLiked = {
+                                        val list = Batch7AudioManager.loadLikedTracks(context)
+                                        if (list.isNotEmpty()) {
+                                            showMoreOptionsMenu = false
+                                            onShuffleLikedMix?.invoke(list)
+                                        }
+                                    },
+                                    onSaveEqPreset = { name ->
+                                        customEqPresets = Batch7AudioManager.saveCustomEqPreset(
+                                            context = context,
+                                            preset = CustomEqPreset(
+                                                id = "",
+                                                name = name,
+                                                manualBassStrength = batch2Settings.manualBassStrength,
+                                                manualVocalBoostMb = batch2Settings.manualVocalBoostMb,
+                                                loudnessNormalize = batch2Settings.loudnessNormalize,
+                                                slowedReverb = batch2Settings.slowedReverb,
+                                                rumbleCutEnabled = batch7Settings.rumbleCutEnabled,
+                                                rumbleCutHz = batch7Settings.rumbleCutHz
+                                            )
+                                        )
+                                    },
+                                    onApplyEqPreset = { p ->
+                                        updateBatch2Settings(
+                                            batch2Settings.copy(
+                                                manualBassStrength = p.manualBassStrength,
+                                                manualVocalBoostMb = p.manualVocalBoostMb,
+                                                loudnessNormalize = p.loudnessNormalize,
+                                                slowedReverb = p.slowedReverb
+                                            )
+                                        )
+                                        updateBatch7Settings(
+                                            batch7Settings.copy(
+                                                rumbleCutEnabled = p.rumbleCutEnabled,
+                                                rumbleCutHz = p.rumbleCutHz
+                                            )
+                                        )
+                                    },
+                                    onDeleteEqPreset = { id ->
+                                        customEqPresets = Batch7AudioManager.deleteCustomEqPreset(context, id)
+                                    },
+                                    onSaveLyricsNote = { text ->
+                                        Batch7AudioManager.saveLyricsNote(context, currentMedia.id, text)
+                                        lyricsNote = text
+                                    },
+                                    onSaveChannelSpeed = { spd ->
+                                        Batch7AudioManager.saveSpeedForChannel(context, currentMedia.channel, spd)
+                                        savedChannelSpeed = spd
+                                    }
+                                )
                             }
                         },
                         confirmButton = {
@@ -4112,6 +5182,36 @@ fun PlayerStage(
                             }
                         }
                     )
+                }
+
+                if (showDrivingMode) {
+                    Dialog(
+                        onDismissRequest = { showDrivingMode = false },
+                        properties = DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false
+                        )
+                    ) {
+                        DrivingModeOverlay(
+                            title = currentMedia.title,
+                            isPlaying = if (playbackMode == PlaybackMode.MP3) backgroundPlayback.isPlaying else isVideoPlaying,
+                            onPrevious = onPrevious,
+                            onTogglePlayPause = {
+                                if (playbackMode == PlaybackMode.MP3) {
+                                    BackgroundAudioController.togglePlayPause(context)
+                                } else if (currentMedia.source == MediaSource.YOUTUBE) {
+                                    val nextPaused = isVideoPlaying
+                                    webPauseCommand = System.nanoTime() to nextPaused
+                                    isVideoPlaying = !nextPaused
+                                } else {
+                                    nativePlayPauseToggleTick += 1L
+                                }
+                            },
+                            onNext = onNext,
+                            onSeekForward15 = { triggerQuickSeek(15) },
+                            onClose = { showDrivingMode = false }
+                        )
+                    }
                 }
 
                 if (showPinLockDialog) {
@@ -4876,10 +5976,17 @@ private fun YouTubeWebPlayer(
         }
     }
 
-    val embedHtml = remember(safeVideoId, reloadNonce, safety.hdClarity) {
+    val adaptiveProfile = remember(context, safeVideoId, reloadNonce) {
+        resolveAdaptiveNetworkProfile(context)
+    }
+    val effectiveHdClarity = safety.hdClarity && (
+        adaptiveProfile.tier == AdaptiveNetworkTier.FAST_WIFI ||
+            adaptiveProfile.tier == AdaptiveNetworkTier.GOOD_4G
+        )
+    val embedHtml = remember(safeVideoId, reloadNonce, effectiveHdClarity) {
         buildAdShieldedYouTubeHtml(
             videoId = safeVideoId,
-            hdClarity = safety.hdClarity,
+            hdClarity = effectiveHdClarity,
             playbackSpeed = safety.playbackSpeed,
             startPositionSec = initialStartSec,
             videoFillCrop = safety.videoFillCrop
@@ -4949,7 +6056,7 @@ private fun YouTubeWebPlayer(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 visibility = View.VISIBLE
-                setBackgroundColor(AndroidColor.BLACK)
+                setBackgroundColor(AndroidColor.TRANSPARENT)
                 if (forceSoftwareLayer || !WebViewRuntimeGuard.hasHardwareRenderNode) {
                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                 } else {
@@ -5098,12 +6205,20 @@ private fun YouTubeWebPlayer(
                         super.onReceivedError(view, request, error)
                         if (isWebViewDestroyed.get()) return
                         if (request?.isForMainFrame == true) {
-                            // Never expose Chromium's white "Webpage not available" error page to users
+                            if (safeVideoId.isNotEmpty() && isWatchFallbackMode.compareAndSet(false, true)) {
+                                val tParam = if (startPositionSec > 0) "&t=${startPositionSec}s" else ""
+                                runCatching {
+                                    view?.loadUrl("https://m.youtube.com/watch?v=$safeVideoId&app=m$tParam")
+                                }.onFailure {
+                                    mainHandler.post { latestOnError(-1) }
+                                }
+                                return
+                            }
                             runCatching {
                                 view?.stopLoading()
                                 view?.loadDataWithBaseURL(
                                     YOUTUBE_EMBED_REFERER_ORIGIN,
-                                    "<html><body style='margin:0;background:#000000;'></body></html>",
+                                    "<html><body style='margin:0;background:#05050a;'></body></html>",
                                     "text/html",
                                     "UTF-8",
                                     null
@@ -5122,11 +6237,20 @@ private fun YouTubeWebPlayer(
                         if (isWebViewDestroyed.get()) return
                         val status = errorResponse?.statusCode ?: 0
                         if (request?.isForMainFrame == true && status >= 400) {
+                            if (safeVideoId.isNotEmpty() && isWatchFallbackMode.compareAndSet(false, true)) {
+                                val tParam = if (startPositionSec > 0) "&t=${startPositionSec}s" else ""
+                                runCatching {
+                                    view?.loadUrl("https://m.youtube.com/watch?v=$safeVideoId&app=m$tParam")
+                                }.onFailure {
+                                    mainHandler.post { latestOnError(status) }
+                                }
+                                return
+                            }
                             runCatching {
                                 view?.stopLoading()
                                 view?.loadDataWithBaseURL(
                                     YOUTUBE_EMBED_REFERER_ORIGIN,
-                                    "<html><body style='margin:0;background:#000000;'></body></html>",
+                                    "<html><body style='margin:0;background:#05050a;'></body></html>",
                                     "text/html",
                                     "UTF-8",
                                     null
@@ -5274,20 +6398,35 @@ private fun buildCleanMobileWatchOverlayJs(
           var initialStartSec = $startPositionSec, didInitialSeek = false;
           var fitCover = $videoFillCrop;
           var reportedW = 0, reportedH = 0;
-          var isDisposed = false, hasPlayed = false, loginBlockedTicks = 0;
+          var isDisposed = false, hasPlayed = false, loginBlockedTicks = 0, unmuteAttempts = 0;
 
           function injectShieldStyle() {
             if (document.getElementById('tricka4if-watch-shield')) return;
             var style = document.createElement('style');
             style.id = 'tricka4if-watch-shield';
             style.textContent = [
-              'html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; }',
+              'html, body { background: #05050a !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; }',
               'ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer, ytm-watch-below-the-player, ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer, ytm-engagement-panel-section-list-renderer, ytm-mealbar-promo-renderer, tp-yt-paper-dialog, .ytm-autonav-bar, .open-in-app-banner, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-watermark, .ytp-youtube-button, .ytp-chrome-top, .ytm-upsell-dialog-renderer { display: none !important; opacity: 0 !important; pointer-events: none !important; }',
-              '#player-container-id, #movie_player, .html5-video-player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; z-index: 2147483647 !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
-              'video.html5-main-video, #movie_player video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: $initialFitMode !important; background: #000 !important; }'
+              '#player-container-id, #movie_player, .html5-video-player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; z-index: 2147483647 !important; background: #05050a !important; margin: 0 !important; padding: 0 !important; }',
+              'video.html5-main-video, #movie_player video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: $initialFitMode !important; background: transparent !important; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
           }
+
+          function tryUnmuteUi(v) {
+            if (targetVol <= 0) return;
+            try {
+              var unmuteBtns = document.querySelectorAll('.ytp-unmute, .ytp-unmute-inner, .ytm-mute-button, button[aria-label*="Unmute" i], button[aria-label*="unmute" i]');
+              for (var ui = 0; ui < unmuteBtns.length; ui++) { unmuteBtns[ui].click(); }
+              if (v) {
+                v.muted = false;
+                v.volume = Math.max(0, Math.min(1, targetVol / 100));
+              }
+            } catch (e) {}
+          }
+
+          document.addEventListener('touchstart', function() { tryUnmuteUi(findVideo()); }, { passive: true, capture: true });
+          document.addEventListener('click', function() { tryUnmuteUi(findVideo()); }, { passive: true, capture: true });
 
           function findVideo() {
             return document.querySelector('#movie_player video') || document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -5377,15 +6516,21 @@ private fun buildCleanMobileWatchOverlayJs(
             v.addEventListener('loadedmetadata', function() { emitVideoDimensions(v); });
             v.addEventListener('resize', function() { emitVideoDimensions(v); });
             v.addEventListener('playing', function() {
-              hasPlayed = true;
               applyFitModeToVideo(v);
+              applyAudioAndSpeed(v, false);
               emitVideoDimensions(v);
+              if (targetVol > 0) {
+                tryUnmuteUi(v);
+              }
               if (!didInitialSeek && initialStartSec > 1 && isFinite(v.duration) && initialStartSec < v.duration - 1) {
                 didInitialSeek = true;
                 try { v.currentTime = initialStartSec; } catch (e) {}
               }
-              if (window.VenomAndroidBridge && window.VenomAndroidBridge.onPlayStateChanged) {
-                window.VenomAndroidBridge.onPlayStateChanged(true);
+              if (v.readyState >= 2 && v.videoWidth > 0) {
+                hasPlayed = true;
+                if (window.VenomAndroidBridge && window.VenomAndroidBridge.onPlayStateChanged) {
+                  window.VenomAndroidBridge.onPlayStateChanged(true);
+                }
               }
             });
             v.addEventListener('pause', function() {
@@ -5409,7 +6554,7 @@ private fun buildCleanMobileWatchOverlayJs(
                 }
               }
             }
-          }, 12000);
+          }, 18000);
 
           var tickTimer = setInterval(function() {
             if (isDisposed) return;
@@ -5431,7 +6576,16 @@ private fun buildCleanMobileWatchOverlayJs(
                 } catch (e) {}
               }
               if (!v.paused && !isAd && isFinite(v.currentTime)) {
-                hasPlayed = true;
+                if (!hasPlayed && v.readyState >= 2 && (v.videoWidth > 0 || v.currentTime > 0.05)) {
+                  hasPlayed = true;
+                  if (window.VenomAndroidBridge && window.VenomAndroidBridge.onPlayStateChanged) {
+                    window.VenomAndroidBridge.onPlayStateChanged(true);
+                  }
+                }
+                if (targetVol > 0 && (v.muted || document.querySelector('.ytp-unmute')) && unmuteAttempts < 8) {
+                  unmuteAttempts++;
+                  tryUnmuteUi(v);
+                }
                 if (window.VenomAndroidBridge && window.VenomAndroidBridge.onTimeUpdate) {
                   window.VenomAndroidBridge.onTimeUpdate(Math.floor(v.currentTime));
                 }
@@ -5487,10 +6641,24 @@ private fun buildAdShieldedYouTubeHtml(
         <head>
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
           <meta name="referrer" content="strict-origin-when-cross-origin"/>
+          <link rel="preconnect" href="https://www.youtube.com" crossorigin/>
+          <link rel="preconnect" href="https://www.youtube-nocookie.com" crossorigin/>
+          <link rel="preconnect" href="https://m.youtube.com" crossorigin/>
+          <link rel="preconnect" href="https://i.ytimg.com" crossorigin/>
+          <link rel="preconnect" href="https://s.ytimg.com" crossorigin/>
+          <link rel="preconnect" href="https://manifest.googlevideo.com" crossorigin/>
+          <link rel="dns-prefetch" href="https://www.youtube.com"/>
+          <link rel="dns-prefetch" href="https://www.youtube-nocookie.com"/>
+          <link rel="dns-prefetch" href="https://m.youtube.com"/>
+          <link rel="dns-prefetch" href="https://i.ytimg.com"/>
+          <link rel="dns-prefetch" href="https://s.ytimg.com"/>
+          <link rel="dns-prefetch" href="https://manifest.googlevideo.com"/>
           <style>
             * { box-sizing: border-box; }
             html, body, #tricka4if-yt-iframe-host {
-              margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden;
+              margin: 0; padding: 0; width: 100%; height: 100%;
+              background: #05050a url('https://i.ytimg.com/vi/$safeId/hqdefault.jpg') center/cover no-repeat;
+              overflow: hidden;
               position: relative;
             }
             #yt-embed-frame, #tricka4if-yt-iframe-host iframe {
@@ -5500,7 +6668,7 @@ private fun buildAdShieldedYouTubeHtml(
               height: 100% !important;
               border: 0;
               display: block;
-              background: #000;
+              background: transparent;
               transform-origin: center center;
               transition: transform 0.2s ease-out;
             }
@@ -5539,7 +6707,7 @@ private fun buildAdShieldedYouTubeHtml(
                 }
               }, ms);
             }
-            armStallWatchdog(7500);
+            armStallWatchdog(9500);
             window.safeDestroyYtPlayer = function() {
               isDisposed = true;
               if (stallWatchdogId !== null) {
@@ -5658,6 +6826,12 @@ private fun buildAdShieldedYouTubeHtml(
                         if (initialStartSec > 0 && e.target.seekTo) {
                           e.target.seekTo(initialStartSec, true);
                         }
+                        if (typeof e.target.unMute === 'function') {
+                          e.target.unMute();
+                        }
+                        if (typeof e.target.setVolume === 'function') {
+                          e.target.setVolume(100);
+                        }
                         e.target.playVideo();
                       } catch (err) {}
                     },
@@ -5694,7 +6868,7 @@ private fun buildAdShieldedYouTubeHtml(
                       var code = Number(e.data || 0);
                       if (!triedNoCookieFallback && (code === 152 || code === 153)) {
                         triedNoCookieFallback = true;
-                        armStallWatchdog(5000);
+                        armStallWatchdog(4500);
                         try {
                           if (ytPlayer && ytPlayer.destroy) ytPlayer.destroy();
                         } catch (err) {}
@@ -5733,11 +6907,20 @@ private fun NativeDspMediaPlayer(
     thermalGuard: ThermalGuardSnapshot = ThermalGuardSnapshot(),
     audioVolumePercent: Int,
     seekCommand: Pair<Long, Int>?,
+    seekMsCommand: Pair<Long, Long>? = null,
+    aspectMode: Batch1AspectMode = Batch1AspectMode.FIT,
+    videoBrightness: Float = 1f,
+    videoContrast: Float = 1f,
+    videoSaturation: Float = 1f,
+    batch2Settings: Batch2AudioSettings = Batch2AudioSettings(),
+    storyboardPreviewEnabled: Boolean = true,
+    chapters: List<VideoChapter> = emptyList(),
     hideHud: Boolean = false,
     isStreamLoading: Boolean = false,
     streamStateFeedback: String = "",
     externalPlayPauseToggleTick: Long = 0L,
     onToggleVideoFillCrop: () -> Unit = {},
+    onSurfaceHostViewChanged: (View?) -> Unit = {},
     onTimeUpdate: (Int) -> Unit,
     onPlayStateChanged: (Boolean) -> Unit,
     onPreparedChanged: (Boolean) -> Unit = {},
@@ -5752,6 +6935,7 @@ private fun NativeDspMediaPlayer(
     val latestOnPreparedChanged by rememberUpdatedState(onPreparedChanged)
     val latestOnVideoSizeChanged by rememberUpdatedState(onVideoSizeChanged)
     val latestOnFaceScanResult by rememberUpdatedState(onFaceScanResult)
+    val latestOnSurfaceHostViewChanged by rememberUpdatedState(onSurfaceHostViewChanged)
     val latestOnEnded by rememberUpdatedState(onEnded)
     val latestOnError by rememberUpdatedState(onError)
     val latestSafety by rememberUpdatedState(safety)
@@ -5811,9 +6995,17 @@ private fun NativeDspMediaPlayer(
     var enhancer by remember(media.id, dataSource) { mutableStateOf<LoudnessEnhancer?>(null) }
     var noiseSuppressor by remember(media.id, dataSource) { mutableStateOf<NoiseSuppressor?>(null) }
     var isPrepared by remember(media.id, dataSource) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember(media.id, dataSource) { mutableStateOf(false) }
     var isPlaying by remember(media.id, dataSource) { mutableStateOf(false) }
     var desiredPlayWhenReady by remember(media.id, dataSource) { mutableStateOf(true) }
     var isBuffering by remember(media.id, dataSource) { mutableStateOf(false) }
+
+    LaunchedEffect(media.id, dataSource, isPlaying, hasRenderedFirstFrame) {
+        if (isPlaying && !hasRenderedFirstFrame && !isAudioOnly) {
+            delay(1500L)
+            hasRenderedFirstFrame = true
+        }
+    }
     var durationMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var positionMs by remember(media.id, dataSource) { mutableIntStateOf(0) }
     var sliderProgress by remember(media.id, dataSource) { mutableFloatStateOf(0f) }
@@ -5933,9 +7125,96 @@ private fun NativeDspMediaPlayer(
         }
     }
 
-    LaunchedEffect(player, audioVolumePercent) {
-        val vol = (audioVolumePercent / 100f).coerceIn(0f, 1f)
-        runCatching { player?.setVolume(vol, vol) }
+    LaunchedEffect(player, audioVolumePercent, batch2Settings.stereoBalance, batch2Settings.smoothFade, isPrepared) {
+        val baseVol = (audioVolumePercent / 100f).coerceIn(0f, 1f)
+        val (leftTarget, rightTarget) = Batch2AudioStore.computeChannelGains(baseVol, batch2Settings.stereoBalance)
+        if (batch2Settings.smoothFade && isPrepared && baseVol > 0.05f) {
+            val steps = 10
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                runCatching { player?.setVolume(leftTarget * frac, rightTarget * frac) }
+                delay(50L)
+            }
+        } else {
+            runCatching { player?.setVolume(leftTarget, rightTarget) }
+        }
+    }
+
+    // Real Batch 2 hardware audio effects on Native MediaPlayer session
+    DisposableEffect(
+        player,
+        isPrepared,
+        batch2Settings.loudnessNormalize,
+        batch2Settings.slowedReverb,
+        batch2Settings.manualBassStrength,
+        batch2Settings.manualVocalBoostMb
+    ) {
+        val mp = player
+        var dp: DynamicsProcessing? = null
+        var bass: BassBoost? = null
+        var reverb: PresetReverb? = null
+        var vocalEq: Equalizer? = null
+        if (mp != null && isPrepared) {
+            val sid = runCatching { mp.audioSessionId }.getOrDefault(0)
+            if (sid > 0) {
+                if (batch2Settings.loudnessNormalize && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching {
+                        val cfg = DynamicsProcessing.Config.Builder(
+                            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                            2, false, 0, true, 1, false, 0, true
+                        ).build()
+                        dp = DynamicsProcessing(0, sid, cfg).apply {
+                            val mbc = DynamicsProcessing.MbcBand(true, 20000f, 2f, 20f, 6.0f, -24f, 6f, 0f, -80f, 1f, 3.5f)
+                            setMbcBandAllChannelsTo(0, mbc)
+                            setLimiterAllChannelsTo(
+                                DynamicsProcessing.Limiter(true, true, 0, 5f, 120f, 10f, -1.5f, 0f)
+                            )
+                            enabled = true
+                        }
+                    }
+                }
+                if (batch2Settings.manualBassStrength > 0) {
+                    runCatching {
+                        bass = BassBoost(0, sid).apply {
+                            setStrength(batch2Settings.manualBassStrength.coerceIn(0, 1000).toShort())
+                            enabled = true
+                        }
+                    }
+                }
+                if (batch2Settings.slowedReverb) {
+                    runCatching {
+                        reverb = PresetReverb(0, sid).apply {
+                            preset = PresetReverb.PRESET_LARGEHALL
+                            enabled = true
+                        }
+                    }
+                }
+                if (batch2Settings.manualVocalBoostMb != 0) {
+                    runCatching {
+                        vocalEq = Equalizer(0, sid).apply {
+                            val minMb = bandLevelRange[0].toInt()
+                            val maxMb = bandLevelRange[1].toInt()
+                            for (b in 0 until numberOfBands.toInt()) {
+                                val freqHz = getCenterFreq(b.toShort()) / 1000
+                                if (freqHz in 1000..3600) {
+                                    setBandLevel(
+                                        b.toShort(),
+                                        batch2Settings.manualVocalBoostMb.coerceIn(minMb, maxMb).toShort()
+                                    )
+                                }
+                            }
+                            enabled = true
+                        }
+                    }
+                }
+            }
+        }
+        onDispose {
+            runCatching { dp?.release() }
+            runCatching { bass?.release() }
+            runCatching { reverb?.release() }
+            runCatching { vocalEq?.release() }
+        }
     }
 
     LaunchedEffect(seekCommand) {
@@ -5943,6 +7222,14 @@ private fun NativeDspMediaPlayer(
         val mp = player ?: return@LaunchedEffect
         if (isPrepared) {
             performAccurateSeek(mp, target * 1000)
+        }
+    }
+
+    LaunchedEffect(seekMsCommand) {
+        val targetMs = seekMsCommand?.second ?: return@LaunchedEffect
+        val mp = player ?: return@LaunchedEffect
+        if (isPrepared) {
+            performAccurateSeek(mp, targetMs.toInt().coerceAtLeast(0))
         }
     }
 
@@ -5960,14 +7247,15 @@ private fun NativeDspMediaPlayer(
         safety.eqPreset,
         safety.noiseFilter,
         safety.audioBoost,
-        safety.playbackSpeed
+        safety.playbackSpeed,
+        batch2Settings.slowedReverb
     ) {
         val mp = player ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
         applyNativeDsp(equalizer, enhancer, noiseSuppressor, safety)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isPlaying) {
             runCatching {
-                val targetSpeed = safety.playbackSpeed.coerceIn(0.5f, 2.0f)
+                val targetSpeed = (if (batch2Settings.slowedReverb) 0.85f else safety.playbackSpeed).coerceIn(0.5f, 2.0f)
                 if (abs(mp.playbackParams.speed - targetSpeed) > 0.01f) {
                     mp.playbackParams = PlaybackParams().setSpeed(targetSpeed)
                 }
@@ -6304,9 +7592,13 @@ private fun NativeDspMediaPlayer(
                         isBuffering = true
                         true
                     }
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
+                        isBuffering = false
+                        true
+                    }
                     MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
                         isBuffering = false
+                        hasRenderedFirstFrame = true
                         true
                     }
                     else -> false
@@ -6509,12 +7801,17 @@ private fun NativeDspMediaPlayer(
                     .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
+                val effW = if (aspectMode == Batch1AspectMode.RATIO_16_9) 16 else videoWidthPx
+                val effH = if (aspectMode == Batch1AspectMode.RATIO_16_9) 9 else videoHeightPx
+                val effFill = safety.videoFillCrop ||
+                    aspectMode == Batch1AspectMode.FILL ||
+                    aspectMode == Batch1AspectMode.ZOOM
                 val transform = com.example.util.PlayerLayoutUtils.computeTextureViewportScale(
                     containerWidth = maxWidth.value,
                     containerHeight = maxHeight.value,
-                    videoWidth = videoWidthPx,
-                    videoHeight = videoHeightPx,
-                    fillCrop = safety.videoFillCrop
+                    videoWidth = effW,
+                    videoHeight = effH,
+                    fillCrop = effFill
                 )
                 val vidModifier = (if (transform.contentWidth > 0f && transform.contentHeight > 0f) {
                     Modifier.requiredSize(
@@ -6569,6 +7866,13 @@ private fun NativeDspMediaPlayer(
                     },
                     update = { tv ->
                         textureViewRef = tv
+                        latestOnSurfaceHostViewChanged(tv)
+                        Batch1PlayerStore.applyColorFilterToView(
+                            view = tv,
+                            brightness = videoBrightness,
+                            contrast = videoContrast,
+                            saturation = videoSaturation
+                        )
                         if (tv.isAvailable && activeSurface == null) {
                             tv.surfaceTexture?.let { st ->
                                 val newSurface = Surface(st)
@@ -6583,6 +7887,7 @@ private fun NativeDspMediaPlayer(
                         activeSurface = null
                         if (textureViewRef === tv) {
                             textureViewRef = null
+                            latestOnSurfaceHostViewChanged(null)
                         }
                     },
                     modifier = vidModifier.then(
@@ -6597,14 +7902,14 @@ private fun NativeDspMediaPlayer(
                     )
                 )
             }
-            if (!isPrepared || isBuffering) {
-                if (!isPrepared && media.thumbnailUrl.isNotBlank()) {
+            if (!isPrepared || (!isAudioOnly && !hasRenderedFirstFrame) || isBuffering) {
+                if ((!isPrepared || (!isAudioOnly && !hasRenderedFirstFrame)) && media.thumbnailUrl.isNotBlank()) {
                     AsyncImage(
                         model = media.thumbnailUrl,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        alpha = 0.42f
+                        alpha = 0.72f
                     )
                 }
                 Column(
@@ -6991,6 +8296,82 @@ private fun NativeDspMediaPlayer(
                             tint = Color.White,
                             modifier = Modifier.size(26.dp)
                         )
+                    }
+                }
+
+                // #54 Storyboard Frame Preview & #58 Chapter Tooltip while scrubbing
+                if (isUserScrubbing && durationMs > 0 && (storyboardPreviewEnabled || chapters.isNotEmpty())) {
+                    val scrubSec = ((sliderProgress * durationMs).toLong() / 1000L).toInt().coerceAtLeast(0)
+                    val bucketSec = (scrubSec / 5) * 5
+                    var scrubBitmap by remember(dataSource, bucketSec) {
+                        mutableStateOf<android.graphics.Bitmap?>(null)
+                    }
+                    LaunchedEffect(storyboardPreviewEnabled, dataSource, bucketSec) {
+                        if (storyboardPreviewEnabled) {
+                            scrubBitmap = Batch6PlayerManager.grabStoryboardFrame(
+                                context = context,
+                                streamUrl = dataSource,
+                                positionMs = bucketSec * 1000L
+                            )
+                        }
+                    }
+                    val activeChIdx = VideoChaptersParser.activeChapterIndex(chapters, scrubSec)
+                    val activeCh = chapters.getOrNull(activeChIdx)
+                    Surface(
+                        color = Color(0xEB0B0F18),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 58.dp)
+                            .border(1.dp, Color(0xFF2B324A), RoundedCornerShape(10.dp))
+                            .testTag("b6_native_scrub_tooltip")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (storyboardPreviewEnabled) {
+                                val bmp = scrubBitmap
+                                if (bmp != null) {
+                                    androidx.compose.foundation.Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Scrub frame preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(136.dp)
+                                            .height(76.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                } else if (media.thumbnailUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = media.thumbnailUrl,
+                                        contentDescription = "Scrub thumbnail fallback",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(136.dp)
+                                            .height(76.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                }
+                            }
+                            Text(
+                                text = VideoChapter.formatTimestamp(scrubSec) +
+                                    if (storyboardPreviewEnabled && scrubBitmap == null) " • Thumb" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            if (activeCh != null) {
+                                Text(
+                                    text = activeCh.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 

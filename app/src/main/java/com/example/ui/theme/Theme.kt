@@ -3,7 +3,10 @@ package com.example.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import com.example.model.ThemeMode
 
 private val OledColorScheme = darkColorScheme(
@@ -96,17 +99,50 @@ private val CinemaColorScheme = darkColorScheme(
 @Composable
 fun TrickA4ifTubeTheme(
     themeMode: ThemeMode = ThemeMode.OLED,
+    accentColorOverride: Color? = null,
+    highContrastMode: Boolean = false,
+    fontScaleMultiplier: Float = 1.0f,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when (themeMode) {
+    val baseScheme = when (themeMode) {
         ThemeMode.OLED -> OledColorScheme
         ThemeMode.AMOLED -> AmoledColorScheme
         ThemeMode.CINEMA -> CinemaColorScheme
     }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppTypography,
-        content = content
+    val withAccent = if (accentColorOverride != null) {
+        baseScheme.copy(
+            primary = accentColorOverride,
+            primaryContainer = accentColorOverride.copy(alpha = 0.22f),
+            onPrimaryContainer = Color.White,
+            onPrimary = Color(0xFF0A0A0F)
+        )
+    } else {
+        baseScheme
+    }
+    val finalScheme = if (highContrastMode) {
+        withAccent.copy(
+            outline = Color.White.copy(alpha = 0.58f),
+            outlineVariant = Color.White.copy(alpha = 0.34f),
+            onSurface = Color.White,
+            onBackground = Color.White,
+            onSurfaceVariant = Color(0xFFE4E4E7)
+        )
+    } else {
+        withAccent
+    }
+    val baseDensity = LocalDensity.current
+    val safeFontScale = fontScaleMultiplier.coerceIn(0.9f, 1.25f)
+    val scaledDensity = Density(
+        density = baseDensity.density,
+        fontScale = baseDensity.fontScale * safeFontScale
     )
+
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+        MaterialTheme(
+            colorScheme = finalScheme,
+            typography = AppTypography,
+            content = content
+        )
+    }
 }
+

@@ -102,6 +102,7 @@ private const val KEY_OPENROUTER = "openrouter_free_key"
 @Composable
 fun AdminHealthMirrorsSection(
     mediaApiClient: MediaApiClient,
+    aiAssistantClient: AiAssistantClient? = null,
     cloudflareWorkerUrl: String = mediaApiClient.cloudflareWorkerUrl,
     cloudflareEnabled: Boolean = mediaApiClient.cloudflareEnabled,
     cloudflareBackupWorkerUrls: List<String> = mediaApiClient.cloudflareBackupWorkerUrls,
@@ -114,10 +115,59 @@ fun AdminHealthMirrorsSection(
     onFixMirror: (mirrorKey: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var snapshots by remember { mutableStateOf<List<MirrorHealthSnapshot>>(emptyList()) }
     var lastRefreshedAt by remember { mutableStateOf("") }
     var cookieHealth by remember { mutableStateOf(YouTubeCookieHealthStatus()) }
+    var aiDiagNotes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var aiDiagLoadingId by remember { mutableStateOf<String?>(null) }
+    var copiedNotice by remember { mutableStateOf<String?>(null) }
     val adminScope = rememberCoroutineScope()
+
+    fun copyToClipboard(label: String, text: String) {
+        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cb?.setPrimaryClip(ClipData.newPlainText(label, text))
+        copiedNotice = label
+    }
+
+    fun buildBanglaFallbackDiagnostic(
+        featureName: String,
+        sourceModule: String,
+        statusLabel: String,
+        summary: String,
+        errorDetail: String,
+        canAutoFix: Boolean
+    ): String {
+        val reason = when {
+            sourceModule.contains("EndpointsConfig", ignoreCase = true) ||
+                errorDetail.contains("worker", ignoreCase = true) ||
+                errorDetail.contains("firestore", ignoreCase = true) ->
+                "এটি ক্লাউড/কনফিগ সংক্রান্ত সমস্যা। Firestore-এর app_config/endpoints ডকুমেন্টে activeWorkerUrl খালি বা অ্যাক্সেসযোগ্য নয়।"
+            sourceModule.contains("MediaApi", ignoreCase = true) ||
+                errorDetail.contains("bot", ignoreCase = true) ||
+                errorDetail.contains("403", ignoreCase = true) ||
+                errorDetail.contains("stream", ignoreCase = true) ->
+                "YouTube/মিরর রুট সাময়িকভাবে ব্লক বা রেট-লিমিটেড হতে পারে, তাই অ্যাপে অটো-ফিক্স করলে নেটওয়ার্ক কুলডাউন রিসেট হয় কিন্তু আপস্ট্রিম ব্লক দূর নাও হতে পারে।"
+            errorDetail.contains("tflite", ignoreCase = true) ||
+                errorDetail.contains("mediapipe", ignoreCase = true) ->
+                "APK-এর ভেতরের মডেল ফাইল (.tflite) বা MediaPipe SDK রিসোর্স মিসিং; এটি রানটাইমে ফিক্স করা যায় না, ফাইল চেক করে পুনরায় বিল্ড করতে হবে।"
+            sourceModule.contains("AdminController", ignoreCase = true) ||
+                errorDetail.contains("sign-in", ignoreCase = true) ||
+                errorDetail.contains("auth", ignoreCase = true) ->
+                "Master Admin Google Sign-In সেশন যাচাই হয়নি বা মেয়াদোত্তীর্ণ হয়েছে।"
+            else ->
+                if (canAutoFix) "লোকাল রিসেট চালানোর পরেও রিসোর্স/নেটওয়ার্ক সাড়া দিচ্ছে না।"
+                else "এটি রানটাইমে স্বয়ংক্রিয়ভাবে ফিক্স করা যায় না — নিচের ফাইলে ম্যানুয়ালি যাচাই করতে হবে।"
+        }
+        return buildString {
+            appendLine("ফিচার: $featureName ($statusLabel)")
+            appendLine("ফাইল/মডিউল: $sourceModule")
+            appendLine("সমস্যা: $summary")
+            if (errorDetail.isNotBlank()) appendLine("এরর ডিটেইল: $errorDetail")
+            appendLine("কারণ: $reason")
+            appendLine("করণীয়: $sourceModule ফাইলটি ওপেন করে উপরের এরর অংশটি যাচাই করুন।")
+        }.trim()
+    }
 
     fun reloadHealth() {
         snapshots = mediaApiClient.getMirrorHealthSnapshots()
@@ -289,6 +339,47 @@ fun AdminHealthMirrorsSection(
                             Text("Auto-Fix All", style = MaterialTheme.typography.labelMedium)
                         }
                     }
+
+                    val nonPassItems = liveDebugReport?.items?.filter {
+                        it.status != AdminFeatureProbeStatus.PASS
+                    }.orEmpty()
+                    if (nonPassItems.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val fullReport = buildString {
+                                    appendLine("TRICK A4IF TUBE — Admin Live Debug রিপোর্ট (${nonPassItems.size}টি সমস্যা)")
+                                    nonPassItems.forEachIndexed { idx, d ->
+                                        appendLine()
+                                        appendLine("${idx + 1}. ${d.featureName} [${d.status.label}]")
+                                        appendLine("   ফাইল/মডিউল: ${d.sourceModule}")
+                                        appendLine("   সারাংশ: ${d.summary}")
+                                        if (d.errorDetail.isNotBlank()) appendLine("   এরর: ${d.errorDetail}")
+                                        val note = aiDiagNotes[d.id]
+                                        if (!note.isNullOrBlank()) {
+                                            appendLine("   বাংলা ডায়াগনস্টিক:")
+                                            note.lines().forEach { line -> appendLine("   $line") }
+                                        }
+                                    }
+                                }
+                                copyToClipboard("সব সমস্যার রিপোর্ট কপি হয়েছে!", fullReport)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_copy_all_issues_btn")
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy All (বাংলা)", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (!copiedNotice.isNullOrBlank()) {
+                    Text(
+                        text = copiedNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                 }
 
                 if (liveDebugReport != null) {
@@ -359,17 +450,118 @@ fun AdminHealthMirrorsSection(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
-                                if (diag.status != AdminFeatureProbeStatus.PASS && diag.canAutoFix) {
-                                    Button(
-                                        enabled = !isDebugRunning,
-                                        onClick = { onFixFeatureIssue(diag.id) },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("admin_fix_issue_${diag.id}")
+                                if (diag.status != AdminFeatureProbeStatus.PASS) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(diag.fixActionLabel, style = MaterialTheme.typography.labelMedium)
+                                        if (diag.canAutoFix) {
+                                            Button(
+                                                enabled = !isDebugRunning,
+                                                onClick = { onFixFeatureIssue(diag.id) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_fix_issue_${diag.id}")
+                                            ) {
+                                                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(diag.fixActionLabel, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            enabled = aiDiagLoadingId != diag.id,
+                                            onClick = {
+                                                aiDiagLoadingId = diag.id
+                                                adminScope.launch {
+                                                    val fallback = buildBanglaFallbackDiagnostic(
+                                                        featureName = diag.featureName,
+                                                        sourceModule = diag.sourceModule,
+                                                        statusLabel = diag.status.label,
+                                                        summary = diag.summary,
+                                                        errorDetail = diag.errorDetail,
+                                                        canAutoFix = diag.canAutoFix
+                                                    )
+                                                    val resultText = if (aiAssistantClient != null) {
+                                                        val prompt = """
+                                                            তুমি একজন Android/Web সিনিয়র ইঞ্জিনিয়ার। নিচের হেলথ চেক এররটি বিশ্লেষণ করে সংক্ষেপে ৩-৪ লাইনে শুধুমাত্র বাংলায় বলো:
+                                                            ১) কেন লাইভ অটো-ফিক্স হচ্ছে না বা মূল কারণ কী
+                                                            ২) ঠিক কোন ফাইল/মডিউলে (${diag.sourceModule}) কী পরিবর্তন করতে হবে।
+                                                            তথ্য:
+                                                            Feature: ${diag.featureName}
+                                                            Status: ${diag.status.label}
+                                                            Module: ${diag.sourceModule}
+                                                            Summary: ${diag.summary}
+                                                            Error: ${diag.errorDetail}
+                                                            AutoFixable: ${diag.canAutoFix}
+                                                        """.trimIndent()
+                                                        val res = aiAssistantClient.askFreeAi(
+                                                            prompt = prompt,
+                                                            systemPrompt = "Always reply strictly in concise Bengali (বাংলা) with exact file/module names kept in English."
+                                                        )
+                                                        res.getOrNull()?.text?.trim()?.takeIf { it.isNotBlank() }
+                                                            ?: "$fallback\n\n(নোট: লাইভ AI এই মুহূর্তে পৌঁছানো যায়নি, তাই লোকাল বাংলা ডায়াগনস্টিক দেখানো হলো।)"
+                                                    } else {
+                                                        fallback
+                                                    }
+                                                    aiDiagNotes = aiDiagNotes + (diag.id to resultText)
+                                                    aiDiagLoadingId = null
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_ai_diagnose_${diag.id}")
+                                        ) {
+                                            if (aiDiagLoadingId == diag.id) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("বিশ্লেষণ হচ্ছে…", style = MaterialTheme.typography.labelMedium)
+                                            } else {
+                                                Icon(Icons.Filled.MonitorHeart, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("AI Diagnose (বাংলা)", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val body = aiDiagNotes[diag.id] ?: buildBanglaFallbackDiagnostic(
+                                                    featureName = diag.featureName,
+                                                    sourceModule = diag.sourceModule,
+                                                    statusLabel = diag.status.label,
+                                                    summary = diag.summary,
+                                                    errorDetail = diag.errorDetail,
+                                                    canAutoFix = diag.canAutoFix
+                                                )
+                                                copyToClipboard("${diag.featureName} রিপোর্ট কপি হয়েছে!", body)
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_copy_issue_${diag.id}")
+                                        ) {
+                                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Copy", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                    val aiNote = aiDiagNotes[diag.id]
+                                    if (!aiNote.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = aiNote,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

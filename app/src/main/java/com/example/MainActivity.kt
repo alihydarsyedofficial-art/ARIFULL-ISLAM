@@ -76,7 +76,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChildCare
@@ -91,7 +93,6 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NorthWest
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -103,7 +104,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -191,9 +191,39 @@ import com.example.ui.components.PlayerStage
 import com.example.ui.components.SlideDrawerContent
 import com.example.ui.components.UpNextQueuePane
 import com.example.ui.components.VideoFeedGrid
+import com.example.ui.components.Batch3HomeToolsBar
+import com.example.ui.components.Batch4HomeControls
+import com.example.ui.components.Batch5PrivacySection
+import com.example.ui.components.Batch8DiscoverySection
+import com.example.ui.components.Batch9OfflineIntegrityBar
+import com.example.ui.components.Batch9PinnedChannelsBar
+import com.example.ui.components.Batch9QueueAndHistoryTools
+import com.example.ui.components.Batch10SystemSection
+import com.example.ui.components.ChannelQuickPreviewSheet
 import com.example.ui.theme.EyeWarmthTint
 import com.example.ui.theme.TrickA4ifTubeTheme
+import com.example.util.Batch3FeedSettings
+import com.example.util.Batch3StudioStore
+import com.example.util.Batch4Manager
+import com.example.util.Batch4Settings
+import com.example.util.Batch5PrivacyManager
+import com.example.util.Batch5PrivacySettings
+import com.example.util.Batch8DiscoveryManager
+import com.example.util.Batch8DiscoverySettings
+import com.example.util.Batch9LibraryManager
+import com.example.util.Batch9LibrarySettings
+import com.example.util.Batch10SystemManager
+import com.example.util.Batch10SystemSettings
+import com.example.util.SystemProfileId
+import com.example.util.MoodPreset
+import com.example.util.ProfileSnapshot
+import com.example.util.WorkerLatencySample
+import com.example.util.WatchedDisplayMode
+import com.example.util.HomeSectionId
 import com.example.util.ZoneCatalog
+import android.view.MotionEvent
+import androidx.compose.runtime.mutableLongStateOf
+import com.example.widget.TubeQuickWidgetProvider
 import com.example.viewmodel.CloudAiViewModel
 import com.example.viewmodel.TubeViewModel
 import kotlinx.coroutines.launch
@@ -206,6 +236,8 @@ class MainActivity : ComponentActivity() {
 
     private val isInPipModeState = mutableStateOf(false)
     private val pipPlayPauseToggleTickState = mutableStateOf(0L)
+    private val pendingSharedVideoIdState = mutableStateOf<String?>(null)
+    private val pendingWidgetTabState = mutableStateOf<String?>(null)
     private var activeTubeViewModel: TubeViewModel? = null
     private var receiversRegistered = false
     private var lastPipPlayingState: Boolean? = null
@@ -233,6 +265,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val lastUserInteractionMsState = mutableLongStateOf(System.currentTimeMillis())
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null) {
+            lastUserInteractionMsState.longValue = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -247,6 +288,7 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
+        consumeExternalIntent(intent)
 
         registerLifecycleReceivers()
 
@@ -259,6 +301,20 @@ class MainActivity : ComponentActivity() {
             val cloudAiViewModel: CloudAiViewModel = viewModel()
             activeTubeViewModel = tubeViewModel
             val safety by tubeViewModel.safetySettings.collectAsStateWithLifecycle()
+            var batch10SettingsState by remember {
+                mutableStateOf(Batch10SystemManager.loadSettings(this@MainActivity))
+            }
+            val b10AccentColor = remember(batch10SettingsState.accentColorHex) {
+                if (batch10SettingsState.accentColorHex.isNotEmpty()) {
+                    runCatching {
+                        androidx.compose.ui.graphics.Color(
+                            android.graphics.Color.parseColor(batch10SettingsState.accentColorHex)
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
 
             LaunchedEffect(safety.sleepGuard) {
                 if (safety.sleepGuard) {
@@ -268,7 +324,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            TrickA4ifTubeTheme(themeMode = safety.themeMode) {
+            TrickA4ifTubeTheme(
+                themeMode = safety.themeMode,
+                accentColorOverride = b10AccentColor,
+                highContrastMode = batch10SettingsState.highContrastMode,
+                fontScaleMultiplier = batch10SettingsState.fontScale
+            ) {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (safety.appLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                 ) {
@@ -277,8 +338,19 @@ class MainActivity : ComponentActivity() {
                         cloudAiViewModel = cloudAiViewModel,
                         isInPipMode = isInPipModeState.value,
                         pipPlayPauseToggleTick = pipPlayPauseToggleTickState.value,
+                        pendingSharedVideoId = pendingSharedVideoIdState.value,
+                        onConsumeSharedVideoId = { pendingSharedVideoIdState.value = null },
+                        pendingWidgetTab = pendingWidgetTabState.value,
+                        onConsumeWidgetTab = { pendingWidgetTabState.value = null },
                         onSyncPipPlayingState = { playing -> syncPipActions(playing) },
-                        onEnterSystemPip = { launchSystemPip() }
+                        onEnterSystemPip = { launchSystemPip() },
+                        batch10Settings = batch10SettingsState,
+                        onUpdateBatch10Settings = { next ->
+                            batch10SettingsState = next
+                            Batch10SystemManager.saveSettings(this@MainActivity, next)
+                        },
+                        lastUserInteractionMs = lastUserInteractionMsState.longValue,
+                        onMarkUserInteraction = { lastUserInteractionMsState.longValue = System.currentTimeMillis() }
                     )
                 }
             }
@@ -306,6 +378,21 @@ class MainActivity : ComponentActivity() {
             )
             receiversRegistered = true
         }
+    }
+
+    private fun consumeExternalIntent(incoming: Intent?) {
+        Batch5PrivacyManager.extractSharedYouTubeId(incoming)?.let { id ->
+            pendingSharedVideoIdState.value = id
+        }
+        incoming?.getStringExtra(TubeQuickWidgetProvider.EXTRA_WIDGET_TAB)?.let { tab ->
+            pendingWidgetTabState.value = tab
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeExternalIntent(intent)
     }
 
     override fun onResume() {
@@ -405,8 +492,16 @@ private fun TrickA4ifTubeApp(
     cloudAiViewModel: CloudAiViewModel,
     isInPipMode: Boolean,
     pipPlayPauseToggleTick: Long,
+    pendingSharedVideoId: String? = null,
+    onConsumeSharedVideoId: () -> Unit = {},
+    pendingWidgetTab: String? = null,
+    onConsumeWidgetTab: () -> Unit = {},
     onSyncPipPlayingState: (Boolean) -> Unit,
-    onEnterSystemPip: () -> Unit
+    onEnterSystemPip: () -> Unit,
+    batch10Settings: Batch10SystemSettings,
+    onUpdateBatch10Settings: (Batch10SystemSettings) -> Unit,
+    lastUserInteractionMs: Long,
+    onMarkUserInteraction: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val safety by viewModel.safetySettings.collectAsStateWithLifecycle()
@@ -433,6 +528,121 @@ private fun TrickA4ifTubeApp(
     val cloudChatState by cloudAiViewModel.chatMessagesState.collectAsStateWithLifecycle()
     val cloudCreationsState by cloudAiViewModel.creationsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var batch3FeedSettings by remember {
+        mutableStateOf(Batch3StudioStore.loadFeedSettings(context))
+    }
+    var batch4Settings by remember {
+        mutableStateOf(Batch4Manager.loadSettings(context))
+    }
+    fun updateBatch4Settings(next: Batch4Settings) {
+        val prevLimit = batch4Settings.maxConcurrentDownloads
+        batch4Settings = next
+        Batch4Manager.saveSettings(context, next)
+        if (next.maxConcurrentDownloads != prevLimit) {
+            viewModel.refreshDownloadQueueConcurrency()
+        }
+    }
+    var batch8Settings by remember {
+        mutableStateOf(Batch8DiscoveryManager.loadSettings(context))
+    }
+    var channelPreviewTarget by remember { mutableStateOf<String?>(null) }
+    fun updateBatch8Settings(next: Batch8DiscoverySettings) {
+        batch8Settings = next
+        Batch8DiscoveryManager.saveSettings(context, next)
+    }
+    var batch9Settings by remember {
+        mutableStateOf(Batch9LibraryManager.loadSettings(context))
+    }
+    LaunchedEffect(uiState.upNextQueue) {
+        batch9Settings = Batch9LibraryManager.syncQueueTimestamps(context, batch9Settings, uiState.upNextQueue)
+    }
+    var batch5Settings by remember {
+        mutableStateOf(Batch5PrivacyManager.loadSettings(context))
+    }
+    var biometricUnlocked by remember {
+        mutableStateOf(!Batch5PrivacyManager.loadSettings(context).biometricLockEnabled)
+    }
+    var biometricError by remember { mutableStateOf<String?>(null) }
+    var b10Locked by remember { mutableStateOf(false) }
+    var b10UnlockPinInput by remember { mutableStateOf("") }
+    var b10UnlockError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(batch10Settings.autoLockMinutes, batch10Settings.pinHashHex) {
+        if (batch10Settings.autoLockMinutes <= 0 || !Batch10SystemManager.hasPinConfigured(batch10Settings)) {
+            b10Locked = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            val idleMs = System.currentTimeMillis() - lastUserInteractionMs
+            if (idleMs >= batch10Settings.autoLockMinutes * 60_000L) {
+                b10Locked = true
+            }
+        }
+    }
+    var todayScreenTimeSec by remember {
+        mutableStateOf(Batch5PrivacyManager.loadTodayScreenTimeSec(context))
+    }
+    var sessionElapsedSec by remember { mutableStateOf(0) }
+    var breakDialogMessage by remember { mutableStateOf<String?>(null) }
+    var nextBreakThresholdSec by remember { mutableStateOf(0) }
+    var nextDailyThresholdSec by remember { mutableStateOf(0) }
+    fun updateBatch5Settings(next: Batch5PrivacySettings) {
+        batch5Settings = next
+        Batch5PrivacyManager.saveSettings(context, next)
+        Batch5PrivacyManager.applyFlagSecure(context as? Activity, next.flagSecureEnabled)
+        if (!next.biometricLockEnabled) biometricUnlocked = true
+        nextBreakThresholdSec = if (next.breakReminderMinutes > 0) sessionElapsedSec + next.breakReminderMinutes * 60 else 0
+        nextDailyThresholdSec = if (next.dailyLimitMinutes > 0) maxOf(todayScreenTimeSec, next.dailyLimitMinutes * 60) else 0
+    }
+    LaunchedEffect(batch5Settings.flagSecureEnabled) {
+        Batch5PrivacyManager.applyFlagSecure(context as? Activity, batch5Settings.flagSecureEnabled)
+    }
+    LaunchedEffect(Unit) {
+        nextBreakThresholdSec = if (batch5Settings.breakReminderMinutes > 0) batch5Settings.breakReminderMinutes * 60 else 0
+        nextDailyThresholdSec = if (batch5Settings.dailyLimitMinutes > 0) batch5Settings.dailyLimitMinutes * 60 else 0
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            sessionElapsedSec += 15
+            todayScreenTimeSec = Batch5PrivacyManager.addTodayScreenTimeSec(context, 15)
+            if (batch5Settings.dailyLimitMinutes > 0 && nextDailyThresholdSec > 0 && todayScreenTimeSec >= nextDailyThresholdSec) {
+                breakDialogMessage = "Daily screen-time limit (${batch5Settings.dailyLimitMinutes}m) reached. Take a rest or continue for 10 more minutes."
+                nextDailyThresholdSec = 0
+            } else if (batch5Settings.breakReminderMinutes > 0 && nextBreakThresholdSec > 0 && sessionElapsedSec >= nextBreakThresholdSec) {
+                breakDialogMessage = "You have been watching for ${batch5Settings.breakReminderMinutes} minutes. Consider resting your eyes briefly."
+                nextBreakThresholdSec = 0
+            }
+        }
+    }
+    LaunchedEffect(pendingSharedVideoId) {
+        val vid = pendingSharedVideoId ?: return@LaunchedEffect
+        viewModel.playMedia(
+            MediaItem(
+                id = vid,
+                title = "Shared YouTube Video",
+                channel = "YouTube",
+                thumbnailUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
+                source = com.example.model.MediaSource.YOUTUBE
+            ),
+            PlaybackMode.MP4
+        )
+        onConsumeSharedVideoId()
+    }
+    LaunchedEffect(pendingWidgetTab) {
+        val tabName = pendingWidgetTab ?: return@LaunchedEffect
+        runCatching { MainTab.valueOf(tabName) }.getOrNull()?.let { target ->
+            viewModel.selectTab(target)
+        }
+        onConsumeWidgetTab()
+    }
+    var activeSmartCategoryId by remember { mutableStateOf<String?>(null) }
+    var continueWatchingList by remember {
+        mutableStateOf(Batch3StudioStore.loadContinueWatching(context))
+    }
+    LaunchedEffect(uiState.currentMedia?.id, uiState.activeTab) {
+        if (uiState.activeTab == MainTab.EXPLORE) {
+            continueWatchingList = Batch3StudioStore.loadContinueWatching(context)
+        }
+    }
 
     // Sync per-user AI self-training profile seamlessly if the user signs in or switches account
     DisposableEffect(viewModel) {
@@ -453,10 +663,13 @@ private fun TrickA4ifTubeApp(
     var showHiddenAdminController by remember { mutableStateOf(false) }
     var announcementDismissed by remember { mutableStateOf(false) }
     val adminControllerRepo = remember(context) { AdminControllerRepository(context.applicationContext) }
+    var controllerConfig by remember { mutableStateOf(AppControllerConfig()) }
+    var isAdminSessionUnlocked by remember {
+        mutableStateOf(adminControllerRepo.hasCachedVerifiedSession(null))
+    }
     val activationRepo = remember(context) { ActivationRepository(context.applicationContext) }
     var activationState by remember { mutableStateOf<ActivationAccessState>(ActivationAccessState.Checking) }
     var activationCheckTrigger by remember { mutableStateOf(0) }
-    var controllerConfig by remember { mutableStateOf(AppControllerConfig()) }
     var clientBanStatus by remember { mutableStateOf(ClientBanStatus()) }
     var banCheckTrigger by remember { mutableStateOf(0) }
     var customLogoVersion by remember {
@@ -720,6 +933,21 @@ private fun TrickA4ifTubeApp(
         }
     }
 
+    val watchedMediaIds = remember(watchHistory) {
+        watchHistory.map { it.mediaId }.toSet()
+    }
+    val smartRankedSuggestions = remember(
+        uiState.searchQuery,
+        uiState.liveSearchSuggestions,
+        batch3FeedSettings.searchHistory
+    ) {
+        Batch8DiscoveryManager.rankSmartSuggestions(
+            query = uiState.searchQuery,
+            history = batch3FeedSettings.searchHistory,
+            remoteSuggestions = uiState.liveSearchSuggestions,
+            limit = 8
+        )
+    }
     val filteredFeed = remember(
         uiState.rawFeed,
         uiState.activeZoneId,
@@ -729,9 +957,83 @@ private fun TrickA4ifTubeApp(
         uiState.durationFilter,
         uiState.searchSort,
         safety,
-        customTopicLock
+        customTopicLock,
+        batch3FeedSettings.blockedChannels,
+        batch3FeedSettings.blockedKeywords,
+        batch3FeedSettings.smartCategories,
+        activeSmartCategoryId,
+        batch4Settings.dedupeEnabled,
+        batch4Settings.moodPreset,
+        batch8Settings.uploadDateFilter,
+        batch8Settings.minDurationMin,
+        batch8Settings.maxDurationMin,
+        batch8Settings.regionMixEnabled,
+        batch8Settings.bdRatioPct,
+        batch8Settings.watchedMode,
+        watchedMediaIds
     ) {
-        viewModel.getFilteredFeed()
+        val base = viewModel.getFilteredFeed()
+        val parsedOps = if (uiState.isSearchActive) {
+            Batch8DiscoveryManager.parseSearchOperators(uiState.searchQuery)
+        } else {
+            null
+        }
+        val opFiltered = if (parsedOps != null && parsedOps.hasOperators) {
+            base.filter { Batch8DiscoveryManager.matchesSearchOperators(it, parsedOps) }
+        } else {
+            base
+        }
+        val byRange = Batch8DiscoveryManager.filterByDurationRange(
+            opFiltered,
+            batch8Settings.minDurationMin,
+            batch8Settings.maxDurationMin
+        )
+        val (byDate, unknownTsCount) = Batch8DiscoveryManager.filterByUploadDate(
+            byRange,
+            batch8Settings.uploadDateFilter
+        )
+        val byWatched = if (batch8Settings.watchedMode == WatchedDisplayMode.HIDE) {
+            byDate.filterNot { it.id in watchedMediaIds }
+        } else {
+            byDate
+        }
+        val unblocked = Batch3StudioStore.filterBlockedItems(byWatched, batch3FeedSettings)
+        val activeSmartCat = if (!uiState.isSearchActive) {
+            batch3FeedSettings.smartCategories.firstOrNull { it.id == activeSmartCategoryId }
+        } else {
+            null
+        }
+        val smartFiltered = Batch3StudioStore.filterBySmartCategory(unblocked, activeSmartCat)
+        val moodFiltered = if (!uiState.isSearchActive) {
+            Batch4Manager.filterByMood(smartFiltered, batch4Settings.moodPreset)
+        } else {
+            smartFiltered
+        }
+        val (deduped, removedCount) = if (batch4Settings.dedupeEnabled) {
+            Batch4Manager.deduplicateFeedItems(moodFiltered)
+        } else {
+            moodFiltered to 0
+        }
+        val mixed = Batch8DiscoveryManager.blendMultiRegion(
+            deduped,
+            batch8Settings.regionMixEnabled,
+            batch8Settings.bdRatioPct
+        )
+        Triple(mixed, removedCount, unknownTsCount)
+    }
+    val dedupeRemovedCount = filteredFeed.second
+    val batch8UnknownTsCount = filteredFeed.third
+    val batch8MixResult = filteredFeed.first
+    val resolvedFilteredFeed = batch8MixResult.items
+    val batch8TopicTags = remember(resolvedFilteredFeed) {
+        Batch8DiscoveryManager.extractTopicTags(resolvedFilteredFeed, maxTags = 10)
+    }
+    val batch3SeriesGroups = remember(resolvedFilteredFeed, batch3FeedSettings.seriesGroupingEnabled) {
+        if (batch3FeedSettings.seriesGroupingEnabled) {
+            Batch3StudioStore.groupSeriesEpisodes(resolvedFilteredFeed)
+        } else {
+            emptyList()
+        }
     }
 
     val offlineMediaIds = remember(offlineMedia) {
@@ -818,6 +1120,9 @@ private fun TrickA4ifTubeApp(
                 banCheckTrigger += 1
                 activationCheckTrigger += 1
             },
+            onSessionStateChanged = { unlocked ->
+                isAdminSessionUnlocked = unlocked
+            },
             onDismiss = {
                 showHiddenAdminController = false
                 activationCheckTrigger += 1
@@ -883,7 +1188,7 @@ private fun TrickA4ifTubeApp(
                                 aiEnabled = features.aiAssistant,
                                 searchEnabled = features.search,
                                 searchQuery = uiState.searchQuery,
-                                liveSuggestions = uiState.liveSearchSuggestions,
+                                liveSuggestions = smartRankedSuggestions,
                                 isFetchingSuggestions = uiState.isFetchingLiveSuggestions,
                                 isExploreTab = uiState.activeTab == MainTab.EXPLORE,
                                 durationFilter = uiState.durationFilter,
@@ -895,6 +1200,9 @@ private fun TrickA4ifTubeApp(
                                 onSearchFocus = { viewModel.refreshCountrySuggestions() },
                                 onSuggestionSelect = { suggestion ->
                                     keyboardController?.hide()
+                                    if (!batch5Settings.incognitoMode) {
+                                        batch3FeedSettings = Batch3StudioStore.addSearchHistory(context, batch3FeedSettings, suggestion)
+                                    }
                                     viewModel.updateSearchQuery(suggestion)
                                     viewModel.submitSearch()
                                 },
@@ -903,6 +1211,9 @@ private fun TrickA4ifTubeApp(
                                 },
                                 onSearchSubmit = {
                                     keyboardController?.hide()
+                                    if (!batch5Settings.incognitoMode) {
+                                        batch3FeedSettings = Batch3StudioStore.addSearchHistory(context, batch3FeedSettings, uiState.searchQuery)
+                                    }
                                     viewModel.submitSearch()
                                 },
                                 onVoiceSearch = {
@@ -1031,7 +1342,11 @@ private fun TrickA4ifTubeApp(
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             // Live Admin New-Feature Announcement Banner pushed from Firebase
                             AnimatedVisibility(
-                                visible = controllerConfig.showCustomAnnouncement &&
+                                visible = Batch10SystemManager.isAnnouncementActiveAt(
+                                    enabled = controllerConfig.showCustomAnnouncement,
+                                    startAtMs = batch10Settings.announcementStartAtMs,
+                                    endAtMs = batch10Settings.announcementEndAtMs
+                                ) &&
                                     !announcementDismissed &&
                                     (controllerConfig.customAnnouncementTitle.isNotBlank() ||
                                         controllerConfig.customAnnouncementBody.isNotBlank())
@@ -1086,7 +1401,7 @@ private fun TrickA4ifTubeApp(
                                                 }
                                             ) {
                                                 Icon(
-                                                    Icons.Filled.OpenInNew,
+                                                    Icons.AutoMirrored.Filled.OpenInNew,
                                                     contentDescription = "Open announcement link",
                                                     tint = MaterialTheme.colorScheme.secondary
                                                 )
@@ -1227,6 +1542,9 @@ private fun TrickA4ifTubeApp(
                                                     FilterChip(
                                                         selected = false,
                                                         onClick = {
+                                                            if (!batch5Settings.incognitoMode) {
+                                                                batch3FeedSettings = Batch3StudioStore.addSearchHistory(context, batch3FeedSettings, suggestion)
+                                                            }
                                                             viewModel.updateSearchQuery(suggestion)
                                                             viewModel.submitSearch()
                                                         },
@@ -1251,7 +1569,7 @@ private fun TrickA4ifTubeApp(
 
                             when (uiState.activeTab) {
                                 MainTab.EXPLORE -> VideoFeedGrid(
-                                    feed = filteredFeed,
+                                    feed = resolvedFilteredFeed,
                                     isLoading = uiState.isLoadingFeed,
                                     isLoadingMore = uiState.isLoadingMoreFeed,
                                     hasMore = uiState.hasMoreFeed,
@@ -1359,7 +1677,10 @@ private fun TrickA4ifTubeApp(
                                     },
                                     onVisibleItemsChanged = { visibleItems ->
                                         viewModel.prefetchVisibleFeedStreams(visibleItems)
-                                    }
+                                    },
+                                    watchedMediaIds = watchedMediaIds,
+                                    dimWatched = batch8Settings.watchedMode == WatchedDisplayMode.DIM,
+                                    onOpenChannelPreview = { ch -> channelPreviewTarget = ch }
                                 )
 
                                 MainTab.QUEUE -> Box(
@@ -1383,7 +1704,20 @@ private fun TrickA4ifTubeApp(
                                         onClearHistory = { viewModel.clearWatchHistory() },
                                         loadingMediaId = if (uiState.isDirectStreamLoading) uiState.currentMedia?.id else null,
                                         streamStateFeedback = uiState.streamStateFeedback,
-                                        prebufferedVideoIds = uiState.prebufferedVideoIds
+                                        prebufferedVideoIds = uiState.prebufferedVideoIds,
+                                        hideDefaultQueueRows = true,
+                                        topToolsHeader = {
+                                            Batch9QueueAndHistoryTools(
+                                                settings = batch9Settings,
+                                                queue = uiState.upNextQueue,
+                                                watchHistory = watchHistory,
+                                                feedPool = uiState.rawFeed,
+                                                onUpdateSettings = { batch9Settings = it },
+                                                onReplaceQueue = { viewModel.replaceQueue(it) },
+                                                onEnqueueItems = { viewModel.enqueueBatch(it) },
+                                                onPlayMedia = { viewModel.playMedia(it, PlaybackMode.MP4) }
+                                            )
+                                        }
                                     )
                                 }
 
@@ -1412,7 +1746,17 @@ private fun TrickA4ifTubeApp(
                                         onRetryDownload = { viewModel.retryDownload(it) },
                                         onCancelDownload = { viewModel.cancelDownload(it) },
                                         onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
-                                        onPlayCompletedDownload = { viewModel.playMedia(it) }
+                                        onPlayCompletedDownload = { viewModel.playMedia(it) },
+                                        batch4Settings = batch4Settings,
+                                        watchedIds = watchedMediaIds,
+                                        onUpdateBatch4Settings = { updateBatch4Settings(it) },
+                                        topToolsHeader = {
+                                            Batch9OfflineIntegrityBar(
+                                                offlineItems = offlineMedia,
+                                                settings = batch9Settings,
+                                                onUpdateSettings = { batch9Settings = it }
+                                            )
+                                        }
                                     )
                                 }
 
@@ -1460,6 +1804,13 @@ private fun TrickA4ifTubeApp(
                                     onSetSleepTimerMinutes = { viewModel.setSleepTimerMinutes(it) },
                                     onSetSleepTimerEndOfVideo = { viewModel.setSleepTimerEndOfVideo(it) },
                                     onExtendSleepTimer = { viewModel.extendSleepTimerMinutes(it) },
+                                    onPlayLocalMedia = { localItem ->
+                                        viewModel.playMedia(
+                                            localItem,
+                                            if (localItem.mimeType?.startsWith("audio/") == true) PlaybackMode.MP3 else PlaybackMode.MP4
+                                        )
+                                    },
+                                    onShuffleLikedMix = { tracks -> viewModel.shuffleLikedMix(tracks) },
                                     isInPipMode = isInPipMode,
                                     isMiniPlayer = isMiniPlayerMode,
                                     isFullscreenLandscape = !isInPipMode && isActiveLandscapeFullscreen,
@@ -1631,6 +1982,347 @@ private fun TrickA4ifTubeApp(
                 },
                 onOpenFullScreenAi = {
                     viewModel.openFullScreenAi()
+                },
+                feedToolsSlot = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Batch9PinnedChannelsBar(
+                            channels = (safety.priorityChannels + safety.subscribedChannels).toList(),
+                            onChannelTap = { ch ->
+                                showControlPanel = false
+                                channelPreviewTarget = ch
+                            }
+                        )
+                        Batch8DiscoverySection(
+                            settings = batch8Settings,
+                            currentSearchQuery = uiState.searchQuery,
+                            isSearchActive = uiState.isSearchActive,
+                            unknownTimestampCount = batch8UnknownTsCount,
+                            bdItemCount = batch8MixResult.bdCount,
+                            inItemCount = batch8MixResult.inCount,
+                            topicTags = batch8TopicTags,
+                            smartSuggestions = smartRankedSuggestions,
+                            onUpdateSettings = { updateBatch8Settings(it) },
+                            onTogglePinQuery = { q ->
+                                batch8Settings = Batch8DiscoveryManager.togglePinnedQuery(context, batch8Settings, q)
+                            },
+                            onRunSearchQuery = { q ->
+                                if (!batch5Settings.incognitoMode) {
+                                    batch3FeedSettings = Batch3StudioStore.addSearchHistory(context, batch3FeedSettings, q)
+                                }
+                                showControlPanel = false
+                                viewModel.updateSearchQuery(q)
+                                viewModel.submitSearch()
+                            },
+                            onSurpriseMe = {
+                                val picked = Batch8DiscoveryManager.pickSurpriseVideo(
+                                    candidates = resolvedFilteredFeed.ifEmpty { uiState.rawFeed },
+                                    watchedIds = watchedMediaIds,
+                                    blockedChannels = batch3FeedSettings.blockedChannels,
+                                    blockedKeywords = batch3FeedSettings.blockedKeywords
+                                )
+                                if (picked != null) {
+                                    showControlPanel = false
+                                    viewModel.playMedia(picked, PlaybackMode.MP4)
+                                }
+                            }
+                        )
+                        Batch4HomeControls(
+                            settings = batch4Settings,
+                            dedupeRemovedCount = dedupeRemovedCount,
+                            blockShorts = safety.blockShorts,
+                            onUpdateSettings = { updateBatch4Settings(it) },
+                            onToggleBlockShorts = { viewModel.toggleBlockShorts() },
+                            onImportPlaylistItems = { items, _ ->
+                                items.forEach { viewModel.addToQueue(it) }
+                            }
+                        )
+                        val hideContinue = HomeSectionId.CONTINUE in batch4Settings.hiddenHomeSections
+                        val hideSeries = HomeSectionId.SERIES in batch4Settings.hiddenHomeSections
+                        Batch3HomeToolsBar(
+                            continueWatching = if (hideContinue) emptyList() else continueWatchingList,
+                            feedSettings = batch3FeedSettings,
+                            activeSmartCategoryId = activeSmartCategoryId,
+                            seriesGroups = if (hideSeries) emptyList() else batch3SeriesGroups,
+                            onResumeEntry = { item ->
+                                showControlPanel = false
+                                viewModel.playMedia(item, PlaybackMode.MP4)
+                            },
+                            onRemoveContinue = { mediaId ->
+                                continueWatchingList = Batch3StudioStore.removeContinueWatching(context, mediaId)
+                            },
+                            onSelectSmartCategory = { id ->
+                                activeSmartCategoryId = id
+                            },
+                            onAddSmartCategory = { label, keywords ->
+                                batch3FeedSettings = Batch3StudioStore.addSmartCategory(
+                                    context,
+                                    batch3FeedSettings,
+                                    label,
+                                    keywords
+                                )
+                            },
+                            onDeleteSmartCategory = { id ->
+                                val next = batch3FeedSettings.copy(
+                                    smartCategories = batch3FeedSettings.smartCategories.filterNot { it.id == id }
+                                )
+                                batch3FeedSettings = next
+                                Batch3StudioStore.saveFeedSettings(context, next)
+                                if (activeSmartCategoryId == id) activeSmartCategoryId = null
+                            },
+                            onUpdateFeedSettings = { next ->
+                                batch3FeedSettings = next
+                                Batch3StudioStore.saveFeedSettings(context, next)
+                            },
+                            onRunHistoryQuery = { q ->
+                                batch3FeedSettings = Batch3StudioStore.addSearchHistory(context, batch3FeedSettings, q)
+                                showControlPanel = false
+                                viewModel.updateSearchQuery(q)
+                                viewModel.submitSearch()
+                            }
+                        )
+                    }
+                },
+                batch5Slot = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Batch5PrivacySection(
+                            settings = batch5Settings,
+                            todayScreenTimeSec = todayScreenTimeSec,
+                            onUpdateSettings = { updateBatch5Settings(it) },
+                            onSelectProfile = { profile ->
+                                viewModel.updateSafety { it.copy(blockShorts = profile.forceHideShorts) }
+                                updateBatch4Settings(batch4Settings.copy(moodPreset = profile.defaultMood))
+                            },
+                            onBackupRestored = {
+                                batch3FeedSettings = Batch3StudioStore.loadFeedSettings(context)
+                                batch4Settings = Batch4Manager.loadSettings(context)
+                                batch5Settings = Batch5PrivacyManager.loadSettings(context)
+                                batch8Settings = Batch8DiscoveryManager.loadSettings(context)
+                                batch9Settings = Batch9LibraryManager.loadSettings(context)
+                                onUpdateBatch10Settings(Batch10SystemManager.loadSettings(context))
+                                Batch5PrivacyManager.applyFlagSecure(context as? Activity, batch5Settings.flagSecureEnabled)
+                            }
+                        )
+                        val isAdminEmailMatch = remember(controllerConfig.adminEmail) {
+                            val currentEmail = runCatching {
+                                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty()
+                            }.getOrDefault("")
+                            currentEmail.isNotBlank() &&
+                                controllerConfig.adminEmail.isNotBlank() &&
+                                currentEmail.equals(controllerConfig.adminEmail, ignoreCase = true)
+                        }
+                        Batch10SystemSection(
+                            settings = batch10Settings,
+                            isAdminAuthorized = isAdminEmailMatch || isAdminSessionUnlocked || showHiddenAdminController,
+                            announcementEnabled = controllerConfig.showCustomAnnouncement,
+                            onUpdateSettings = onUpdateBatch10Settings,
+                            onSwitchProfile = { nextProfile: SystemProfileId ->
+                                Batch10SystemManager.saveProfileSnapshot(
+                                    context,
+                                    batch10Settings.activeProfile,
+                                    ProfileSnapshot(
+                                        blockShorts = safety.blockShorts,
+                                        moodPresetName = batch4Settings.moodPreset.id,
+                                        activeZoneId = uiState.activeZoneId,
+                                        savedAtMs = System.currentTimeMillis()
+                                    )
+                                )
+                                val restored = Batch10SystemManager.loadProfileSnapshot(context, nextProfile)
+                                    ?: Batch10SystemManager.defaultProfileSnapshot(nextProfile)
+                                viewModel.updateSafety { it.copy(blockShorts = restored.blockShorts) }
+                                updateBatch4Settings(
+                                    batch4Settings.copy(moodPreset = MoodPreset.fromId(restored.moodPresetName))
+                                )
+                                viewModel.selectZone(restored.activeZoneId)
+                                onUpdateBatch10Settings(batch10Settings.copy(activeProfile = nextProfile))
+                                Batch10SystemManager.incrementFeatureUsage(context, "profile_switch")
+                            },
+                            onLockNow = { b10Locked = true },
+                            onProbeLatency = {
+                                scope.launch(Dispatchers.IO) {
+                                    val endpoint = com.example.config.EndpointsConfig.getActiveWorkerUrl(context)
+                                        .trim()
+                                        .trimEnd('/')
+                                    val probeUrl = if (endpoint.isNotBlank()) {
+                                        "$endpoint/api/yt?action=health"
+                                    } else {
+                                        "https://www.youtube.com/generate_204"
+                                    }
+                                    val result = viewModel.mediaApiClient.probeNetworkEndpoint(probeUrl, 4000L)
+                                    val statusCode = result.first
+                                    val latencyMs = result.second
+                                    Batch10SystemManager.recordLatencySample(
+                                        context,
+                                        WorkerLatencySample(
+                                            tsMs = System.currentTimeMillis(),
+                                            latencyMs = latencyMs,
+                                            ok = statusCode in 200..399,
+                                            statusCode = statusCode
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            )
+        }
+
+        // #44 Calm Screen Time Limit & Break Reminder Dialog
+        breakDialogMessage?.let { msg ->
+            AlertDialog(
+                onDismissRequest = {
+                    breakDialogMessage = null
+                    nextBreakThresholdSec = sessionElapsedSec + 600
+                    if (batch5Settings.dailyLimitMinutes > 0) nextDailyThresholdSec = todayScreenTimeSec + 600
+                },
+                title = { Text("Take a Short Break") },
+                text = { Text(msg) },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            breakDialogMessage = null
+                            viewModel.closePlayer()
+                        }
+                    ) { Text("Close Player") }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            breakDialogMessage = null
+                            nextBreakThresholdSec = sessionElapsedSec + 600
+                            if (batch5Settings.dailyLimitMinutes > 0) nextDailyThresholdSec = todayScreenTimeSec + 600
+                        }
+                    ) { Text("Continue 10m") }
+                }
+            )
+        }
+
+        // #78 Channel Quick-Preview Sheet
+        channelPreviewTarget?.let { previewCh ->
+            val previewVideos = remember(previewCh, uiState.rawFeed, watchHistory) {
+                Batch8DiscoveryManager.getChannelRecentVideos(
+                    channelName = previewCh,
+                    sources = uiState.rawFeed + watchHistory.map { it.toMediaItem() }
+                )
+            }
+            ChannelQuickPreviewSheet(
+                channelName = previewCh,
+                videos = previewVideos,
+                onDismiss = { channelPreviewTarget = null },
+                onPlay = { item -> viewModel.playMedia(item, PlaybackMode.MP4) },
+                onAddToQueue = { item -> viewModel.addToQueue(item) },
+                onBrowseFullChannel = { ch ->
+                    viewModel.updateSearchQuery(ch)
+                    viewModel.submitSearch()
+                }
+            )
+        }
+
+        // #64 Duplicate Queue Guard Dialog
+        uiState.pendingDuplicateQueueItem?.let { dupItem ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissDuplicateQueuePrompt() },
+                title = { Text("Already in Up Next Queue") },
+                text = { Text("\"${dupItem.title}\" is already queued. Add it again or skip?") },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissDuplicateQueuePrompt() }) {
+                        Text("Skip")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.confirmDuplicateQueueAdd() }) {
+                        Text("Add Anyway")
+                    }
+                }
+            )
+        }
+
+        // #43 Native Biometric App Lock Gate
+        if (batch5Settings.biometricLockEnabled && !biometricUnlocked) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("App Locked") },
+                text = {
+                    Text(biometricError ?: "Verify fingerprint, face, or screen lock to open TRICK A4IF TUBE.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val act = context as? Activity
+                            if (act == null) {
+                                biometricUnlocked = true
+                            } else {
+                                Batch5PrivacyManager.promptBiometricAuth(
+                                    activity = act,
+                                    onAuthenticated = {
+                                        biometricError = null
+                                        biometricUnlocked = true
+                                    },
+                                    onError = { err -> biometricError = err }
+                                )
+                            }
+                        }
+                    ) { Text("Unlock") }
+                }
+            )
+        }
+
+        // #92 Inactivity Auto-Lock PIN / Biometric Gate
+        if (b10Locked && Batch10SystemManager.hasPinConfigured(batch10Settings)) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("App Auto-Locked") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Locked after ${batch10Settings.autoLockMinutes} min of inactivity.")
+                        androidx.compose.material3.OutlinedTextField(
+                            value = b10UnlockPinInput,
+                            onValueChange = {
+                                b10UnlockPinInput = it.filter(Char::isDigit).take(8)
+                                b10UnlockError = null
+                            },
+                            label = { Text("4–8 digit PIN") },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        b10UnlockError?.let { err ->
+                            Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                dismissButton = {
+                    val act = context as? Activity
+                    if (act != null && batch5Settings.biometricLockEnabled) {
+                        TextButton(
+                            onClick = {
+                                Batch5PrivacyManager.promptBiometricAuth(
+                                    activity = act,
+                                    onAuthenticated = {
+                                        b10UnlockPinInput = ""
+                                        b10UnlockError = null
+                                        onMarkUserInteraction()
+                                        b10Locked = false
+                                    },
+                                    onError = { err -> b10UnlockError = err }
+                                )
+                            }
+                        ) { Text("Biometric") }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (Batch10SystemManager.verifyPin(b10UnlockPinInput, batch10Settings)) {
+                                b10UnlockPinInput = ""
+                                b10UnlockError = null
+                                onMarkUserInteraction()
+                                b10Locked = false
+                            } else {
+                                b10UnlockError = "Incorrect PIN."
+                            }
+                        }
+                    ) { Text("Unlock") }
                 }
             )
         }
@@ -1694,6 +2386,7 @@ private fun TrickA4ifTubeApp(
                 onConfigUpdated = { updated -> controllerConfig = updated },
                 onCustomLogoChanged = { ver -> customLogoVersion = ver },
                 onBanListChanged = { banCheckTrigger += 1 },
+                onSessionStateChanged = { unlocked -> isAdminSessionUnlocked = unlocked },
                 onDismiss = { showHiddenAdminController = false }
             )
         }
@@ -1981,6 +2674,47 @@ private fun TrickA4ifTubeApp(
                                     showHiddenAdminController = true
                                 }
                             }
+                    )
+                }
+            }
+        }
+
+        // Floating Admin Studio quick-return pill — strictly visible ONLY while a verified Master Admin session is active
+        if (isAdminSessionUnlocked && !showHiddenAdminController && !clientBanStatus.isBanned) {
+            Surface(
+                onClick = { showHiddenAdminController = true },
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 14.dp,
+                        bottom = if (uiState.currentMedia != null && isMiniPlayerMode) 142.dp else 76.dp
+                    )
+                    .heightIn(min = 48.dp)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .testTag("admin_session_return_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = "Return to Admin Studio",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Admin",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }
@@ -2393,7 +3127,7 @@ private fun TubeTopBar(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (searchQuery.isBlank()) Icons.Filled.TrendingUp else Icons.Filled.Search,
+                                    imageVector = if (searchQuery.isBlank()) Icons.AutoMirrored.Filled.TrendingUp else Icons.Filled.Search,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -2447,9 +3181,7 @@ private fun TubeTopBar(
                                         isSearchFocused = false
                                         focusManager.clearFocus()
                                     },
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("close_suggestion_box_btn")
+                                    modifier = Modifier.testTag("close_suggestion_box_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
@@ -2479,7 +3211,7 @@ private fun TubeTopBar(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (searchQuery.isBlank()) Icons.Filled.TrendingUp else Icons.Filled.Search,
+                                    imageVector = if (searchQuery.isBlank()) Icons.AutoMirrored.Filled.TrendingUp else Icons.Filled.Search,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)

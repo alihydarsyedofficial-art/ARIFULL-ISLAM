@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -221,6 +222,7 @@ fun HiddenAdminControllerDialog(
     onConfigUpdated: (AppControllerConfig) -> Unit,
     onCustomLogoChanged: (Long) -> Unit = {},
     onBanListChanged: () -> Unit = {},
+    onSessionStateChanged: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -252,11 +254,13 @@ fun HiddenAdminControllerDialog(
                     isMasterAdminSignedIn = true
                     isUnlocked = true
                     adminEmail = repository.currentAdminEmail()
+                    onSessionStateChanged(true)
                 }
                 AdminSessionVerifyState.DENIED -> {
                     isMasterAdminSignedIn = false
                     isUnlocked = false
                     adminEmail = null
+                    onSessionStateChanged(false)
                     statusText = "Access denied: Only the authorized Master Admin account is permitted."
                 }
                 AdminSessionVerifyState.TRANSIENT_ERROR -> {
@@ -265,6 +269,7 @@ fun HiddenAdminControllerDialog(
                         isMasterAdminSignedIn = true
                         isUnlocked = true
                         adminEmail = repository.currentAdminEmail()
+                        onSessionStateChanged(true)
                     }
                 }
             }
@@ -272,6 +277,7 @@ fun HiddenAdminControllerDialog(
             isMasterAdminSignedIn = false
             isUnlocked = false
             adminEmail = null
+            onSessionStateChanged(false)
         }
     }
 
@@ -308,6 +314,7 @@ fun HiddenAdminControllerDialog(
                         adminEmail = repository.currentAdminEmail()
                         isMasterAdminSignedIn = true
                         isUnlocked = true
+                        onSessionStateChanged(true)
                         statusText = "Verified Firebase Master Admin signed in (${adminEmail.orEmpty()})."
                     }.onFailure { err ->
                         statusText = err.message ?: "Master Admin Google Sign-In failed. Please try again."
@@ -540,6 +547,7 @@ fun HiddenAdminControllerDialog(
                                             adminEmail = null
                                             isMasterAdminSignedIn = false
                                             isUnlocked = false
+                                            onSessionStateChanged(false)
                                             statusText = "Signed out of Master Admin."
                                         }
                                         onSelectDone()
@@ -615,12 +623,21 @@ fun HiddenAdminControllerDialog(
                                         ) {
                                             Text("Sign In", style = MaterialTheme.typography.labelSmall)
                                         }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = onDismiss,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_switch_to_youtube_btn")
+                                        ) {
+                                            Text("YouTube", style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                     IconButton(
                                         onClick = onDismiss,
                                         modifier = Modifier.testTag("admin_studio_close_btn")
                                     ) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close Admin Studio")
+                                        Icon(Icons.Filled.Close, contentDescription = "Minimize Admin Studio")
                                     }
                                 }
                             }
@@ -666,6 +683,7 @@ fun HiddenAdminControllerDialog(
                                     AdminSectionTab.HEALTH -> {
                                         AdminHealthMirrorsSection(
                                             mediaApiClient = mediaApiClient,
+                                            aiAssistantClient = aiAssistantClient,
                                             cloudflareWorkerUrl = draft.cloudflareWorkerUrl,
                                             cloudflareEnabled = draft.cloudflareEnabled,
                                             cloudflareBackupWorkerUrls = draft.cloudflareBackupWorkerUrls,

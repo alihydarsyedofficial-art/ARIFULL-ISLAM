@@ -13,6 +13,7 @@ import {
   Film,
   Headphones,
   Languages,
+  Lock,
   Moon,
   Music,
   Pause,
@@ -46,10 +47,81 @@ import {
 import { MovieVerifyCommentsPanel } from './MovieVerifyCommentsPanel';
 import { buildSafeShareUrl } from '../utils/advancedPlayerFeatures';
 import type { AdminFeatureFlags } from '../utils/firebaseAdmin';
-import { TURBO_HLS_CONFIG } from '../shared/player/turboPlayer';
+import {
+  TURBO_HLS_CONFIG,
+  preconnectOrigin,
+  resolveWebAdaptiveNetworkProfile,
+} from '../shared/player/turboPlayer';
 import { findActiveCue, type SubtitleCue } from '../shared/subtitles/parser';
 import { fetchVideoSubtitles, translateCueWindow } from '../shared/subtitles/translator';
 import { PlayerOverflowMenu } from './PlayerOverflowMenu';
+import { Batch1ControlsSheet } from './Batch1ControlsSheet';
+import { Batch2AudioSheet } from './Batch2AudioSheet';
+import { Batch3PlayerSheet } from './Batch3PlayerSheet';
+import { Batch6PlayerSheet } from './Batch6PlayerSheet';
+import { Batch7AudioSheet } from './Batch7AudioSheet';
+import { DrivingModeOverlay } from './DrivingModeOverlay';
+import {
+  type Batch1PlayerPrefs,
+  type TimestampBookmark,
+  addTimestampBookmark,
+  captureVideoFrameSnapshot,
+  computeVideoStageStyle,
+  loadBatch1Prefs,
+  loadBookmarksForVideo,
+  removeTimestampBookmark,
+  resolveEndedRepeatAction,
+  saveBatch1Prefs,
+} from '../utils/batch1PlayerStore';
+import {
+  type Batch2AudioPrefs,
+  createRoomImpulseResponse,
+  loadBatch2AudioPrefs,
+  saveBatch2AudioPrefs,
+} from '../utils/batch2AudioStore';
+import {
+  type Batch3PlayerPrefs,
+  downloadSubtitleFile,
+  loadBatch3PlayerPrefs,
+  recordContinueWatching,
+  saveBatch3PlayerPrefs,
+} from '../utils/batch3StudioStore';
+import {
+  type AbClipBookmark,
+  type Batch6PlayerPrefs,
+  type TrackTrim,
+  addAbClipBookmark,
+  formatClock,
+  getActiveChapterIndex,
+  loadAbClipBookmarks,
+  loadBatch6Prefs,
+  loadSavedChaptersText,
+  loadTrackTrim,
+  parseChaptersText,
+  removeAbClipBookmark,
+  sampleAmbientRgbFromThumbnail,
+  sampleAmbientRgbFromVideo,
+  saveBatch6Prefs,
+  saveChaptersText,
+  saveTrackTrim,
+} from '../utils/batch6PlayerStore';
+import {
+  type Batch7AudioPrefs,
+  type CustomEqPreset,
+  computeSleepFadeMultiplier,
+  deleteCustomEqPreset,
+  getSavedSpeedForChannel,
+  isTrackLiked,
+  loadBatch7Prefs,
+  loadCustomEqPresets,
+  loadLikedTracks,
+  loadLyricsNote,
+  saveBatch7Prefs,
+  saveCustomEqPreset,
+  saveLyricsNote,
+  saveSpeedForChannel,
+  toggleLikedTrack,
+} from '../utils/batch7AudioStore';
 import {
   buildStreamProxyUrl,
   loadCloudflareEdgeConfig,
@@ -101,6 +173,7 @@ interface PlayerHostProps {
   onToggleNoiseFilter?: () => void;
   onUpdateAbLoop: (a: number | null, b: number | null) => void;
   onCycleSpeed: () => void;
+  onPrevious?: () => void;
   onNext: () => void;
   onVideoEnded: () => void;
   onRetryDirectStream: (item: MediaItem, resumeSec?: number) => void;
@@ -126,6 +199,10 @@ interface PlayerHostProps {
   onSetSleepTimerMinutes?: (minutes: number) => void;
   onSetSleepTimerEndOfVideo?: (enabled: boolean) => void;
   onExtendSleepTimer?: (extraMinutes?: number) => void;
+  onPlayLocalFile?: (file: File) => void;
+  onShuffleLikedMix?: (tracks: MediaItem[]) => void;
+  batch7PrefsOverride?: Batch7AudioPrefs;
+  onBatch7PrefsChanged?: (next: Batch7AudioPrefs) => void;
 }
 
 type YtInstance = {
@@ -209,6 +286,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onToggleNoiseFilter,
   onUpdateAbLoop,
   onCycleSpeed,
+  onPrevious,
   onNext,
   onVideoEnded,
   onRetryDirectStream,
@@ -229,6 +307,10 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onSetSleepTimerMinutes,
   onSetSleepTimerEndOfVideo,
   onExtendSleepTimer,
+  onPlayLocalFile,
+  onShuffleLikedMix,
+  batch7PrefsOverride,
+  onBatch7PrefsChanged,
 }) => {
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
@@ -252,7 +334,116 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const gainNodeRef = useRef<GainNode | null>(null);
   const bassFilterRef = useRef<BiquadFilterNode | null>(null);
   const trebleFilterRef = useRef<BiquadFilterNode | null>(null);
+  const manualBassRef = useRef<BiquadFilterNode | null>(null);
+  const manualVocalRef = useRef<BiquadFilterNode | null>(null);
+  const reverbConvolverRef = useRef<ConvolverNode | null>(null);
+  const reverbDryGainRef = useRef<GainNode | null>(null);
+  const reverbWetGainRef = useRef<GainNode | null>(null);
+  const monoGainRef = useRef<GainNode | null>(null);
+  const pannerRef = useRef<StereoPannerNode | null>(null);
+  const fadeGainRef = useRef<GainNode | null>(null);
   const noiseGateRafRef = useRef<number | null>(null);
+  const [batch2Prefs, setBatch2Prefs] = useState<Batch2AudioPrefs>(() => loadBatch2AudioPrefs());
+  const batch2PrefsRef = useRef<Batch2AudioPrefs>(batch2Prefs);
+  const [batch3Prefs, setBatch3Prefs] = useState<Batch3PlayerPrefs>(() => loadBatch3PlayerPrefs());
+  const updateBatch3Prefs = (next: Batch3PlayerPrefs) => {
+    setBatch3Prefs(next);
+    saveBatch3PlayerPrefs(next);
+  };
+  const [batch6Prefs, setBatch6Prefs] = useState<Batch6PlayerPrefs>(() => loadBatch6Prefs());
+  const batch6PrefsRef = useRef<Batch6PlayerPrefs>(batch6Prefs);
+  const updateBatch6Prefs = (next: Batch6PlayerPrefs) => {
+    const saved = saveBatch6Prefs(next);
+    setBatch6Prefs(saved);
+    batch6PrefsRef.current = saved;
+  };
+  const [batch6SpeedOverride, setBatch6SpeedOverride] = useState<number | null>(null);
+  const [localBatch7Prefs, setLocalBatch7Prefs] = useState<Batch7AudioPrefs>(() => loadBatch7Prefs());
+  const batch7Prefs = batch7PrefsOverride ?? localBatch7Prefs;
+  const updateBatch7Prefs = (next: Batch7AudioPrefs) => {
+    const saved = saveBatch7Prefs(next);
+    setLocalBatch7Prefs(saved);
+    onBatch7PrefsChanged?.(saved);
+  };
+  const [likedTracksCount, setLikedTracksCount] = useState<number>(() => loadLikedTracks().length);
+  const [currentLiked, setCurrentLiked] = useState<boolean>(() => isTrackLiked(media.id));
+  const [customEqPresets, setCustomEqPresets] = useState<CustomEqPreset[]>(() => loadCustomEqPresets());
+  const [lyricsNote, setLyricsNote] = useState<string>(() => loadLyricsNote(media.id));
+  const [savedChannelSpeed, setSavedChannelSpeed] = useState<number | null>(() =>
+    getSavedSpeedForChannel(media.channel),
+  );
+  const [hold2xActive, setHold2xActive] = useState(false);
+  const hold2xTimerRef = useRef<number | null>(null);
+  const hold2xOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const [fineVolumePct, setFineVolumePct] = useState<number | null>(null);
+  const [trackTrim, setTrackTrim] = useState<TrackTrim>(() => loadTrackTrim(media.id));
+  const appliedIntroTrimRef = useRef(false);
+  const appliedOutroTrimRef = useRef(false);
+  const [chaptersText, setChaptersText] = useState<string>(() => loadSavedChaptersText(media.id));
+  const chapters = useMemo(() => parseChaptersText(chaptersText), [chaptersText]);
+  const [abClips, setAbClips] = useState<AbClipBookmark[]>(() => loadAbClipBookmarks(media.id));
+  const [ambientRgb, setAmbientRgb] = useState<string | null>(null);
+  const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [scrubHoverFrac, setScrubHoverFrac] = useState<number | null>(null);
+  const [scrubPreviewUrl, setScrubPreviewUrl] = useState<string | null>(null);
+  const scrubVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scrubFrameCacheRef = useRef<Map<string, string>>(new Map());
+  const [showDrivingMode, setShowDrivingMode] = useState(false);
+  const updateBatch2Prefs = (next: Batch2AudioPrefs) => {
+    setBatch2Prefs(next);
+    batch2PrefsRef.current = next;
+    saveBatch2AudioPrefs(next);
+  };
+  const effectivePlaybackSpeed = hold2xActive
+    ? 2.0
+    : batch2Prefs.slowedReverb
+      ? 0.85
+      : batch6SpeedOverride ?? safety.playbackSpeed;
+  const triggerSmoothFadeIn = () => {
+    if (!batch2PrefsRef.current.smoothFade) return;
+    const ctx = audioCtxRef.current;
+    const fadeGain = fadeGainRef.current;
+    if (!ctx || !fadeGain || ctx.state === 'closed') return;
+    try {
+      const now = ctx.currentTime;
+      fadeGain.gain.cancelScheduledValues(now);
+      fadeGain.gain.setValueAtTime(0.02, now);
+      fadeGain.gain.linearRampToValueAtTime(1.0, now + 0.55);
+    } catch {
+      // ignore
+    }
+  };
+  const triggerSmoothFadeOutThen = (cb: () => void) => {
+    if (!batch2PrefsRef.current.smoothFade) {
+      cb();
+      return;
+    }
+    const ctx = audioCtxRef.current;
+    const fadeGain = fadeGainRef.current;
+    if (!ctx || !fadeGain || ctx.state === 'closed') {
+      cb();
+      return;
+    }
+    try {
+      const now = ctx.currentTime;
+      fadeGain.gain.cancelScheduledValues(now);
+      fadeGain.gain.setValueAtTime(Math.max(0.02, fadeGain.gain.value), now);
+      fadeGain.gain.linearRampToValueAtTime(0.01, now + 0.28);
+      window.setTimeout(() => {
+        cb();
+        try {
+          if (fadeGainRef.current && audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+            const t2 = audioCtxRef.current.currentTime;
+            fadeGainRef.current.gain.setValueAtTime(1.0, t2);
+          }
+        } catch {
+          // ignore
+        }
+      }, 290);
+    } catch {
+      cb();
+    }
+  };
   const [isDubSpeaking, setIsDubSpeaking] = useState(false);
 
   const [currentSec, setCurrentSec] = useState(0);
@@ -276,6 +467,37 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const [wifiOnlyOn, setWifiOnlyOn] = useState(false);
   const [showDownloadPicker, setShowDownloadPicker] = useState(false);
   const downloadAnchorRef = useRef<HTMLDivElement | null>(null);
+  const [batch1Prefs, setBatch1Prefs] = useState<Batch1PlayerPrefs>(() => loadBatch1Prefs());
+  const batch1PrefsRef = useRef<Batch1PlayerPrefs>(batch1Prefs);
+  const [bookmarks, setBookmarks] = useState<TimestampBookmark[]>(() =>
+    loadBookmarksForVideo(media.id),
+  );
+  const [touchLocked, setTouchLocked] = useState(false);
+  const [unlockProgressPct, setUnlockProgressPct] = useState(0);
+  const unlockTimerRef = useRef<number | null>(null);
+  const unlockRafRef = useRef<number | null>(null);
+  const [repeatCompletedCount, setRepeatCompletedCount] = useState(0);
+  const repeatCompletedRef = useRef(0);
+  const [autoplayCountdownSec, setAutoplayCountdownSec] = useState<number | null>(null);
+  const [pinchScale, setPinchScale] = useState(1);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartScaleRef = useRef(1);
+  const [gestureBrightness, setGestureBrightness] = useState(1);
+  const [gestureHud, setGestureHud] = useState<string | null>(null);
+  const gestureHudTimerRef = useRef<number | null>(null);
+  const gestureStateRef = useRef<{
+    startX: number;
+    startY: number;
+    mode: 'none' | 'bright' | 'vol' | 'seek';
+    originBright: number;
+    originVol: number;
+    originSec: number;
+    pendingSeekSec: number | null;
+    moved: boolean;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' }>({ time: 0, side: 'left' });
+  const silenceSinceRef = useRef<number | null>(null);
+  const handleTrackEndedRef = useRef<() => void>(() => {});
   const [downloadFormatChoice, setDownloadFormatChoice] = useState<'mp4' | 'mp3'>('mp4');
   const [downloadQualityChoice, setDownloadQualityChoice] = useState<'AUTO' | 'HD_720' | 'SD_360'>(
     safety.downloadQuality,
@@ -313,8 +535,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   const mediaRef = useRef(media);
 
   useEffect(() => {
-    playbackSpeedRef.current = safety.playbackSpeed;
-  }, [safety.playbackSpeed]);
+    playbackSpeedRef.current = effectivePlaybackSpeed;
+  }, [effectivePlaybackSpeed]);
 
   useEffect(() => {
     setVocalFilterOverride(Boolean(safety.islamicMode));
@@ -345,6 +567,18 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   }, [media]);
 
   useEffect(() => {
+    void ensureYouTubeIframeApi();
+  }, []);
+
+  useEffect(() => {
+    const hostEl = ytHostRef.current;
+    if (!hostEl) return;
+    if (isVideoReady || embedError) {
+      hostEl.style.backgroundImage = '';
+    }
+  }, [isVideoReady, embedError]);
+
+  useEffect(() => {
     setStartDraft(safety.abLoopA !== null ? String(safety.abLoopA) : '');
     setEndDraft(safety.abLoopB !== null ? String(safety.abLoopB) : '');
   }, [safety.abLoopA, safety.abLoopB]);
@@ -361,7 +595,39 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     setTranslatedCueMap({});
     setSubtitleStatus('');
     setShowDownloadPicker(false);
+    setBookmarks(loadBookmarksForVideo(media.id));
+    setRepeatCompletedCount(0);
+    repeatCompletedRef.current = 0;
+    setAutoplayCountdownSec(null);
+    setPinchScale(1);
+    silenceSinceRef.current = null;
   }, [media.id, media.source, media.streamUrl]);
+
+  useEffect(() => {
+    batch1PrefsRef.current = batch1Prefs;
+    saveBatch1Prefs(batch1Prefs);
+  }, [batch1Prefs]);
+
+  useEffect(() => {
+    if (autoplayCountdownSec === null) return;
+    if (autoplayCountdownSec <= 0) {
+      setAutoplayCountdownSec(null);
+      onVideoEndedRef.current();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setAutoplayCountdownSec((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [autoplayCountdownSec]);
+
+  useEffect(() => {
+    return () => {
+      if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current);
+      if (unlockRafRef.current !== null) window.cancelAnimationFrame(unlockRafRef.current);
+      if (gestureHudTimerRef.current !== null) window.clearTimeout(gestureHudTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!showDownloadPicker) return;
@@ -402,12 +668,19 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     return () => ctrl.abort();
   }, [subtitleLang, subtitleSourceLang, subtitleCues, currentSec, media.id]);
 
-  const activeSubtitleText = useMemo(() => {
-    if (subtitleLang === 'off' || !subtitleCues.length) return '';
+  const activeSubtitleCueData = useMemo(() => {
+    if (subtitleLang === 'off' || !subtitleCues.length) return null;
     const cue = findActiveCue(subtitleCues, Math.round(currentSec * 1000));
-    if (!cue) return '';
-    return translatedCueMap[cue.id] || cue.text;
-  }, [subtitleLang, subtitleCues, currentSec, translatedCueMap]);
+    if (!cue) return null;
+    const translated = (translatedCueMap[cue.id] || '').trim();
+    const original = (cue.text || '').trim();
+    return {
+      original,
+      primary: translated || original,
+      showBoth: Boolean(safety.bilingualCaptions && translated && original && translated !== original),
+    };
+  }, [subtitleLang, subtitleCues, currentSec, translatedCueMap, safety.bilingualCaptions]);
+  const activeSubtitleText = activeSubtitleCueData?.primary || '';
 
   useEffect(() => {
     return () => {
@@ -507,6 +780,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       safeDestroyYtPlayer(ytPlayerRef);
       const hostEl = ytHostRef.current;
       if (hostEl) {
+        hostEl.style.backgroundImage = '';
         while (hostEl.firstChild) {
           hostEl.removeChild(hostEl.firstChild);
         }
@@ -516,10 +790,12 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
     let cancelled = false;
     let playbackStarted = false;
+    let triedStandardEmbed = false;
+    let standardFallbackTimer: number | null = null;
     let lastYtState = -1;
     const readyFallbackTimer = window.setTimeout(() => {
       if (!cancelled) setIsVideoReady(true);
-    }, 1200);
+    }, 4500);
 
     // Smart Watchdog: only switch to direct stream if YouTube stays truly unstarted/blocked
     // (never tear down an already buffering/playing/user-paused YouTube player).
@@ -534,10 +810,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         setEmbedError(null);
         onRetryDirectStreamRef.current(media, 0);
       }
-    }, 4200);
+    }, 8500);
 
     const hostEl = ytHostRef.current;
     if (hostEl) {
+      const safePoster = media.thumbnailUrl && /^https?:\/\//i.test(media.thumbnailUrl)
+        ? media.thumbnailUrl.replace(/['"()\\]/g, '')
+        : '';
+      hostEl.style.backgroundImage = safePoster ? `url("${safePoster}")` : '';
+      hostEl.style.backgroundSize = 'cover';
+      hostEl.style.backgroundPosition = 'center';
+      hostEl.style.backgroundRepeat = 'no-repeat';
       safeDestroyYtPlayer(ytPlayerRef);
       while (hostEl.firstChild) {
         hostEl.removeChild(hostEl.firstChild);
@@ -564,7 +847,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       iframe.style.border = '0';
       iframe.style.display = 'block';
       iframe.onload = () => {
-        if (!cancelled) setIsVideoReady(true);
+        // Keep poster visible briefly until YouTube Player API signals ready/playing (fallback timer covers blocked APIs)
       };
       hostEl.appendChild(iframe);
 
@@ -580,7 +863,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 if (cancelled) return;
                 setIsVideoReady(true);
                 try {
-                  if (hdClarityRef.current) {
+                  const netProfile = resolveWebAdaptiveNetworkProfile();
+                  if (hdClarityRef.current && netProfile.allowForceHd) {
                     ev.target.setPlaybackQualityRange?.('hd720', 'hd1080');
                     ev.target.setPlaybackQuality?.('hd1080');
                   }
@@ -594,7 +878,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 if (cancelled) return;
                 lastYtState = ev.data;
                 if (ev.data === 1 || ev.data === 3) {
-                  if (hdClarityRef.current) {
+                  const netProfile = resolveWebAdaptiveNetworkProfile();
+                  if (hdClarityRef.current && netProfile.allowForceHd) {
                     try {
                       ev.target?.setPlaybackQualityRange?.('hd720', 'hd1080');
                       ev.target?.setPlaybackQuality?.('hd1080');
@@ -610,12 +895,36 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   playbackStarted = true;
                 }
                 setIsPlaying(ev.data === 1);
-                if (ev.data === 0) onVideoEndedRef.current();
+                if (ev.data === 0) handleTrackEndedRef.current();
               },
               onError: (ev: { data: number }) => {
                 if (cancelled) return;
-                playbackStarted = true;
                 const code = Number(ev.data || 0);
+                if ([101, 150, 152, 153].includes(code) && !triedStandardEmbed) {
+                  triedStandardEmbed = true;
+                  setIsVideoReady(false);
+                  setEmbedError(null);
+                  try {
+                    iframe.src = `https://www.youtube.com/embed/${safeId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&fs=1${origin}`;
+                    if (standardFallbackTimer !== null) window.clearTimeout(standardFallbackTimer);
+                    standardFallbackTimer = window.setTimeout(() => {
+                      if (cancelled || playbackStarted || lastYtState === 1 || lastYtState === 2 || lastYtState === 3) {
+                        return;
+                      }
+                      if (!autoFallbackIdsRef.current.has(media.id)) {
+                        autoFallbackIdsRef.current.add(media.id);
+                        const curT = Number(ytPlayerRef.current?.getCurrentTime?.() || 0);
+                        setIsVideoReady(false);
+                        setEmbedError(null);
+                        onRetryDirectStreamRef.current(media, Math.floor(curT));
+                      }
+                    }, 4500);
+                    return;
+                  } catch {
+                    // fall through to direct stream fallback
+                  }
+                }
+                playbackStarted = true;
                 if ([2, 4, 5, 100, 101, 150, 152, 153].includes(code)) {
                   if (!autoFallbackIdsRef.current.has(media.id)) {
                     autoFallbackIdsRef.current.add(media.id);
@@ -640,6 +949,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       cancelled = true;
       window.clearTimeout(readyFallbackTimer);
       window.clearTimeout(stallFallbackTimer);
+      if (standardFallbackTimer !== null) window.clearTimeout(standardFallbackTimer);
       safeDestroyYtPlayer(ytPlayerRef);
     };
   }, [media.id, isYouTube, isMp3Mode]);
@@ -653,6 +963,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     let hlsInstance: Hls | null = null;
     let hlsRecoveredNetwork = false;
     let hlsRecoveredMedia = false;
+    let hlsFrameFallbackTimer: number | null = null;
 
     const startPlayback = () => {
       const playPromise = el.play();
@@ -679,28 +990,38 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       setEmbedError(reasonMsg);
     };
 
+    if (/^https?:\/\//i.test(directSrc)) {
+      preconnectOrigin(directSrc);
+    }
+
     if (isDirectHls) {
       // Safari / iOS native HLS playback
       if (el.canPlayType('application/vnd.apple.mpegurl')) {
         el.src = directSrc;
         startPlayback();
       } else if (Hls.isSupported()) {
-        const navConn = (navigator as unknown as { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
-        const slowNet = Boolean(navConn?.saveData) || /(^|-)2g|3g/.test(String(navConn?.effectiveType || ''));
+        const netProfile = resolveWebAdaptiveNetworkProfile();
         hlsInstance = new Hls({
           ...TURBO_HLS_CONFIG,
           enableWorker: true,
           lowLatencyMode: false,
           capLevelToPlayerSize: true,
-          maxBufferLength: slowNet ? 18 : 30,
-          maxMaxBufferLength: slowNet ? 36 : 60,
-          startLevel: slowNet ? 0 : -1,
+          abrEwmaDefaultEstimate: netProfile.initialBitrateBps,
+          maxBufferLength: netProfile.maxBufferLength,
+          maxMaxBufferLength: netProfile.maxMaxBufferLength,
+          backBufferLength: netProfile.backBufferLength,
+          fragLoadingTimeOut: netProfile.fragLoadingTimeOut,
+          startLevel: netProfile.startLevel,
         });
         hlsInstance.loadSource(directSrc);
         hlsInstance.attachMedia(el);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-          setIsVideoReady(true);
           startPlayback();
+          // Reveal video once first frame decodes (onLoadedData/onCanPlay/onPlay), with 1800ms safety reveal
+          if (hlsFrameFallbackTimer !== null) window.clearTimeout(hlsFrameFallbackTimer);
+          hlsFrameFallbackTimer = window.setTimeout(() => {
+            setIsVideoReady(true);
+          }, 1800);
         });
         hlsInstance.on(Hls.Events.ERROR, (_ev, data) => {
           if (!data?.fatal) return;
@@ -740,6 +1061,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     }, 4800);
     return () => {
       window.clearTimeout(loadWatchdog);
+      if (hlsFrameFallbackTimer !== null) window.clearTimeout(hlsFrameFallbackTimer);
       if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
@@ -815,26 +1137,224 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   }, [features.faceBlur, isMp3Mode, isYouTube, safety.faceBlurMode, media.id, directSrc]);
 
   useEffect(() => {
+    const baseVol = fineVolumePct ?? targetVolumePct;
+    // #62 Sleep Timer Smooth Fade-Out over final 30s
+    const sleepFade = computeSleepFadeMultiplier(
+      batch7Prefs.sleepFadeOutEnabled,
+      sleepTimerRemainingSec,
+    );
+    const effectiveVol = Math.max(0, Math.min(100, Math.round(baseVol * sleepFade)));
     try {
       const yt = ytPlayerRef.current;
       if (yt) {
-        yt.setPlaybackRate?.(safety.playbackSpeed);
-        if (targetVolumePct <= 0) {
+        yt.setPlaybackRate?.(effectivePlaybackSpeed);
+        if (effectiveVol <= 0) {
           yt.mute?.();
         } else {
           yt.unMute?.();
-          yt.setVolume?.(targetVolumePct);
+          yt.setVolume?.(effectiveVol);
         }
       }
     } catch {
       // ignore
     }
-    const el = htmlMediaRef.current;
+    const el = htmlMediaRef.current as (HTMLVideoElement & {
+      preservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+      mozPreservesPitch?: boolean;
+    }) | null;
     if (el) {
-      el.playbackRate = safety.playbackSpeed;
-      el.volume = Math.max(0, Math.min(1, targetVolumePct / 100));
+      // #67 Real Pitch Lock toggle
+      if ('preservesPitch' in el) el.preservesPitch = batch7Prefs.pitchLockEnabled;
+      if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = batch7Prefs.pitchLockEnabled;
+      if ('mozPreservesPitch' in el) el.mozPreservesPitch = batch7Prefs.pitchLockEnabled;
+      el.playbackRate = effectivePlaybackSpeed;
+      el.volume = Math.max(0, Math.min(1, effectiveVol / 100));
     }
-  }, [safety.playbackSpeed, targetVolumePct]);
+  }, [effectivePlaybackSpeed, targetVolumePct, fineVolumePct, batch7Prefs.sleepFadeOutEnabled, batch7Prefs.pitchLockEnabled, sleepTimerRemainingSec]);
+
+  // Reset per-video Batch 6 & Batch 7 local state on video change
+  useEffect(() => {
+    setTrackTrim(loadTrackTrim(media.id));
+    appliedIntroTrimRef.current = false;
+    appliedOutroTrimRef.current = false;
+    setChaptersText(loadSavedChaptersText(media.id));
+    setAbClips(loadAbClipBookmarks(media.id));
+    setScrubHoverFrac(null);
+    setScrubPreviewUrl(null);
+    scrubFrameCacheRef.current.clear();
+    setCurrentLiked(isTrackLiked(media.id));
+    setLikedTracksCount(loadLikedTracks().length);
+    setLyricsNote(loadLyricsNote(media.id));
+    const chSpd = getSavedSpeedForChannel(media.channel);
+    setSavedChannelSpeed(chSpd);
+    if (batch7Prefs.perChannelSpeedMemory && chSpd !== null) {
+      setBatch6SpeedOverride(chSpd);
+    }
+  }, [media.id, media.channel]);
+
+  useEffect(() => {
+    setBatch6SpeedOverride(null);
+  }, [safety.playbackSpeed]);
+
+  // #55 Enforce user-configured Intro / Outro Trim cleanly (zero SponsorBlock)
+  useEffect(() => {
+    if (isMp3Mode || !isPlaying) return;
+    const dur =
+      (htmlMediaRef.current && Number.isFinite(htmlMediaRef.current.duration) && htmlMediaRef.current.duration > 0
+        ? htmlMediaRef.current.duration
+        : 0) ||
+      bgPlayback.durationSec ||
+      media.durationSec ||
+      0;
+    if (trackTrim.introSec > 0 && !appliedIntroTrimRef.current && currentSec < trackTrim.introSec - 0.5) {
+      appliedIntroTrimRef.current = true;
+      seekTo(trackTrim.introSec);
+      showGestureHud(`Skipped intro (${formatClock(trackTrim.introSec)})`);
+      return;
+    }
+    if (
+      trackTrim.outroSec > 0 &&
+      !appliedOutroTrimRef.current &&
+      dur > trackTrim.introSec + trackTrim.outroSec + 2 &&
+      currentSec >= dur - trackTrim.outroSec
+    ) {
+      appliedOutroTrimRef.current = true;
+      handleTrackEndedRef.current();
+    }
+  }, [currentSec, isPlaying, isMp3Mode, trackTrim, bgPlayback.durationSec, media.durationSec]);
+
+  // #56 Auto-pause on tab/window hide ONLY while Background Play is OFF
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) return;
+      if (!batch6PrefsRef.current.autoPauseOnTabHide) return;
+      if (bgPlayback.isActive || isMp3Mode) return;
+      if (isYouTube && ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.pauseVideo?.();
+        } catch {
+          // ignore
+        }
+      } else if (htmlMediaRef.current && !htmlMediaRef.current.paused) {
+        htmlMediaRef.current.pause();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [bgPlayback.isActive, isMp3Mode, isYouTube]);
+
+  // #60 Real throttled Ambient Cinema Glow color sampling
+  useEffect(() => {
+    if (!batch6Prefs.ambientGlowEnabled || isMinimized || isMp3Mode) {
+      setAmbientRgb(null);
+      return;
+    }
+    let cancelled = false;
+    if (!ambientCanvasRef.current) {
+      ambientCanvasRef.current = document.createElement('canvas');
+    }
+    const sampleThumb = () => {
+      if (!media.thumbnailUrl) return;
+      void sampleAmbientRgbFromThumbnail(media.thumbnailUrl).then((rgb) => {
+        if (!cancelled && rgb) setAmbientRgb(rgb);
+      });
+    };
+    sampleThumb();
+    if (isYouTube || !isCorsSafeDirectSrc) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const id = window.setInterval(() => {
+      if (document.hidden || !ambientCanvasRef.current) return;
+      const rgb = sampleAmbientRgbFromVideo(htmlMediaRef.current, ambientCanvasRef.current);
+      if (rgb && !cancelled) setAmbientRgb(rgb);
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [batch6Prefs.ambientGlowEnabled, isMinimized, isMp3Mode, isYouTube, isCorsSafeDirectSrc, media.id, media.thumbnailUrl]);
+
+  // #51 Clean up Hold-to-2x timer on unmount
+  useEffect(() => {
+    return () => {
+      if (hold2xTimerRef.current !== null) {
+        window.clearTimeout(hold2xTimerRef.current);
+        hold2xTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // #54 Offscreen frame extraction for direct CORS-safe storyboard scrub preview
+  useEffect(() => {
+    if (
+      scrubHoverFrac === null ||
+      !batch6Prefs.storyboardPreviewEnabled ||
+      isYouTube ||
+      !isCorsSafeDirectSrc ||
+      !directSrc
+    ) {
+      return;
+    }
+    const dur =
+      (htmlMediaRef.current && Number.isFinite(htmlMediaRef.current.duration) && htmlMediaRef.current.duration > 0
+        ? htmlMediaRef.current.duration
+        : 0) ||
+      bgPlayback.durationSec ||
+      media.durationSec ||
+      0;
+    if (dur <= 0) return;
+    const targetSec = Math.max(0, Math.min(dur - 0.5, Math.floor(scrubHoverFrac * dur)));
+    const bucket = Math.floor(targetSec / 5) * 5;
+    const cacheKey = `${media.id}:${bucket}`;
+    const cached = scrubFrameCacheRef.current.get(cacheKey);
+    if (cached) {
+      setScrubPreviewUrl(cached);
+      return;
+    }
+    let sv = scrubVideoRef.current;
+    if (!sv) {
+      sv = document.createElement('video');
+      sv.muted = true;
+      sv.crossOrigin = 'anonymous';
+      sv.preload = 'metadata';
+      scrubVideoRef.current = sv;
+    }
+    if (sv.src !== directSrc) {
+      sv.src = directSrc;
+    }
+    const onSeeked = () => {
+      try {
+        if (!sv || sv.videoWidth < 8) return;
+        const c = document.createElement('canvas');
+        c.width = 144;
+        c.height = Math.max(72, Math.round((sv.videoHeight / sv.videoWidth) * 144));
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(sv, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', 0.65);
+        scrubFrameCacheRef.current.set(cacheKey, url);
+        if (scrubFrameCacheRef.current.size > 40) {
+          const firstKey = scrubFrameCacheRef.current.keys().next().value;
+          if (firstKey) scrubFrameCacheRef.current.delete(firstKey);
+        }
+        setScrubPreviewUrl(url);
+      } catch {
+        setScrubPreviewUrl(null);
+      }
+    };
+    sv.addEventListener('seeked', onSeeked, { once: true });
+    try {
+      sv.currentTime = bucket;
+    } catch {
+      sv.removeEventListener('seeked', onSeeked);
+    }
+    return () => {
+      sv?.removeEventListener('seeked', onSeeked);
+    };
+  }, [scrubHoverFrac, batch6Prefs.storyboardPreviewEnabled, isYouTube, isCorsSafeDirectSrc, directSrc, media.id, bgPlayback.durationSec, media.durationSec]);
 
   useEffect(() => {
     return () => {
@@ -908,15 +1428,58 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
         const gain = ctx.createGain();
 
+        const manualBass = ctx.createBiquadFilter();
+        manualBass.type = 'lowshelf';
+        manualBass.frequency.value = 120;
+        manualBass.gain.value = 0;
+
+        const manualVocal = ctx.createBiquadFilter();
+        manualVocal.type = 'peaking';
+        manualVocal.frequency.value = 2200;
+        manualVocal.Q.value = 1.1;
+        manualVocal.gain.value = 0;
+
+        const convolver = ctx.createConvolver();
+        convolver.buffer = createRoomImpulseResponse(ctx, 2.1, 2.6);
+        const reverbDry = ctx.createGain();
+        reverbDry.gain.value = 1.0;
+        const reverbWet = ctx.createGain();
+        reverbWet.gain.value = 0.0;
+
+        const monoGain = ctx.createGain();
+        monoGain.gain.value = 1.0;
+
+        const panner =
+          typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+        if (panner) {
+          panner.pan.value = 0;
+        }
+
+        const fadeGain = ctx.createGain();
+        fadeGain.gain.value = 1.0;
+
         hp.connect(voicePeak);
         voicePeak.connect(lp);
         lp.connect(bass);
         bass.connect(treble);
-        treble.connect(compressor);
+        treble.connect(manualBass);
+        manualBass.connect(manualVocal);
+        manualVocal.connect(compressor);
         compressor.connect(analyser);
         analyser.connect(noiseGateGain);
         noiseGateGain.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(reverbDry);
+        gain.connect(convolver);
+        convolver.connect(reverbWet);
+        reverbDry.connect(monoGain);
+        reverbWet.connect(monoGain);
+        if (panner) {
+          monoGain.connect(panner);
+          panner.connect(fadeGain);
+        } else {
+          monoGain.connect(fadeGain);
+        }
+        fadeGain.connect(ctx.destination);
 
         audioCtxRef.current = ctx;
         highpassFilterRef.current = hp;
@@ -924,6 +1487,14 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
         lowpassFilterRef.current = lp;
         bassFilterRef.current = bass;
         trebleFilterRef.current = treble;
+        manualBassRef.current = manualBass;
+        manualVocalRef.current = manualVocal;
+        reverbConvolverRef.current = convolver;
+        reverbDryGainRef.current = reverbDry;
+        reverbWetGainRef.current = reverbWet;
+        monoGainRef.current = monoGain;
+        pannerRef.current = panner;
+        fadeGainRef.current = fadeGain;
         compressorRef.current = compressor;
         analyserRef.current = analyser;
         noiseGateGainRef.current = noiseGateGain;
@@ -960,14 +1531,26 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
 
       const now = ctx.currentTime;
       const useVocalDsp = !safety.noiseFilter && vocalFilterOverride;
-      // Real 300Hz–3400Hz speech-band isolation + Islamic vocal clarity mode
-      hp.frequency.setTargetAtTime(safety.noiseFilter ? 280 : useVocalDsp ? 140 : 20, now, 0.04);
+      // Real 300Hz–3400Hz speech-band isolation + #68 Voice Rumble Cut high-pass filter
+      const baseHp = safety.noiseFilter ? 280 : useVocalDsp ? 140 : 20;
+      const effectiveHp = batch7Prefs.rumbleCutEnabled
+        ? Math.max(baseHp, batch7Prefs.rumbleCutHz)
+        : baseHp;
+      hp.frequency.setTargetAtTime(effectiveHp, now, 0.04);
       hp.Q.setTargetAtTime(safety.noiseFilter ? 0.9 : 0.707, now, 0.04);
       voicePeak.frequency.setTargetAtTime(useVocalDsp ? 1450 : 1800, now, 0.04);
       voicePeak.gain.setTargetAtTime(safety.noiseFilter ? 3.5 : useVocalDsp ? 5.5 : 0, now, 0.04);
       lp.frequency.setTargetAtTime(safety.noiseFilter ? 3600 : useVocalDsp ? 4200 : 20000, now, 0.04);
-      compressor.ratio.setTargetAtTime(safety.noiseFilter ? 5.0 : 2.0, now, 0.04);
-      compressor.threshold.setTargetAtTime(safety.noiseFilter ? -28 : -18, now, 0.04);
+
+      if (batch2Prefs.loudnessNormalize) {
+        compressor.ratio.setTargetAtTime(6.0, now, 0.04);
+        compressor.threshold.setTargetAtTime(-24, now, 0.04);
+        compressor.knee.setTargetAtTime(24, now, 0.04);
+      } else {
+        compressor.ratio.setTargetAtTime(safety.noiseFilter ? 5.0 : 2.0, now, 0.04);
+        compressor.threshold.setTargetAtTime(safety.noiseFilter ? -28 : -18, now, 0.04);
+        compressor.knee.setTargetAtTime(18, now, 0.04);
+      }
 
       const eqMap: Record<SafetySettings['eqPreset'], [number, number]> = {
         FLAT: [0, 0],
@@ -979,15 +1562,37 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       const [bGain, tGain] = eqMap[safety.eqPreset];
       bass.gain.setTargetAtTime(safety.noiseFilter ? Math.min(bGain, 0) - 2 : bGain, now, 0.04);
       treble.gain.setTargetAtTime(tGain, now, 0.04);
-      gain.gain.setTargetAtTime(Math.max(0.5, Math.min(2.0, safety.audioBoost)), now, 0.04);
+      manualBassRef.current?.gain.setTargetAtTime(batch2Prefs.manualBassDb, now, 0.04);
+      manualVocalRef.current?.gain.setTargetAtTime(batch2Prefs.manualVocalDb, now, 0.04);
+      const loudnessMakeup = batch2Prefs.loudnessNormalize ? 1.18 : 1.0;
+      gain.gain.setTargetAtTime(
+        Math.max(0.5, Math.min(2.2, safety.audioBoost * loudnessMakeup)),
+        now,
+        0.04,
+      );
+      reverbDryGainRef.current?.gain.setTargetAtTime(batch2Prefs.slowedReverb ? 0.78 : 1.0, now, 0.05);
+      reverbWetGainRef.current?.gain.setTargetAtTime(batch2Prefs.slowedReverb ? 0.42 : 0.0, now, 0.05);
+      if (monoGainRef.current) {
+        monoGainRef.current.channelCount = batch2Prefs.monoOutput ? 1 : 2;
+        monoGainRef.current.channelCountMode = batch2Prefs.monoOutput ? 'explicit' : 'max';
+      }
+      if (pannerRef.current) {
+        pannerRef.current.pan.setTargetAtTime(
+          Math.max(-1, Math.min(1, batch2Prefs.stereoBalance)),
+          now,
+          0.03,
+        );
+      }
 
       if (noiseGateRafRef.current !== null) {
         window.clearInterval(noiseGateRafRef.current);
         noiseGateRafRef.current = null;
       }
-      if (safety.noiseFilter) {
+      const needRmsLoop = safety.noiseFilter || batch1Prefs.autoSkipSilence;
+      if (needRmsLoop) {
         const samples = new Float32Array(analyser.fftSize);
         let noiseFloorRms = 0.014;
+        silenceSinceRef.current = null;
         noiseGateRafRef.current = window.setInterval(() => {
           if (!audioCtxRef.current || audioCtxRef.current.state !== 'running') return;
           analyser.getFloatTimeDomainData(samples);
@@ -1000,15 +1605,41 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             noiseFloorRms = noiseFloorRms * 0.92 + rms * 0.08;
           }
           const threshold = Math.max(0.012, Math.min(0.045, noiseFloorRms * 1.85));
-          const gateTarget = rms >= threshold ? 1.0 : 0.16;
-          noiseGateGain.gain.setTargetAtTime(
-            gateTarget,
-            audioCtxRef.current.currentTime,
-            gateTarget > 0.5 ? 0.015 : 0.085,
-          );
-        }, 35);
+          if (safety.noiseFilter) {
+            const gateTarget = rms >= threshold ? 1.0 : 0.16;
+            noiseGateGain.gain.setTargetAtTime(
+              gateTarget,
+              audioCtxRef.current.currentTime,
+              gateTarget > 0.5 ? 0.015 : 0.085,
+            );
+          } else {
+            noiseGateGain.gain.setTargetAtTime(1.0, audioCtxRef.current.currentTime, 0.04);
+          }
+          if (batch1PrefsRef.current.autoSkipSilence && htmlMediaRef.current && !htmlMediaRef.current.paused) {
+            const baseSpeed = playbackSpeedRef.current || 1;
+            const nowMs = Date.now();
+            if (rms < Math.max(0.011, threshold * 0.85)) {
+              if (silenceSinceRef.current === null) silenceSinceRef.current = nowMs;
+              if (nowMs - silenceSinceRef.current > 450) {
+                const fastSpeed = Math.min(2.5, Math.max(baseSpeed, 2.2));
+                if (Math.abs(htmlMediaRef.current.playbackRate - fastSpeed) > 0.05) {
+                  htmlMediaRef.current.playbackRate = fastSpeed;
+                }
+              }
+            } else {
+              silenceSinceRef.current = null;
+              if (Math.abs(htmlMediaRef.current.playbackRate - baseSpeed) > 0.05) {
+                htmlMediaRef.current.playbackRate = baseSpeed;
+              }
+            }
+          }
+        }, 45);
       } else {
+        silenceSinceRef.current = null;
         noiseGateGain.gain.setTargetAtTime(1.0, now, 0.04);
+        if (htmlMediaRef.current && Math.abs(htmlMediaRef.current.playbackRate - safety.playbackSpeed) > 0.05) {
+          htmlMediaRef.current.playbackRate = safety.playbackSpeed;
+        }
       }
 
       if (!el.paused && ctx.state === 'suspended') {
@@ -1032,6 +1663,11 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     safety.eqPreset,
     safety.noiseFilter,
     safety.audioBoost,
+    safety.playbackSpeed,
+    batch1Prefs.autoSkipSilence,
+    batch2Prefs,
+    batch7Prefs.rumbleCutEnabled,
+    batch7Prefs.rumbleCutHz,
     vocalFilterOverride,
   ]);
 
@@ -1187,6 +1823,249 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       seekTo(Math.max(0, currentSec + deltaSec));
     }
     showHudToast(deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`);
+  };
+
+  const showGestureHud = (label: string) => {
+    setGestureHud(label);
+    if (gestureHudTimerRef.current !== null) window.clearTimeout(gestureHudTimerRef.current);
+    gestureHudTimerRef.current = window.setTimeout(() => setGestureHud(null), 900);
+  };
+
+  const stepSeekExact = (deltaSec: number) => {
+    if (isMp3Mode) {
+      onSeekMp3(Math.max(0, (bgPlayback.currentTimeSec || 0) + deltaSec));
+      showGestureHud(deltaSec > 0 ? `+${deltaSec.toFixed(deltaSec < 1 ? 2 : 0)}s` : `${deltaSec.toFixed(Math.abs(deltaSec) < 1 ? 2 : 0)}s`);
+      return;
+    }
+    if (isYouTube && ytPlayerRef.current?.getCurrentTime && ytPlayerRef.current?.seekTo) {
+      const cur = Number(ytPlayerRef.current.getCurrentTime() || currentSec || 0);
+      const next = Math.max(0, cur + deltaSec);
+      ytPlayerRef.current.seekTo(next, true);
+      setCurrentSec(Math.floor(next));
+      showGestureHud(deltaSec > 0 ? `+${deltaSec.toFixed(deltaSec < 1 ? 2 : 0)}s` : `${deltaSec.toFixed(Math.abs(deltaSec) < 1 ? 2 : 0)}s`);
+      return;
+    }
+    const el = htmlMediaRef.current;
+    if (el) {
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity;
+      const next = Math.max(0, Math.min(dur, el.currentTime + deltaSec));
+      seekGuardUntilRef.current = Date.now() + 700;
+      el.currentTime = next;
+      setCurrentSec(Math.floor(next));
+      showGestureHud(deltaSec > 0 ? `+${deltaSec.toFixed(deltaSec < 1 ? 2 : 0)}s` : `${deltaSec.toFixed(Math.abs(deltaSec) < 1 ? 2 : 0)}s`);
+    }
+  };
+
+  const updateBatch1Prefs = (patch: Partial<Batch1PlayerPrefs>) => {
+    setBatch1Prefs((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.repeatTarget !== undefined) {
+        repeatCompletedRef.current = 0;
+        setRepeatCompletedCount(0);
+      }
+      return next;
+    });
+  };
+
+  const handleTrackEnded = () => {
+    const nextCompleted = repeatCompletedRef.current + 1;
+    const action = resolveEndedRepeatAction(nextCompleted, batch1PrefsRef.current.repeatTarget);
+    if (action === 'repeat') {
+      repeatCompletedRef.current = nextCompleted;
+      setRepeatCompletedCount(nextCompleted);
+      if (isYouTube && ytPlayerRef.current?.seekTo) {
+        ytPlayerRef.current.seekTo(0, true);
+        ytPlayerRef.current.playVideo?.();
+      } else if (htmlMediaRef.current) {
+        htmlMediaRef.current.currentTime = 0;
+        void htmlMediaRef.current.play().catch(() => undefined);
+      }
+      setIsPlaying(true);
+      showGestureHud(
+        batch1PrefsRef.current.repeatTarget === 0
+          ? `Loop #${nextCompleted + 1}`
+          : `Repeat ${nextCompleted + 1}/${batch1PrefsRef.current.repeatTarget}`,
+      );
+      return;
+    }
+    if (action === 'stop') {
+      repeatCompletedRef.current = 0;
+      setRepeatCompletedCount(0);
+      setIsPlaying(false);
+      showGestureHud(`Repeat complete (${batch1PrefsRef.current.repeatTarget}x)`);
+      return;
+    }
+    if (batch1PrefsRef.current.autoplayCountdownEnabled) {
+      setAutoplayCountdownSec(5);
+      return;
+    }
+    onVideoEndedRef.current();
+  };
+  handleTrackEndedRef.current = handleTrackEnded;
+
+  const beginUnlockHold = () => {
+    if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current);
+    if (unlockRafRef.current !== null) window.cancelAnimationFrame(unlockRafRef.current);
+    const startMs = Date.now();
+    const holdMs = 650;
+    const tick = () => {
+      const pct = Math.min(100, ((Date.now() - startMs) / holdMs) * 100);
+      setUnlockProgressPct(pct);
+      if (pct < 100) {
+        unlockRafRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+    unlockRafRef.current = window.requestAnimationFrame(tick);
+    unlockTimerRef.current = window.setTimeout(() => {
+      setTouchLocked(false);
+      setUnlockProgressPct(0);
+      showGestureHud('Unlocked');
+    }, holdMs);
+  };
+
+  const cancelUnlockHold = () => {
+    if (unlockTimerRef.current !== null) {
+      window.clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = null;
+    }
+    if (unlockRafRef.current !== null) {
+      window.cancelAnimationFrame(unlockRafRef.current);
+      unlockRafRef.current = null;
+    }
+    setUnlockProgressPct(0);
+  };
+
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchLocked || isMinimized || isMp3Mode) return;
+    if (e.touches.length === 2 && !isYouTube) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchStartScaleRef.current = pinchScale;
+      gestureStateRef.current = null;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const rect = e.currentTarget.getBoundingClientRect();
+      // Leave top corners and bottom control strip untouched
+      if (t.clientY - rect.top < 48 || rect.bottom - t.clientY < 56) return;
+      const originVol =
+        htmlMediaRef.current?.volume ??
+        Math.min(1, Math.max(0, Number(ytPlayerRef.current?.getVolume?.() ?? 100) / 100));
+      gestureStateRef.current = {
+        startX: t.clientX,
+        startY: t.clientY,
+        mode: 'none',
+        originBright: gestureBrightness,
+        originVol,
+        originSec: currentSec,
+        pendingSeekSec: null,
+        moved: false,
+      };
+    }
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchLocked || isMinimized || isMp3Mode) return;
+    if (e.touches.length === 2 && pinchStartDistRef.current && !isYouTube) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const next = Math.min(2.5, Math.max(1, pinchStartScaleRef.current * (dist / pinchStartDistRef.current)));
+      setPinchScale(next);
+      showGestureHud(`Zoom ${next.toFixed(1)}x`);
+      return;
+    }
+    const st = gestureStateRef.current;
+    if (!st || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - st.startX;
+    const dy = t.clientY - st.startY;
+    if (st.mode === 'none') {
+      if (Math.hypot(dx, dy) < 14) return;
+      st.moved = true;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        st.mode = 'seek';
+      } else {
+        const rect = e.currentTarget.getBoundingClientRect();
+        st.mode = st.startX - rect.left < rect.width * 0.5 ? 'bright' : 'vol';
+      }
+    }
+    if (st.mode === 'bright') {
+      const nextBright = Math.min(1.25, Math.max(0.25, st.originBright - dy / 220));
+      setGestureBrightness(nextBright);
+      showGestureHud(`Brightness ${Math.round(nextBright * 100)}%`);
+    } else if (st.mode === 'vol') {
+      const nextVol = Math.min(1, Math.max(0, st.originVol - dy / 220));
+      if (htmlMediaRef.current) {
+        htmlMediaRef.current.muted = nextVol <= 0.01;
+        htmlMediaRef.current.volume = nextVol;
+      } else if (ytPlayerRef.current?.setVolume) {
+        ytPlayerRef.current.setVolume(Math.round(nextVol * 100));
+      }
+      showGestureHud(`Volume ${Math.round(nextVol * 100)}%`);
+    } else if (st.mode === 'seek') {
+      const delta = Math.round(dx / 5);
+      const target = Math.max(0, st.originSec + delta);
+      st.pendingSeekSec = target;
+      showGestureHud(`Seek ${delta >= 0 ? `+${delta}` : delta}s`);
+    }
+  };
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (pinchStartDistRef.current && e.touches.length < 2) {
+      pinchStartDistRef.current = null;
+    }
+    const st = gestureStateRef.current;
+    gestureStateRef.current = null;
+    if (!st || touchLocked || isMinimized || isMp3Mode) return;
+    if (st.mode === 'seek' && st.pendingSeekSec !== null) {
+      seekTo(st.pendingSeekSec);
+      return;
+    }
+    if (!st.moved && e.changedTouches.length === 1) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const side: 'left' | 'right' =
+        e.changedTouches[0].clientX - rect.left < rect.width * 0.5 ? 'left' : 'right';
+      const now = Date.now();
+      if (now - lastTapRef.current.time < 320 && lastTapRef.current.side === side) {
+        const delta = side === 'left' ? -batch1Prefs.doubleTapSeekSec : batch1Prefs.doubleTapSeekSec;
+        seekRelative(delta);
+        lastTapRef.current = { time: 0, side };
+      } else {
+        lastTapRef.current = { time: now, side };
+      }
+    }
+  };
+
+  // #51 Hold-to-2x Speed Gesture (non-conflicting pointer hold)
+  const cancelHold2x = () => {
+    if (hold2xTimerRef.current !== null) {
+      window.clearTimeout(hold2xTimerRef.current);
+      hold2xTimerRef.current = null;
+    }
+    hold2xOriginRef.current = null;
+    setHold2xActive(false);
+  };
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!batch6Prefs.holdTo2xEnabled || touchLocked || isMinimized || isMp3Mode) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.clientY - rect.top < 52 || rect.bottom - e.clientY < 60) return;
+    cancelHold2x();
+    hold2xOriginRef.current = { x: e.clientX, y: e.clientY };
+    hold2xTimerRef.current = window.setTimeout(() => {
+      hold2xTimerRef.current = null;
+      setHold2xActive(true);
+    }, 380);
+  };
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = hold2xOriginRef.current;
+    if (!origin || hold2xActive) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 12) {
+      cancelHold2x();
+    }
   };
 
   const effectiveIsPlaying = isMp3Mode ? bgPlayback.isPlaying : isPlaying;
@@ -1640,6 +2519,17 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     } catch {
       // ignore storage quota errors
     }
+    const effDur = bgPlayback.durationSec || media.durationSec || 0;
+    let isIncognito = false;
+    try {
+      const rawB5 = window.localStorage.getItem('tricka4if_b5_privacy_v1');
+      if (rawB5) isIncognito = Boolean((JSON.parse(rawB5) as { incognitoMode?: boolean }).incognitoMode);
+    } catch {
+      isIncognito = false;
+    }
+    if (!isIncognito) {
+      recordContinueWatching(media, sec, effDur);
+    }
   };
 
   useEffect(() => {
@@ -1669,7 +2559,18 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           <span className="player-mini-drag-pill" />
         </div>
       )}
-      <div className="player-stage-wrapper" ref={stageWrapperRef}>
+      <div
+        className="player-stage-wrapper"
+        ref={stageWrapperRef}
+        style={
+          !isMinimized && !isMp3Mode && batch6Prefs.ambientGlowEnabled && ambientRgb
+            ? {
+                boxShadow: `0 0 38px 2px rgba(${ambientRgb}, 0.34), 0 0 84px 6px rgba(${ambientRgb}, 0.16)`,
+                transition: 'box-shadow 0.9s ease',
+              }
+            : undefined
+        }
+      >
         {!isMinimized && (
           <button
             type="button"
@@ -1810,12 +2711,221 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 else if (safety.faceBlurMode === 'MEN_FACES') onToggleMenFaceBlur();
                 else if (safety.faceBlurMode !== 'OFF') onCycleFaceBlur();
               }}
+              batch1Slot={
+                <Batch1ControlsSheet
+                  prefs={batch1Prefs}
+                  onUpdatePrefs={updateBatch1Prefs}
+                  currentSec={currentSec}
+                  isDirectStreamReady={!isYouTube && Boolean(htmlMediaRef.current && htmlMediaRef.current.readyState >= 2)}
+                  isCorsSafeDirectSrc={isCorsSafeDirectSrc}
+                  repeatCompletedCount={repeatCompletedCount}
+                  bookmarks={bookmarks}
+                  onAddBookmark={(note) => {
+                    const updated = addTimestampBookmark(media.id, media.title, currentSec, note);
+                    setBookmarks(updated);
+                    showGestureHud('Bookmark saved');
+                  }}
+                  onDeleteBookmark={(id) => {
+                    setBookmarks(removeTimestampBookmark(media.id, id));
+                  }}
+                  onJumpToSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
+                  onStepSeek={stepSeekExact}
+                  onCaptureSnapshot={async () => {
+                    if (isYouTube) {
+                      return {
+                        ok: false,
+                        message: 'Unavailable on embedded player — use direct MP4 stream.',
+                      };
+                    }
+                    const res = await captureVideoFrameSnapshot(htmlMediaRef.current, media.title);
+                    if (res.ok) return { ok: true, message: `Saved ${res.filename}` };
+                    return { ok: false, message: res.reason };
+                  }}
+                  onActivateTouchLock={() => {
+                    setTouchLocked(true);
+                    showGestureHud('Screen locked');
+                  }}
+                  subtitleCues={subtitleCues}
+                  translatedCueMap={translatedCueMap}
+                />
+              }
+              batch2Slot={
+                <Batch2AudioSheet
+                  prefs={batch2Prefs}
+                  onUpdatePrefs={updateBatch2Prefs}
+                  isCorsSafeDirectSrc={isCorsSafeDirectSrc}
+                  isYouTube={isYouTube}
+                  isMp3Mode={isMp3Mode}
+                  onOpenDrivingMode={() => setShowDrivingMode(true)}
+                />
+              }
+              batch3Slot={
+                <Batch3PlayerSheet
+                  prefs={batch3Prefs}
+                  onUpdatePrefs={updateBatch3Prefs}
+                  bilingualCaptions={Boolean(safety.bilingualCaptions)}
+                  onToggleBilingualCaptions={onToggleBilingualCaptions}
+                  hasSubtitleCues={subtitleCues.length > 0}
+                  onExportSubtitles={(format) =>
+                    downloadSubtitleFile(
+                      media.title,
+                      format,
+                      subtitleCues,
+                      translatedCueMap,
+                      Boolean(safety.bilingualCaptions),
+                    )
+                  }
+                />
+              }
+              batch6Slot={
+                <Batch6PlayerSheet
+                  prefs={batch6Prefs}
+                  onUpdatePrefs={updateBatch6Prefs}
+                  activeSpeed={effectivePlaybackSpeed}
+                  onSelectSpeed={(spd) => {
+                    setBatch6SpeedOverride(spd);
+                    showGestureHud(`${spd}×`);
+                  }}
+                  volumePct={Math.round(fineVolumePct ?? targetVolumePct)}
+                  onStepVolume={(delta) => {
+                    const base = fineVolumePct ?? targetVolumePct;
+                    const next = Math.max(0, Math.min(100, Math.round(base + delta)));
+                    setFineVolumePct(next);
+                    showGestureHud(`Volume ${next}%`);
+                  }}
+                  currentSec={currentSec}
+                  durationSec={
+                    (htmlMediaRef.current && Number.isFinite(htmlMediaRef.current.duration) && htmlMediaRef.current.duration > 0
+                      ? htmlMediaRef.current.duration
+                      : 0) ||
+                    bgPlayback.durationSec ||
+                    media.durationSec ||
+                    0
+                  }
+                  isYouTube={isYouTube}
+                  isCorsSafeDirectSrc={isCorsSafeDirectSrc}
+                  trim={trackTrim}
+                  onUpdateTrim={(next) => setTrackTrim(saveTrackTrim(media.id, next))}
+                  chaptersText={chaptersText}
+                  chapters={chapters}
+                  onSaveChaptersText={(text) => {
+                    saveChaptersText(media.id, text);
+                    setChaptersText(text);
+                  }}
+                  onJumpToSec={(sec) => (isMp3Mode ? onSeekMp3(sec) : seekTo(sec))}
+                  abLoopA={safety.abLoopA}
+                  abLoopB={safety.abLoopB}
+                  abClips={abClips}
+                  onSaveAbClip={(label) => {
+                    if (safety.abLoopA === null || safety.abLoopB === null || safety.abLoopB <= safety.abLoopA) return;
+                    addAbClipBookmark({
+                      videoId: media.id,
+                      videoTitle: media.title,
+                      channel: media.channel,
+                      thumbnailUrl: media.thumbnailUrl,
+                      startSec: safety.abLoopA,
+                      endSec: safety.abLoopB,
+                      label,
+                    });
+                    setAbClips(loadAbClipBookmarks(media.id));
+                    showGestureHud('Clip saved');
+                  }}
+                  onApplyAbClip={(clip) => {
+                    onUpdateAbLoop(clip.startSec, clip.endSec);
+                    seekTo(clip.startSec);
+                    showGestureHud(`Loop ${formatClock(clip.startSec)}–${formatClock(clip.endSec)}`);
+                  }}
+                  onDeleteAbClip={(clipId) => {
+                    removeAbClipBookmark(clipId);
+                    setAbClips(loadAbClipBookmarks(media.id));
+                  }}
+                />
+              }
+              batch7Slot={
+                <Batch7AudioSheet
+                  prefs={batch7Prefs}
+                  onUpdatePrefs={updateBatch7Prefs}
+                  isCorsSafeDirectSrc={isCorsSafeDirectSrc}
+                  isYouTube={isYouTube}
+                  isLiked={currentLiked}
+                  likedCount={likedTracksCount}
+                  onToggleLike={() => {
+                    const res = toggleLikedTrack(media);
+                    setCurrentLiked(res.liked);
+                    setLikedTracksCount(res.tracks.length);
+                    showGestureHud(res.liked ? 'Added to Liked' : 'Removed from Liked');
+                  }}
+                  onShuffleLiked={() => {
+                    const all = loadLikedTracks();
+                    if (!all.length) return;
+                    onShuffleLikedMix?.(all);
+                  }}
+                  onPlayLocalFile={(file) => onPlayLocalFile?.(file)}
+                  customEqPresets={customEqPresets}
+                  onSaveEqPreset={(name) => {
+                    const next = saveCustomEqPreset({
+                      name,
+                      manualBassDb: batch2Prefs.manualBassDb,
+                      manualVocalDb: batch2Prefs.manualVocalDb,
+                      loudnessNormalize: batch2Prefs.loudnessNormalize,
+                      slowedReverb: batch2Prefs.slowedReverb,
+                      rumbleCutEnabled: batch7Prefs.rumbleCutEnabled,
+                      rumbleCutHz: batch7Prefs.rumbleCutHz,
+                    });
+                    setCustomEqPresets(next);
+                    showGestureHud(`Saved EQ "${name}"`);
+                  }}
+                  onApplyEqPreset={(p) => {
+                    updateBatch2Prefs({
+                      ...batch2Prefs,
+                      manualBassDb: p.manualBassDb,
+                      manualVocalDb: p.manualVocalDb,
+                      loudnessNormalize: p.loudnessNormalize,
+                      slowedReverb: p.slowedReverb,
+                    });
+                    updateBatch7Prefs({
+                      ...batch7Prefs,
+                      rumbleCutEnabled: p.rumbleCutEnabled,
+                      rumbleCutHz: p.rumbleCutHz,
+                    });
+                    showGestureHud(`EQ: ${p.name}`);
+                  }}
+                  onDeleteEqPreset={(id) => setCustomEqPresets(deleteCustomEqPreset(id))}
+                  lyricsNote={lyricsNote}
+                  onSaveLyricsNote={(text) => {
+                    saveLyricsNote(media.id, text);
+                    setLyricsNote(text);
+                  }}
+                  channelName={media.channel}
+                  savedChannelSpeed={savedChannelSpeed}
+                  activeSpeed={effectivePlaybackSpeed}
+                  onSaveChannelSpeed={(spd) => {
+                    saveSpeedForChannel(media.channel, spd);
+                    setSavedChannelSpeed(spd);
+                    showGestureHud(spd ? `Channel ${spd}× saved` : 'Channel speed cleared');
+                  }}
+                />
+              }
             />
           </div>
         )}
         <div
           className={isMp3Mode ? 'player-stage mp3-mode-stage' : 'player-stage'}
-          style={brightnessBoosted && !isMp3Mode ? { filter: 'brightness(1.25)' } : undefined}
+          style={
+            !isMp3Mode && (brightnessBoosted || Math.abs(gestureBrightness - 1) > 0.01)
+              ? {
+                  filter: `brightness(${((brightnessBoosted ? 1.25 : 1) * gestureBrightness).toFixed(2)})`,
+                }
+              : undefined
+          }
+          onTouchStart={handleStageTouchStart}
+          onTouchMove={handleStageTouchMove}
+          onTouchEnd={handleStageTouchEnd}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={cancelHold2x}
+          onPointerCancel={cancelHold2x}
+          onPointerLeave={cancelHold2x}
         >
           {isMp3Mode ? (
             <div className="mp3-audio-stage">
@@ -1926,7 +3036,12 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   preload="auto"
                   poster={media.thumbnailUrl || undefined}
                   className="native-media active-layer"
-                  style={safety.faceBlurMode === 'FULL_BLUR' ? { filter: 'blur(22px)' } : undefined}
+                  style={computeVideoStageStyle(
+                    batch1Prefs,
+                    pinchScale,
+                    gestureBrightness,
+                    safety.faceBlurMode === 'FULL_BLUR',
+                  )}
                   onLoadedMetadata={(e) => {
                     const el = e.currentTarget;
                     const desiredStart = (media.startSec || 0) > 1
@@ -1951,6 +3066,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                     if (audioCtxRef.current?.state === 'suspended') {
                       void audioCtxRef.current.resume().catch(() => undefined);
                     }
+                    triggerSmoothFadeIn();
                   }}
                   onPause={(e) => {
                     setIsPlaying(false);
@@ -1967,7 +3083,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   }}
                   onEnded={() => {
                     writeSavedResumeSec(media.id, 0, true);
-                    onVideoEndedRef.current();
+                    handleTrackEndedRef.current();
                   }}
                   onError={(e) => {
                     if (directCandidateIdx + 1 < directCandidates.length) {
@@ -2149,28 +3265,58 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
             </div>
           )}
 
-          {activeSubtitleText && !isMp3Mode && (
+          {/* #24 Extra Night Dimmer & Warm Eye-Care Tint (non-blocking) */}
+          {!isMp3Mode && (batch3Prefs.nightDimmerPct > 0 || batch3Prefs.warmTintPct > 0) && (
+            <div
+              aria-hidden="true"
+              data-testid="b3-night-overlay"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                zIndex: 11,
+                background:
+                  batch3Prefs.warmTintPct > 0
+                    ? `linear-gradient(rgba(0,0,0,${(batch3Prefs.nightDimmerPct / 100).toFixed(2)}), rgba(0,0,0,${(batch3Prefs.nightDimmerPct / 100).toFixed(2)})), rgba(255,140,26,${(batch3Prefs.warmTintPct / 100 * 0.55).toFixed(2)})`
+                    : `rgba(0,0,0,${(batch3Prefs.nightDimmerPct / 100).toFixed(2)})`,
+              }}
+            />
+          )}
+
+          {activeSubtitleCueData && !isMp3Mode && (
             <div
               role="region"
               aria-live="polite"
+              data-testid="b3-styled-subtitle"
               style={{
                 position: 'absolute',
-                bottom: 54,
+                top: batch3Prefs.subtitlePosition === 'top' ? 50 : undefined,
+                bottom:
+                  batch3Prefs.subtitlePosition === 'bottom'
+                    ? 54
+                    : batch3Prefs.subtitlePosition === 'lower_mid'
+                      ? '24%'
+                      : undefined,
                 left: '50%',
                 transform: 'translateX(-50%)',
-                maxWidth: '88%',
-                padding: '4px 10px',
-                borderRadius: 6,
-                background: 'rgba(0,0,0,0.72)',
-                color: '#ffffff',
-                fontSize: 13,
+                maxWidth: '90%',
+                padding: '5px 11px',
+                borderRadius: 7,
+                background: `rgba(0,0,0,${batch3Prefs.subtitleBgOpacity.toFixed(2)})`,
+                color: batch3Prefs.subtitleColor,
+                fontSize: batch3Prefs.subtitleFontSize,
                 lineHeight: 1.35,
                 textAlign: 'center',
                 pointerEvents: 'none',
                 zIndex: 14,
               }}
             >
-              {activeSubtitleText}
+              {activeSubtitleCueData.showBoth && (
+                <div style={{ fontSize: '0.82em', opacity: 0.84, marginBottom: 2 }}>
+                  {activeSubtitleCueData.original}
+                </div>
+              )}
+              <div>{activeSubtitleCueData.primary}</div>
             </div>
           )}
 
@@ -2211,6 +3357,254 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+          {hold2xActive && !isMinimized && (
+            <div
+              data-testid="b6-hold2x-pill"
+              style={{
+                position: 'absolute',
+                top: 12,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                background: 'rgba(11, 15, 24, 0.88)',
+                border: '1px solid rgba(255, 75, 110, 0.5)',
+                color: '#ff8fa3',
+                fontSize: 12,
+                fontWeight: 700,
+                padding: '4px 12px',
+                borderRadius: 999,
+                pointerEvents: 'none',
+                zIndex: 43,
+              }}
+            >
+              2.0× Hold
+            </div>
+          )}
+          {!isMinimized &&
+            !isMp3Mode &&
+            (batch6Prefs.storyboardPreviewEnabled || chapters.length > 0) &&
+            (() => {
+              const effDur =
+                (htmlMediaRef.current &&
+                Number.isFinite(htmlMediaRef.current.duration) &&
+                htmlMediaRef.current.duration > 0
+                  ? htmlMediaRef.current.duration
+                  : 0) ||
+                bgPlayback.durationSec ||
+                media.durationSec ||
+                0;
+              if (effDur <= 0) return null;
+              const hoverSec =
+                scrubHoverFrac !== null ? Math.floor(scrubHoverFrac * effDur) : null;
+              const hoverChIdx =
+                hoverSec !== null ? getActiveChapterIndex(chapters, hoverSec) : -1;
+              const hoverCh = hoverChIdx >= 0 ? chapters[hoverChIdx] : null;
+              const previewImg =
+                !isYouTube && isCorsSafeDirectSrc && scrubPreviewUrl
+                  ? scrubPreviewUrl
+                  : media.thumbnailUrl;
+              return (
+                <div
+                  data-testid="b6-scrub-preview-rail"
+                  onPointerMove={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    if (r.width > 0) {
+                      setScrubHoverFrac(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
+                    }
+                  }}
+                  onPointerLeave={() => setScrubHoverFrac(null)}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    if (r.width > 0) {
+                      const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+                      seekTo(Math.floor(f * effDur));
+                    }
+                  }}
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 12,
+                    zIndex: 36,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {scrubHoverFrac !== null && hoverSec !== null && (
+                    <div
+                      data-testid="b6-scrub-tooltip"
+                      style={{
+                        position: 'absolute',
+                        bottom: 18,
+                        left: `${Math.min(84, Math.max(16, scrubHoverFrac * 100))}%`,
+                        transform: 'translateX(-50%)',
+                        background: 'rgba(11, 15, 24, 0.94)',
+                        border: '1px solid #2b324a',
+                        borderRadius: 10,
+                        padding: 4,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 3,
+                        pointerEvents: 'none',
+                        maxWidth: 168,
+                      }}
+                    >
+                      {batch6Prefs.storyboardPreviewEnabled && previewImg && (
+                        <img
+                          src={previewImg}
+                          alt="Seek preview"
+                          style={{
+                            width: 140,
+                            height: 78,
+                            objectFit: 'cover',
+                            borderRadius: 6,
+                            display: 'block',
+                          }}
+                        />
+                      )}
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#f8fafc' }}>
+                        {formatClock(hoverSec)}
+                        {!isYouTube && isCorsSafeDirectSrc && scrubPreviewUrl ? '' : ' • Thumb'}
+                      </span>
+                      {hoverCh && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            color: '#cbd5e1',
+                            textAlign: 'center',
+                            maxWidth: 148,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {hoverCh.title}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          {gestureHud && !isMinimized && (
+            <div
+              data-testid="b1-gesture-hud"
+              style={{
+                position: 'absolute',
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                background: 'rgba(11, 15, 24, 0.86)',
+                border: '1px solid rgba(255,255,255,0.16)',
+                color: '#f8fafc',
+                fontSize: 12,
+                fontWeight: 700,
+                padding: '6px 12px',
+                borderRadius: 999,
+                pointerEvents: 'none',
+                zIndex: 42,
+              }}
+            >
+              {gestureHud}
+            </div>
+          )}
+          {autoplayCountdownSec !== null && !isMinimized && (
+            <div
+              data-testid="b1-autoplay-countdown-overlay"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'rgba(10, 12, 18, 0.82)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 10,
+                zIndex: 44,
+              }}
+            >
+              <div style={{ color: '#f8fafc', fontSize: 15, fontWeight: 700 }}>
+                Next video in {autoplayCountdownSec}s
+              </div>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button
+                  type="button"
+                  className="icon-btn primary"
+                  onClick={() => {
+                    setAutoplayCountdownSec(null);
+                    onVideoEndedRef.current();
+                  }}
+                >
+                  Play Now
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setAutoplayCountdownSec(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {touchLocked && !isMinimized && (
+            <div
+              data-testid="b1-touch-lock-overlay"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 48,
+                background: 'rgba(0,0,0,0.08)',
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                paddingTop: 12,
+                touchAction: 'none',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                data-testid="b1-touch-unlock-btn"
+                onPointerDown={beginUnlockHold}
+                onPointerUp={cancelUnlockHold}
+                onPointerLeave={cancelUnlockHold}
+                onPointerCancel={cancelUnlockHold}
+                style={{
+                  position: 'relative',
+                  overflow: 'hidden',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  minHeight: 36,
+                  padding: '6px 14px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(255,255,255,0.28)',
+                  background: 'rgba(11, 15, 24, 0.9)',
+                  color: '#f8fafc',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: `${unlockProgressPct}%`,
+                    background: 'rgba(225, 29, 72, 0.45)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                <Lock size={13} style={{ position: 'relative' }} />
+                <span style={{ position: 'relative' }}>Locked • Hold to unlock</span>
+              </button>
             </div>
           )}
           {isMinimized && (
@@ -2746,6 +4140,44 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           onReportFake={onReportFake}
         />
       </div>
+      )}
+      {showDrivingMode && (
+        <DrivingModeOverlay
+          title={media.title}
+          isPlaying={isMp3Mode ? bgPlayback.isPlaying : isPlaying}
+          onPrev={() => {
+            triggerSmoothFadeOutThen(() => {
+              if (onPrevious) onPrevious();
+              else if (isMp3Mode) onSeekMp3(0);
+              else seekTo(0);
+            });
+          }}
+          onTogglePlayPause={() => {
+            if (isMp3Mode) {
+              onToggleMp3PlayPause();
+              return;
+            }
+            if (isYouTube && ytPlayerRef.current) {
+              try {
+                if (isPlaying) ytPlayerRef.current.pauseVideo?.();
+                else ytPlayerRef.current.playVideo?.();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            const el = htmlMediaRef.current;
+            if (!el) return;
+            if (el.paused) void el.play().catch(() => undefined);
+            else el.pause();
+          }}
+          onNext={() => triggerSmoothFadeOutThen(onNext)}
+          onSeekForward15={() => {
+            if (isMp3Mode) onSeekMp3((bgPlayback.currentTimeSec || 0) + 15);
+            else seekTo(currentSec + 15);
+          }}
+          onClose={() => setShowDrivingMode(false)}
+        />
       )}
     </section>
   );

@@ -430,6 +430,17 @@ export interface VenomElectronBridge {
   toggleMiniAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
   setAudioKeepAwake?: (enabled: boolean) => Promise<boolean>;
   openOfflineFolder: () => Promise<void>;
+  setMinimizeToTray?: (enabled: boolean) => Promise<boolean>;
+  checkAppUpdate?: (manifestUrl?: string) => Promise<{
+    ok: boolean;
+    currentVersion: string;
+    latestVersion?: string;
+    updateAvailable: boolean;
+    downloadUrl?: string;
+    notes?: string;
+    error?: string;
+  }>;
+  onMediaShortcut?: (listener: (payload: { action: string }) => void) => () => void;
 }
 
 declare global {
