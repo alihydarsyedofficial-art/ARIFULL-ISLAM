@@ -165,6 +165,7 @@ export interface AutoDubState {
   showSubtitles: boolean;
   voiceEnabled: boolean;
   voiceGender: DubVoiceGender;
+  voiceSpeed: number;
   statusText: string;
   errorText: string;
 }
@@ -301,6 +302,7 @@ export interface SafetySettings {
   verifiedOnly: boolean;
   countryFilter: CountryFilter;
   dubVoiceGender: DubVoiceGender;
+  dubVoiceSpeed: number;
   showTopBarLogo?: boolean;
   subscribedChannels?: string[];
 }

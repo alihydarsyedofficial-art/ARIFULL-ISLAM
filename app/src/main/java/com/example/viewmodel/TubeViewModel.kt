@@ -688,13 +688,33 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsStore.safetySettingsFlow.collect { safety ->
                 refreshThermalGuard(safety)
-                if (_uiState.value.searchQuery.isBlank()) {
-                    _uiState.update {
-                        it.copy(
-                            liveSearchSuggestions = ZoneCatalog.countryTrendingSuggestions(
-                                countryFilter = safety.countryFilter,
-                                safety = safety
-                            )
+                val clampedSpeed = safety.dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+                _uiState.update { state ->
+                    val nextDub = if (
+                        state.autoDubState.voiceSpeed != clampedSpeed ||
+                        state.autoDubState.voiceGender != safety.dubVoiceGender
+                    ) {
+                        state.autoDubState.copy(
+                            voiceSpeed = clampedSpeed,
+                            voiceGender = safety.dubVoiceGender
+                        )
+                    } else {
+                        state.autoDubState
+                    }
+                    val nextSuggestions = if (state.searchQuery.isBlank()) {
+                        ZoneCatalog.countryTrendingSuggestions(
+                            countryFilter = safety.countryFilter,
+                            safety = safety
+                        )
+                    } else {
+                        state.liveSearchSuggestions
+                    }
+                    if (nextDub === state.autoDubState && nextSuggestions === state.liveSearchSuggestions) {
+                        state
+                    } else {
+                        state.copy(
+                            autoDubState = nextDub,
+                            liveSearchSuggestions = nextSuggestions
                         )
                     }
                 }
@@ -3235,6 +3255,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val preferredGender = safetySettings.value.dubVoiceGender
+        val preferredSpeed = safetySettings.value.dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
         val media = _uiState.value.currentMedia
         if (media == null) {
             _uiState.update {
@@ -3242,6 +3263,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     autoDubState = it.autoDubState.copy(
                         language = language,
                         voiceGender = preferredGender,
+                        voiceSpeed = preferredSpeed,
                         muteOriginalAudio = true
                     )
                 )
@@ -3270,6 +3292,17 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     voiceGender = gender,
                     cues = remappedCues
                 )
+            )
+        }
+    }
+
+    fun updateDubVoiceSpeed(speed: Float) {
+        val safeRaw = speed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        val stepped = (kotlin.math.round(safeRaw * 20f) / 20f).coerceIn(0.5f, 2.0f)
+        updateSafety { it.copy(dubVoiceSpeed = stepped) }
+        _uiState.update { state ->
+            state.copy(
+                autoDubState = state.autoDubState.copy(voiceSpeed = stepped)
             )
         }
     }
@@ -3693,12 +3726,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private fun startAutoDubGeneration(media: MediaItem, language: DubbingLanguage) {
         dubJob?.cancel()
         val voiceGender = safetySettings.value.dubVoiceGender
+        val voiceSpeed = safetySettings.value.dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
         dubJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     autoDubState = it.autoDubState.copy(
                         language = language,
                         voiceGender = voiceGender,
+                        voiceSpeed = voiceSpeed,
                         muteOriginalAudio = true,
                         isLoading = true,
                         cues = emptyList(),
@@ -3732,6 +3767,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                                 autoDubState = it.autoDubState.copy(
                                     language = language,
                                     voiceGender = voiceGender,
+                                    voiceSpeed = it.autoDubState.voiceSpeed,
                                     muteOriginalAudio = true,
                                     isLoading = done < total,
                                     isSyncedCaptions = true,
@@ -3789,6 +3825,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                         autoDubState = it.autoDubState.copy(
                             language = language,
                             voiceGender = voiceGender,
+                            voiceSpeed = it.autoDubState.voiceSpeed,
                             muteOriginalAudio = true,
                             isLoading = false,
                             isSyncedCaptions = isSynced,

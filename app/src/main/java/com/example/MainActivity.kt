@@ -98,6 +98,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
@@ -176,6 +177,7 @@ import com.example.model.MediaItem
 import com.example.model.PlaybackMode
 import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
+import com.example.firebase.toLiveTranslateLanguage
 import com.example.security.AntiTamperGuard
 import com.example.util.AppStrings
 import com.example.ui.components.ActivationGateScreen
@@ -186,6 +188,7 @@ import com.example.ui.components.CommunityFakeReportDialog
 import com.example.ui.components.CountryRegionFilterDropdown
 import com.example.ui.components.FullScreenAiBotModal
 import com.example.ui.components.HiddenAdminControllerDialog
+import com.example.ui.components.LiveTranslationDialog
 import com.example.ui.components.OfflineLibraryPane
 import com.example.ui.components.PlayerStage
 import com.example.ui.components.SlideDrawerContent
@@ -518,9 +521,6 @@ private fun TrickA4ifTubeApp(
     val dailyAiChatLimit by viewModel.dailyAiChatLimit.collectAsStateWithLifecycle()
     val dailyAiUsedCount by viewModel.dailyAiUsedCount.collectAsStateWithLifecycle()
     val thermalGuard by viewModel.thermalGuard.collectAsStateWithLifecycle()
-    val deviceHealthAudit by viewModel.deviceHealthAudit.collectAsStateWithLifecycle()
-    val isUserHealthFixing by viewModel.isUserHealthFixing.collectAsStateWithLifecycle()
-    val userHealthFixFeedback by viewModel.userHealthFixFeedback.collectAsStateWithLifecycle()
     val adminLiveDebugReport by viewModel.adminLiveDebugReport.collectAsStateWithLifecycle()
     val isAdminDebugRunning by viewModel.isAdminDebugRunning.collectAsStateWithLifecycle()
     val cloudflareRelayState by viewModel.cloudflareRelayState.collectAsStateWithLifecycle()
@@ -546,6 +546,7 @@ private fun TrickA4ifTubeApp(
         mutableStateOf(Batch8DiscoveryManager.loadSettings(context))
     }
     var channelPreviewTarget by remember { mutableStateOf<String?>(null) }
+    var showLiveTranslate by remember { mutableStateOf(false) }
     fun updateBatch8Settings(next: Batch8DiscoverySettings) {
         batch8Settings = next
         Batch8DiscoveryManager.saveSettings(context, next)
@@ -1225,6 +1226,10 @@ private fun TrickA4ifTubeApp(
                                 },
                                 onCountryFilterChange = { viewModel.updateCountryFilter(it) },
                                 onOpenFullScreenAi = { viewModel.openFullScreenAi() },
+                                onOpenLiveTranslate = {
+                                    cloudAiViewModel.clearTranslateVideoContext()
+                                    showLiveTranslate = true
+                                },
                                 showBackButton = !showControlPanel && (
                                     uiState.isSearchActive ||
                                         uiState.activeTab != MainTab.EXPLORE ||
@@ -1830,10 +1835,18 @@ private fun TrickA4ifTubeApp(
                                     onToggleBgPlayPause = { viewModel.toggleBackgroundPlayPause() },
                                     onSelectDubLanguage = { viewModel.setAutoDubLanguage(it) },
                                     onSelectDubVoiceGender = { viewModel.updateDubVoiceGender(it) },
+                                    onSelectDubVoiceSpeed = { viewModel.updateDubVoiceSpeed(it) },
                                     onToggleDubMuteOriginal = { viewModel.toggleAutoDubMuteOriginal(it) },
                                     onToggleDubSubtitles = { viewModel.toggleAutoDubSubtitles(it) },
                                     onToggleDubVoice = { viewModel.toggleAutoDubVoice(it) },
                                     onToggleBilingualCaptions = { viewModel.toggleBilingualCaptions() },
+                                    onOpenLiveTranslate = { dubLang, title ->
+                                        cloudAiViewModel.prepareLiveTranslationForVideo(
+                                            dubLang.toLiveTranslateLanguage(),
+                                            title
+                                        )
+                                        showLiveTranslate = true
+                                    },
                                     onToggleSummaryExpanded = { viewModel.toggleVideoSummaryExpanded() },
                                     onSummarizeVideo = { viewModel.summarizeCurrentVideo() },
                                     onToggleMovieVerifyExpanded = { viewModel.toggleMovieVerifyExpanded() },
@@ -1966,11 +1979,6 @@ private fun TrickA4ifTubeApp(
                 onTestAiApiKey = { cb -> viewModel.testAiApiKey(cb) },
                 appUpdateState = appUpdateState,
                 thermalGuard = thermalGuard,
-                deviceHealthAudit = deviceHealthAudit,
-                isDeviceHealthFixing = isUserHealthFixing,
-                deviceHealthFixFeedback = userHealthFixFeedback,
-                onRunDeviceHealthAudit = { viewModel.runDeviceHealthAudit() },
-                onFixDeviceHealthIssues = { viewModel.fixUserDeviceHealthIssues() },
                 durationFilter = uiState.durationFilter,
                 searchSort = uiState.searchSort,
                 onDurationFilterChange = { viewModel.setDurationFilter(it) },
@@ -2392,6 +2400,26 @@ private fun TrickA4ifTubeApp(
         }
 
         // Dedicated Full-Screen AI Bot Studio Overlay sliding out smoothly like an extra tab from the drawer
+        if (showLiveTranslate) {
+            LiveTranslationDialog(
+                studioState = studioState,
+                onSelectSource = { cloudAiViewModel.selectTranslateSource(it) },
+                onSelectTarget = { cloudAiViewModel.selectTranslateTarget(it) },
+                onSwapLanguages = { cloudAiViewModel.swapTranslateLanguages() },
+                onSelectVoice = { cloudAiViewModel.selectTranslateVoice(it) },
+                onStart = { cloudAiViewModel.startLiveTranslation() },
+                onStop = { cloudAiViewModel.stopLiveTranslation() },
+                onSave = { cloudAiViewModel.saveTranslateTranscriptToLocal() },
+                onClear = { cloudAiViewModel.clearTranslateTranscripts() },
+                onDismiss = {
+                    if (studioState.isTranslateActive || studioState.isTranslateConnecting) {
+                        cloudAiViewModel.stopLiveTranslation()
+                    }
+                    showLiveTranslate = false
+                }
+            )
+        }
+
         AnimatedVisibility(
             visible = isFullScreenAiOpen && features.aiAssistant,
             enter = androidx.compose.animation.slideInHorizontally(
@@ -2845,6 +2873,7 @@ private fun TubeTopBar(
     onClearSearch: () -> Unit,
     onCountryFilterChange: (CountryFilter) -> Unit = {},
     onOpenFullScreenAi: () -> Unit = {},
+    onOpenLiveTranslate: () -> Unit = {},
     showBackButton: Boolean = false,
     onBackClick: () -> Unit = {},
     onOpenDrawer: () -> Unit
@@ -3061,6 +3090,32 @@ private fun TubeTopBar(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                IconButton(
+                    onClick = {
+                        isSearchFocused = false
+                        focusManager.clearFocus()
+                        onOpenLiveTranslate()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("topbar_live_translate_btn")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Translate,
+                            contentDescription = stringResource(R.string.cd_open_live_translate),
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 // Dedicated Full-Screen AI Bot Studio launcher button (ONE single Gemini entry point)

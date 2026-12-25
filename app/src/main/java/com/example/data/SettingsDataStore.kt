@@ -76,6 +76,7 @@ class SettingsDataStore(context: Context) {
         val COUNTRY_FILTER = stringPreferencesKey("country_filter")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val DUB_VOICE_GENDER = stringPreferencesKey("dub_voice_gender")
+        val DUB_VOICE_SPEED = floatPreferencesKey("dub_voice_speed")
         val SHOW_TOP_BAR_LOGO = booleanPreferencesKey("show_top_bar_logo")
         val SUBSCRIBED_CHANNELS = stringSetPreferencesKey("subscribed_channels")
 
@@ -142,6 +143,7 @@ class SettingsDataStore(context: Context) {
             dubVoiceGender = prefs[Keys.DUB_VOICE_GENDER]?.let {
                 runCatching { DubVoiceGender.valueOf(it) }.getOrNull()
             } ?: DubVoiceGender.AUTO,
+            dubVoiceSpeed = (prefs[Keys.DUB_VOICE_SPEED] ?: 1.0f).takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f,
             showTopBarLogo = prefs[Keys.SHOW_TOP_BAR_LOGO] ?: true,
             subscribedChannels = prefs[Keys.SUBSCRIBED_CHANNELS] ?: emptySet()
         )
@@ -216,6 +218,7 @@ class SettingsDataStore(context: Context) {
             prefs[Keys.COUNTRY_FILTER] = settings.countryFilter.name
             prefs[Keys.APP_LANGUAGE] = settings.appLanguage.name
             prefs[Keys.DUB_VOICE_GENDER] = settings.dubVoiceGender.name
+            prefs[Keys.DUB_VOICE_SPEED] = settings.dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
             prefs[Keys.SHOW_TOP_BAR_LOGO] = settings.showTopBarLogo
             prefs[Keys.SUBSCRIBED_CHANNELS] = settings.subscribedChannels
         }

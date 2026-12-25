@@ -162,6 +162,7 @@ interface PlayerHostProps {
   onSeekMp3: (sec: number) => void;
   onSelectDubLang: (lang: DubbingLangCode) => void;
   onSelectDubVoiceGender: (gender: DubVoiceGender) => void;
+  onSelectDubVoiceSpeed: (speed: number) => void;
   onToggleDubMuteOriginal: (mute: boolean) => void;
   onToggleDubSubtitles: (show: boolean) => void;
   onToggleDubVoice: (enabled: boolean) => void;
@@ -275,6 +276,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onSeekMp3,
   onSelectDubLang,
   onSelectDubVoiceGender,
+  onSelectDubVoiceSpeed,
   onToggleDubMuteOriginal,
   onToggleDubSubtitles,
   onToggleDubVoice,
@@ -2312,9 +2314,13 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       utter.voice = matchedVoice;
     }
     utter.pitch = activeCueGender === 'female' ? 1.14 : 0.88;
+    const dubVoiceSpeed =
+      typeof autoDub.voiceSpeed === 'number' && Number.isFinite(autoDub.voiceSpeed)
+        ? Math.max(0.5, Math.min(2.0, autoDub.voiceSpeed))
+        : 1.0;
     utter.rate = Math.max(
-      0.75,
-      Math.min(1.8, safety.playbackSpeed * (activeCueGender === 'female' ? 1.05 : 1.01)),
+      0.5,
+      Math.min(2.0, safety.playbackSpeed * dubVoiceSpeed * (activeCueGender === 'female' ? 1.05 : 1.01)),
     );
     utter.onstart = () => setIsDubSpeaking(true);
     utter.onend = () => setIsDubSpeaking(false);
@@ -2328,6 +2334,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
     shouldSpeakDub,
     isPlaying,
     autoDub.lang,
+    autoDub.voiceSpeed,
     safety.playbackSpeed,
   ]);
 
@@ -4101,6 +4108,66 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 </button>
               ))}
             </div>
+            {(() => {
+              const currentDubSpeed =
+                typeof autoDub.voiceSpeed === 'number' && Number.isFinite(autoDub.voiceSpeed)
+                  ? Math.max(0.5, Math.min(2.0, autoDub.voiceSpeed))
+                  : 1.0;
+              const formatSpeed = (v: number) => `${v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '.0')}x`;
+              const presets = [0.75, 1.0, 1.15, 1.25, 1.5, 1.75];
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="card-meta">{t(language, 'dubVoiceSpeedLabel')}:</span>
+                      <span
+                        className="pill"
+                        style={{ fontSize: 11, fontWeight: 700, padding: '2px 7px' }}
+                      >
+                        {formatSpeed(currentDubSpeed)}
+                      </span>
+                    </div>
+                    {Math.abs(currentDubSpeed - 1.0) >= 0.01 && (
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={() => onSelectDubVoiceSpeed(1.0)}
+                      >
+                        {t(language, 'dubVoiceSpeedReset')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="chip-row">
+                    {presets.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`chip ${Math.abs(currentDubSpeed - preset) < 0.02 ? 'selected' : ''}`}
+                        onClick={() => onSelectDubVoiceSpeed(preset)}
+                      >
+                        {formatSpeed(preset)}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    value={currentDubSpeed}
+                    aria-label={t(language, 'dubVoiceSpeedLabel')}
+                    onChange={(e) => {
+                      const next = Math.round(Number(e.target.value) * 20) / 20;
+                      onSelectDubVoiceSpeed(Math.max(0.5, Math.min(2.0, next)));
+                    }}
+                    style={{ width: '100%' }}
+                  />
+                  <div className="card-meta" style={{ fontSize: 11 }}>
+                    {t(language, 'dubVoiceSpeedHint')}
+                  </div>
+                </div>
+              );
+            })()}
             <div className="chip-row">
               {DUBBING_LANGUAGES.map((lang) => (
                 <button

@@ -111,6 +111,7 @@ class VideoDubbingSpeaker(context: Context) {
         text: String,
         language: DubbingLanguage,
         playbackSpeed: Float = 1.0f,
+        dubVoiceSpeed: Float = 1.0f,
         speakerGender: String = "male"
     ) {
         val engine = tts ?: return
@@ -143,8 +144,7 @@ class VideoDubbingSpeaker(context: Context) {
             lastLocaleVoiceKey = localeVoiceKey
         }
 
-        val baseRate = if (normalizedGender == "female") 1.05f else 0.99f
-        val targetRate = (playbackSpeed * baseRate).coerceIn(0.75f, 1.85f)
+        val targetRate = computeEffectiveRate(playbackSpeed, dubVoiceSpeed, normalizedGender)
         val targetPitch = if (normalizedGender == "female") 1.15f else 0.86f
         engine.setSpeechRate(targetRate)
         engine.setPitch(targetPitch)
@@ -155,6 +155,28 @@ class VideoDubbingSpeaker(context: Context) {
         if (speakStatus != TextToSpeech.SUCCESS) {
             _isSpeaking.value = false
         }
+    }
+
+    private fun computeEffectiveRate(
+        playbackSpeed: Float,
+        dubVoiceSpeed: Float,
+        normalizedGender: String
+    ): Float {
+        val baseRate = if (normalizedGender == "female") 1.05f else 0.99f
+        val safePlayback = playbackSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        val safeDubSpeed = dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        return (safePlayback * safeDubSpeed * baseRate).coerceIn(0.5f, 2.0f)
+    }
+
+    fun updateSpeechRate(
+        playbackSpeed: Float,
+        dubVoiceSpeed: Float,
+        speakerGender: String = "male"
+    ) {
+        val engine = tts ?: return
+        if (!isReady) return
+        val normalizedGender = if (speakerGender.equals("female", ignoreCase = true)) "female" else "male"
+        runCatching { engine.setSpeechRate(computeEffectiveRate(playbackSpeed, dubVoiceSpeed, normalizedGender)) }
     }
 
     fun stop() {

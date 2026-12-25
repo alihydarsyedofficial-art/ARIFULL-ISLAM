@@ -72,6 +72,9 @@ export interface UiStrings {
   dubMuteOriginal: string;
   dubVoiceSpeak: string;
   dubSubtitles: string;
+  dubVoiceSpeedLabel: string;
+  dubVoiceSpeedReset: string;
+  dubVoiceSpeedHint: string;
   summarizerTitle: string;
   summarizeButton: string;
   summarizingButton: string;
@@ -137,6 +140,9 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     dubMuteOriginal: 'Mute Original',
     dubVoiceSpeak: 'AI Voice',
     dubSubtitles: 'Subtitles',
+    dubVoiceSpeedLabel: 'Dub Voice Speed',
+    dubVoiceSpeedReset: 'Reset 1.0x',
+    dubVoiceSpeedHint: 'Independent of video speed • Applies to bilingual caption AI dubbing',
     summarizerTitle: 'AI Video Summarizer',
     summarizeButton: 'Summarize Video',
     summarizingButton: 'Analyzing Captions...',
@@ -202,6 +208,9 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     dubMuteOriginal: 'আসল সাউন্ড মিউট',
     dubVoiceSpeak: 'AI ভয়েস',
     dubSubtitles: 'সাবটাইটেল',
+    dubVoiceSpeedLabel: 'ডাবিং ভয়েস স্পিড',
+    dubVoiceSpeedReset: 'রিসেট 1.0x',
+    dubVoiceSpeedHint: 'ভিডিওর গতি থেকে আলাদা • দ্বিভাষিক ক্যাপশন ও AI ডাবিংয়ে প্রযোজ্য',
     summarizerTitle: 'AI ভিডিও সামারাইজার',
     summarizeButton: 'ভিডিও সামারি করুন',
     summarizingButton: 'ক্যাপশন বিশ্লেষণ হচ্ছে...',
@@ -267,6 +276,9 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     dubMuteOriginal: 'ओरिजिनल म्यूट',
     dubVoiceSpeak: 'AI वॉइस',
     dubSubtitles: 'सबटाइटल',
+    dubVoiceSpeedLabel: 'डबिंग वॉइस स्पीड',
+    dubVoiceSpeedReset: 'रीसेट 1.0x',
+    dubVoiceSpeedHint: 'वीडियो स्पीड से अलग • द्विभाषी कैप्शन AI डबिंग पर लागू',
     summarizerTitle: 'AI वीडियो समराइज़र',
     summarizeButton: 'वीडियो सारांश बनाएं',
     summarizingButton: 'कैप्शन विश्लेषित हो रहे हैं...',
@@ -332,6 +344,9 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     dubMuteOriginal: 'اصل آواز بند',
     dubVoiceSpeak: 'AI آواز',
     dubSubtitles: 'سب ٹائٹلز',
+    dubVoiceSpeedLabel: 'ڈبنگ آواز کی رفتار',
+    dubVoiceSpeedReset: 'ری سیٹ 1.0x',
+    dubVoiceSpeedHint: 'ویڈیو کی رفتار سے الگ • دو لسانی کیپشن AI ڈبنگ پر لاگو',
     summarizerTitle: 'AI ویڈیو سمرائزر',
     summarizeButton: 'ویڈیو کا خلاصہ بنائیں',
     summarizingButton: 'کیپشنز کا تجزیہ جاری ہے...',

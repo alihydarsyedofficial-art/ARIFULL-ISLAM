@@ -710,6 +710,59 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                   ))}
                 </div>
               </div>
+              {(() => {
+                const drawerDubSpeed =
+                  typeof safety.dubVoiceSpeed === 'number' && Number.isFinite(safety.dubVoiceSpeed)
+                    ? Math.max(0.5, Math.min(2.0, safety.dubVoiceSpeed))
+                    : 1.0;
+                const formatSpeed = (v: number) => `${v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '.0')}x`;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <span className="card-meta">
+                        {t(language, 'dubVoiceSpeedLabel')}: <strong>{formatSpeed(drawerDubSpeed)}</strong>
+                      </span>
+                      {Math.abs(drawerDubSpeed - 1.0) >= 0.01 && (
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() => onUpdateSafety((s) => ({ ...s, dubVoiceSpeed: 1 }))}
+                        >
+                          {t(language, 'dubVoiceSpeedReset')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="chip-row">
+                      {[0.75, 1.0, 1.25, 1.5, 1.75].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`chip ${Math.abs(drawerDubSpeed - preset) < 0.02 ? 'selected' : ''}`}
+                          onClick={() => onUpdateSafety((s) => ({ ...s, dubVoiceSpeed: preset }))}
+                        >
+                          {formatSpeed(preset)}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={drawerDubSpeed}
+                      aria-label={t(language, 'dubVoiceSpeedLabel')}
+                      onChange={(e) => {
+                        const next = Math.round(Number(e.target.value) * 20) / 20;
+                        onUpdateSafety((s) => ({
+                          ...s,
+                          dubVoiceSpeed: Math.max(0.5, Math.min(2.0, next)),
+                        }));
+                      }}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                );
+              })()}
             </section>
 
             <section className="control-panel-section-card">

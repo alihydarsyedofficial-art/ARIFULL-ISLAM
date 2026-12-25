@@ -257,6 +257,7 @@ data class SafetySettings(
     val countryFilter: CountryFilter = CountryFilter.ALL,
     val appLanguage: AppLanguage = AppLanguage.EN,
     val dubVoiceGender: DubVoiceGender = DubVoiceGender.AUTO,
+    val dubVoiceSpeed: Float = 1.0f,
     val showTopBarLogo: Boolean = true,
     val subscribedChannels: Set<String> = emptySet()
 ) {
@@ -323,6 +324,7 @@ data class AutoDubState(
     val showSubtitles: Boolean = true,
     val voiceEnabled: Boolean = true,
     val voiceGender: DubVoiceGender = DubVoiceGender.AUTO,
+    val voiceSpeed: Float = 1.0f,
     val statusText: String? = null,
     val errorText: String? = null
 )

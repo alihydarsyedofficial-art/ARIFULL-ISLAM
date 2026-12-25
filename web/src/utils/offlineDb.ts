@@ -367,6 +367,47 @@ export async function getAllOfflineMedia(): Promise<OfflineMediaRecord[]> {
   }
 }
 
+function resolveCanonicalOfflineMime(meta: StoredOfflineMeta): string {
+  const normalizedMetaMime = normalizeMediaMime(meta.mimeType);
+  const isGenericMime = !normalizedMetaMime || normalizedMetaMime === 'application/octet-stream';
+  const fallbackAudio = meta.id.endsWith('_mp3') || /^(mp3|m4a|ogg|weba)$/i.test(meta.extension || '');
+  return isGenericMime
+    ? fallbackAudio
+      ? meta.extension === 'm4a'
+        ? 'audio/mp4'
+        : meta.extension === 'ogg'
+          ? 'audio/ogg'
+          : 'audio/mpeg'
+      : 'video/mp4'
+    : normalizedMetaMime;
+}
+
+export async function getOfflineBlob(id: string): Promise<Blob | null> {
+  if (!id || !id.trim()) return null;
+  try {
+    const db = await openDb();
+    const meta = await new Promise<StoredOfflineMeta | undefined>((resolve, reject) => {
+      const tx = db.transaction(STORE_OFFLINE, 'readonly');
+      const req = tx.objectStore(STORE_OFFLINE).get(id);
+      req.onsuccess = () => resolve(req.result as StoredOfflineMeta | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    if (!meta) return null;
+    const canonicalMime = resolveCanonicalOfflineMime(meta);
+    if (meta.isChunked) {
+      return await readChunksForMedia(db, meta.id, canonicalMime);
+    }
+    if (meta.blob instanceof Blob) {
+      return meta.blob.type === canonicalMime
+        ? meta.blob
+        : new Blob([meta.blob], { type: canonicalMime });
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveOfflineMedia(record: OfflineMediaRecord): Promise<void> {
   await requestPersistentStorage();
 
@@ -1184,6 +1225,7 @@ export const DEFAULT_SAFETY: SafetySettings = {
   verifiedOnly: false,
   countryFilter: 'ALL',
   dubVoiceGender: 'auto',
+  dubVoiceSpeed: 1,
   showTopBarLogo: true,
   subscribedChannels: [],
 };
@@ -1220,6 +1262,11 @@ export function loadSafetySettings(): SafetySettings {
     const rawGender = String(parsed.dubVoiceGender || 'auto').toLowerCase();
     const dubVoiceGender: SafetySettings['dubVoiceGender'] =
       rawGender === 'male' || rawGender === 'female' ? rawGender : 'auto';
+    const rawDubSpeed = Number(parsed.dubVoiceSpeed);
+    const dubVoiceSpeed =
+      Number.isFinite(rawDubSpeed) && rawDubSpeed >= 0.5 && rawDubSpeed <= 2
+        ? Math.round(rawDubSpeed * 20) / 20
+        : 1;
     return {
       ...DEFAULT_SAFETY,
       ...parsed,
@@ -1228,6 +1275,7 @@ export function loadSafetySettings(): SafetySettings {
       verifiedOnly: Boolean(parsed.verifiedOnly),
       countryFilter,
       dubVoiceGender,
+      dubVoiceSpeed,
       subscribedChannels: Array.isArray(parsed.subscribedChannels)
         ? parsed.subscribedChannels.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
         : [],

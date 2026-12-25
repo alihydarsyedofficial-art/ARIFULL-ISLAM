@@ -440,6 +440,7 @@ const DEFAULT_DUB: AutoDubState = {
   showSubtitles: true,
   voiceEnabled: true,
   voiceGender: 'auto',
+  voiceSpeed: 1,
   statusText: '',
   errorText: '',
 };
@@ -3827,6 +3828,13 @@ export default function App() {
     const prev = safety;
     const next = updater(prev);
     setSafety(next);
+    if (next.dubVoiceSpeed !== prev.dubVoiceSpeed) {
+      const safeSpeed =
+        typeof next.dubVoiceSpeed === 'number' && Number.isFinite(next.dubVoiceSpeed)
+          ? Math.max(0.5, Math.min(2.0, next.dubVoiceSpeed))
+          : 1;
+      setAutoDub((dub) => (dub.voiceSpeed === safeSpeed ? dub : { ...dub, voiceSpeed: safeSpeed }));
+    }
 
     const prevLock = prev.lockedCategoryId || '';
     const nextLock = next.lockedCategoryId || '';
@@ -4499,6 +4507,10 @@ export default function App() {
       return;
     }
     const preferredGender: DubVoiceGender = safety.dubVoiceGender || 'auto';
+    const preferredSpeed =
+      typeof safety.dubVoiceSpeed === 'number' && Number.isFinite(safety.dubVoiceSpeed)
+        ? Math.max(0.5, Math.min(2.0, safety.dubVoiceSpeed))
+        : 1;
     setAutoDub((prev) => ({
       ...prev,
       lang,
@@ -4506,6 +4518,7 @@ export default function App() {
       cues: [],
       muteOriginal: true,
       voiceGender: preferredGender,
+      voiceSpeed: preferredSpeed,
       statusText: 'Fetching captions & translating for Auto Video Dubbing…',
       errorText: '',
     }));
@@ -4575,6 +4588,7 @@ export default function App() {
         cues,
         muteOriginal: true,
         voiceGender: preferredGender,
+        voiceSpeed: preferredSpeed,
         statusText: `Auto Dub active • ${translatedCount}/${cues.length} lines${providerLabel ? ` (${providerLabel})` : ''}`,
         errorText: '',
       }));
@@ -9146,6 +9160,11 @@ export default function App() {
                   })),
                 }));
                 handleUpdateSafety((s) => ({ ...s, dubVoiceGender: gender }));
+              }}
+              onSelectDubVoiceSpeed={(speed) => {
+                const safeSpeed = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20));
+                setAutoDub((prev) => ({ ...prev, voiceSpeed: safeSpeed }));
+                handleUpdateSafety((s) => ({ ...s, dubVoiceSpeed: safeSpeed }));
               }}
               onToggleDubMuteOriginal={(mute) =>
                 setAutoDub((prev) => ({ ...prev, muteOriginal: mute }))

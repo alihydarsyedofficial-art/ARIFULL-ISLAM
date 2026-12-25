@@ -96,6 +96,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -121,7 +123,6 @@ import com.example.model.SafetySettings
 import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
 import com.example.model.ThermalGuardSnapshot
-import com.example.security.DeviceHealthAuditReport
 import com.example.util.AppStrings
 import com.example.util.ZoneCatalog
 
@@ -166,11 +167,6 @@ fun SlideDrawerContent(
     onTestAiApiKey: ((String) -> Unit) -> Unit = {},
     appUpdateState: AppUpdateState = AppUpdateState(),
     thermalGuard: ThermalGuardSnapshot = ThermalGuardSnapshot(),
-    deviceHealthAudit: DeviceHealthAuditReport? = null,
-    isDeviceHealthFixing: Boolean = false,
-    deviceHealthFixFeedback: String? = null,
-    onRunDeviceHealthAudit: () -> Unit = {},
-    onFixDeviceHealthIssues: () -> Unit = {},
     durationFilter: DurationFilter = DurationFilter.ALL,
     searchSort: SearchSortOption = SearchSortOption.MOST_RELEVANT,
     onDurationFilterChange: (DurationFilter) -> Unit = {},
@@ -426,11 +422,6 @@ fun SlideDrawerContent(
                             onResetFilters = onResetFilters,
                             onUpdateSafety = onUpdateSafety,
                             onPinSubmit = onPinSubmit,
-                            deviceHealthAudit = deviceHealthAudit,
-                            isDeviceHealthFixing = isDeviceHealthFixing,
-                            deviceHealthFixFeedback = deviceHealthFixFeedback,
-                            onRunDeviceHealthAudit = onRunDeviceHealthAudit,
-                            onFixDeviceHealthIssues = onFixDeviceHealthIssues,
                             feedToolsSlot = feedToolsSlot
                         )
 
@@ -1170,11 +1161,6 @@ private fun SafetyControlsDrawerTab(
     onResetFilters: () -> Unit,
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
     onPinSubmit: (String) -> String?,
-    deviceHealthAudit: DeviceHealthAuditReport? = null,
-    isDeviceHealthFixing: Boolean = false,
-    deviceHealthFixFeedback: String? = null,
-    onRunDeviceHealthAudit: () -> Unit = {},
-    onFixDeviceHealthIssues: () -> Unit = {},
     feedToolsSlot: (@Composable () -> Unit)? = null
 ) {
     var pinInput by remember { mutableStateOf("") }
@@ -1383,13 +1369,6 @@ private fun SafetyControlsDrawerTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         safetyShieldsCard()
-                        DeviceHealthAuditCard(
-                            report = deviceHealthAudit,
-                            onRunAudit = onRunDeviceHealthAudit,
-                            isFixing = isDeviceHealthFixing,
-                            fixFeedback = deviceHealthFixFeedback,
-                            onFixIssues = onFixDeviceHealthIssues
-                        )
                     }
                 }
             } else {
@@ -1425,13 +1404,6 @@ private fun SafetyControlsDrawerTab(
                 }
                 safetyShieldsCard()
                 parentalPinCard()
-                DeviceHealthAuditCard(
-                    report = deviceHealthAudit,
-                    onRunAudit = onRunDeviceHealthAudit,
-                    isFixing = isDeviceHealthFixing,
-                    fixFeedback = deviceHealthFixFeedback,
-                    onFixIssues = onFixDeviceHealthIssues
-                )
             }
 
             Spacer(Modifier.height(24.dp))
@@ -1510,6 +1482,79 @@ private fun PlaybackControlPanelTab(
                     )
                 }
             }
+            val drawerDubSpeed = safety.dubVoiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+            val drawerDubSpeedLabel = String.format(java.util.Locale.US, "%.2fx", drawerDubSpeed)
+                .replace(Regex("0+x$"), "x")
+                .replace(".x", ".0x")
+            val drawerDubSpeedDesc = stringResource(R.string.cd_dub_voice_speed_slider)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.dub_voice_speed_label),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = drawerDubSpeedLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                if (kotlin.math.abs(drawerDubSpeed - 1.0f) >= 0.01f) {
+                    TextButton(
+                        onClick = { onUpdateSafety { it.copy(dubVoiceSpeed = 1.0f) } },
+                        modifier = Modifier.testTag("drawer_dub_speed_reset")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dub_voice_speed_reset),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f).forEach { preset ->
+                    val presetLabel = String.format(java.util.Locale.US, "%.2fx", preset)
+                        .replace(Regex("0+x$"), "x")
+                        .replace(".x", ".0x")
+                    FilterChip(
+                        selected = kotlin.math.abs(drawerDubSpeed - preset) < 0.02f,
+                        onClick = { onUpdateSafety { it.copy(dubVoiceSpeed = preset) } },
+                        label = { Text(presetLabel, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier.testTag("drawer_dub_speed_${(preset * 100).toInt()}")
+                    )
+                }
+            }
+            Slider(
+                value = drawerDubSpeed,
+                onValueChange = { raw ->
+                    val stepped = (kotlin.math.round(raw * 20f) / 20f).coerceIn(0.5f, 2.0f)
+                    onUpdateSafety { it.copy(dubVoiceSpeed = stepped) }
+                },
+                valueRange = 0.5f..2.0f,
+                steps = 29,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.secondary,
+                    activeTrackColor = MaterialTheme.colorScheme.secondary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("drawer_dub_voice_speed_slider")
+                    .semantics { contentDescription = drawerDubSpeedDesc }
+            )
         }
     }
 

@@ -113,6 +113,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -256,6 +257,8 @@ import com.example.util.RepeatEndAction
 import com.example.util.TimestampBookmark
 import com.example.util.VideoDubbingSpeaker
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -349,10 +352,12 @@ fun PlayerStage(
     onToggleBgPlayPause: () -> Unit = {},
     onSelectDubLanguage: (DubbingLanguage) -> Unit = {},
     onSelectDubVoiceGender: (DubVoiceGender) -> Unit = {},
+    onSelectDubVoiceSpeed: (Float) -> Unit = {},
     onToggleDubMuteOriginal: (Boolean) -> Unit = {},
     onToggleDubSubtitles: (Boolean) -> Unit = {},
     onToggleDubVoice: (Boolean) -> Unit = {},
     onToggleBilingualCaptions: () -> Unit = {},
+    onOpenLiveTranslate: (DubbingLanguage, String) -> Unit = { _, _ -> },
     onToggleSummaryExpanded: () -> Unit = {},
     onSummarizeVideo: () -> Unit = {},
     onToggleMovieVerifyExpanded: () -> Unit = {},
@@ -1052,6 +1057,14 @@ fun PlayerStage(
         mutableStateOf("")
     }
 
+    LaunchedEffect(autoDubState.voiceSpeed, safety.playbackSpeed, activeDubCue?.speakerGender) {
+        dubSpeaker.updateSpeechRate(
+            playbackSpeed = safety.playbackSpeed,
+            dubVoiceSpeed = autoDubState.voiceSpeed,
+            speakerGender = activeDubCue?.speakerGender ?: "male"
+        )
+    }
+
     LaunchedEffect(
         activeDubCue,
         shouldSpeakDub,
@@ -1072,6 +1085,7 @@ fun PlayerStage(
                 text = cue.dubbedText,
                 language = autoDubState.language,
                 playbackSpeed = safety.playbackSpeed,
+                dubVoiceSpeed = autoDubState.voiceSpeed,
                 speakerGender = cue.speakerGender
             )
         }
@@ -5344,46 +5358,85 @@ fun PlayerStage(
                             }
                         }
 
-                        Row(
+                        LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilterChip(
-                                selected = safety.bilingualCaptions,
-                                onClick = onToggleBilingualCaptions,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Translate,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                },
-                                label = {
-                                    Text("Bilingual CC", style = MaterialTheme.typography.labelSmall)
-                                },
-                                modifier = Modifier.testTag("toggle_bilingual_cc_chip")
-                            )
-                            FilterChip(
-                                selected = autoDubState.voiceEnabled,
-                                onClick = { onToggleDubVoice(!autoDubState.voiceEnabled) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.RecordVoiceOver,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        if (autoDubState.voiceEnabled) {
-                                            "AI Voice: ON"
-                                        } else {
-                                            "Captions Only"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                modifier = Modifier.testTag("toggle_dub_voice_chip")
+                            item {
+                                FilterChip(
+                                    selected = safety.bilingualCaptions,
+                                    onClick = onToggleBilingualCaptions,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Translate,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text("Bilingual CC", style = MaterialTheme.typography.labelSmall)
+                                    },
+                                    modifier = Modifier.testTag("toggle_bilingual_cc_chip")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = autoDubState.voiceEnabled,
+                                    onClick = { onToggleDubVoice(!autoDubState.voiceEnabled) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.RecordVoiceOver,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            if (autoDubState.voiceEnabled) {
+                                                "AI Voice: ON"
+                                            } else {
+                                                "Captions Only"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("toggle_dub_voice_chip")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onOpenLiveTranslate(autoDubState.language, currentMedia.title)
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Mic,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = androidx.compose.ui.res.stringResource(R.string.dub_live_translate_btn),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                        labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        iconColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("dub_panel_live_translate_chip")
+                                )
+                            }
+                        }
+
+                        if (!autoDubState.isSyncedCaptions) {
+                            Text(
+                                text = androidx.compose.ui.res.stringResource(R.string.dub_live_translate_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -5427,6 +5480,104 @@ fun PlayerStage(
                                     modifier = Modifier.testTag("dub_voice_${gender.name.lowercase()}")
                                 )
                             }
+                        }
+
+                        val dubSpeedPresets = remember { listOf(0.75f, 1.0f, 1.15f, 1.25f, 1.5f, 1.75f) }
+                        val currentDubSpeed = autoDubState.voiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+                        val dubSpeedLabel = remember(currentDubSpeed) {
+                            val formatted = String.format(java.util.Locale.US, "%.2fx", currentDubSpeed)
+                            formatted.replace(Regex("0+x$"), "x").replace(".x", ".0x")
+                        }
+                        val dubSpeedSliderDesc = androidx.compose.ui.res.stringResource(R.string.cd_dub_voice_speed_slider)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = androidx.compose.ui.res.stringResource(R.string.dub_voice_speed_label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = dubSpeedLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (abs(currentDubSpeed - 1.0f) >= 0.01f) {
+                                    TextButton(
+                                        onClick = { onSelectDubVoiceSpeed(1.0f) },
+                                        modifier = Modifier.testTag("dub_voice_speed_reset")
+                                    ) {
+                                        Text(
+                                            text = androidx.compose.ui.res.stringResource(R.string.dub_voice_speed_reset),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(dubSpeedPresets) { preset ->
+                                    val presetLabel = remember(preset) {
+                                        String.format(java.util.Locale.US, "%.2fx", preset)
+                                            .replace(Regex("0+x$"), "x")
+                                            .replace(".x", ".0x")
+                                    }
+                                    val presetTag = remember(preset) {
+                                        "dub_speed_${(preset * 100).toInt()}"
+                                    }
+                                    FilterChip(
+                                        selected = abs(currentDubSpeed - preset) < 0.02f,
+                                        onClick = { onSelectDubVoiceSpeed(preset) },
+                                        label = {
+                                            Text(presetLabel, style = MaterialTheme.typography.labelSmall)
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.tertiary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onTertiary
+                                        ),
+                                        modifier = Modifier.testTag(presetTag)
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = currentDubSpeed,
+                                onValueChange = { raw ->
+                                    val stepped = (kotlin.math.round(raw * 20f) / 20f).coerceIn(0.5f, 2.0f)
+                                    onSelectDubVoiceSpeed(stepped)
+                                },
+                                valueRange = 0.5f..2.0f,
+                                steps = 29,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.secondary,
+                                    activeTrackColor = MaterialTheme.colorScheme.secondary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dub_voice_speed_slider")
+                                    .semantics {
+                                        contentDescription = dubSpeedSliderDesc
+                                    }
+                            )
+                            Text(
+                                text = androidx.compose.ui.res.stringResource(R.string.dub_voice_speed_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         val statusOrErr = autoDubState.errorText ?: autoDubState.statusText

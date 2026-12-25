@@ -11,6 +11,8 @@ import com.example.data.OfflineMediaEntity
 import com.example.data.OfflineMediaRepository
 import com.example.firebase.GeminiAiService
 import com.example.firebase.GeminiChatModel
+import com.example.firebase.LiveTranslateLanguage
+import com.example.firebase.LiveTranslateVoice
 import com.example.firebase.LyriaModel
 import com.example.model.MediaItem
 import com.example.util.AudioWavRecorder
@@ -68,6 +70,17 @@ data class GeminiStudioUiState(
     val liveTranscripts: List<LiveTranscriptLine> = emptyList(),
     val liveError: String? = null,
 
+    val isTranslateConnecting: Boolean = false,
+    val isTranslateActive: Boolean = false,
+    val translateSourceLang: LiveTranslateLanguage = LiveTranslateLanguage.AUTO,
+    val translateTargetLang: LiveTranslateLanguage = LiveTranslateLanguage.BENGALI,
+    val translateVoice: LiveTranslateVoice = LiveTranslateVoice.KORE,
+    val translateLines: List<LiveTranscriptLine> = emptyList(),
+    val translateError: String? = null,
+    val translateNotice: String? = null,
+    val translateVideoContextTitle: String? = null,
+    val translateElapsedSec: Int = 0,
+
     val isRecordingAudio: Boolean = false,
     val recordingSeconds: Int = 0,
     val isTranscribing: Boolean = false,
@@ -118,6 +131,8 @@ class CloudAiViewModel(application: Application) : AndroidViewModel(application)
 
     private var chatJob: Job? = null
     private var liveJob: Job? = null
+    private var translateJob: Job? = null
+    private var translateTimerJob: Job? = null
     private var recordTimerJob: Job? = null
     private var transcribeJob: Job? = null
     private var musicJob: Job? = null
@@ -344,6 +359,249 @@ class CloudAiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun selectTranslateSource(lang: LiveTranslateLanguage) {
+        _studioState.update { state ->
+            val adjustedTarget = if (lang != LiveTranslateLanguage.AUTO && lang == state.translateTargetLang) {
+                if (lang == LiveTranslateLanguage.ENGLISH) LiveTranslateLanguage.BENGALI else LiveTranslateLanguage.ENGLISH
+            } else {
+                state.translateTargetLang
+            }
+            state.copy(
+                translateSourceLang = lang,
+                translateTargetLang = adjustedTarget,
+                translateError = null
+            )
+        }
+    }
+
+    fun selectTranslateTarget(lang: LiveTranslateLanguage) {
+        if (lang == LiveTranslateLanguage.AUTO) return
+        _studioState.update { state ->
+            val adjustedSource = if (state.translateSourceLang == lang) {
+                LiveTranslateLanguage.AUTO
+            } else {
+                state.translateSourceLang
+            }
+            state.copy(
+                translateSourceLang = adjustedSource,
+                translateTargetLang = lang,
+                translateError = null
+            )
+        }
+    }
+
+    fun swapTranslateLanguages() {
+        _studioState.update { state ->
+            if (state.translateSourceLang == LiveTranslateLanguage.AUTO) {
+                val fallbackTarget = if (state.translateTargetLang == LiveTranslateLanguage.ENGLISH) {
+                    LiveTranslateLanguage.BENGALI
+                } else {
+                    LiveTranslateLanguage.ENGLISH
+                }
+                state.copy(
+                    translateSourceLang = state.translateTargetLang,
+                    translateTargetLang = fallbackTarget,
+                    translateError = null
+                )
+            } else {
+                state.copy(
+                    translateSourceLang = state.translateTargetLang,
+                    translateTargetLang = state.translateSourceLang,
+                    translateError = null
+                )
+            }
+        }
+    }
+
+    fun selectTranslateVoice(voice: LiveTranslateVoice) {
+        _studioState.update { it.copy(translateVoice = voice) }
+    }
+
+    fun prepareLiveTranslationForVideo(
+        targetLanguage: LiveTranslateLanguage,
+        videoTitle: String?
+    ) {
+        val safeTarget = if (targetLanguage == LiveTranslateLanguage.AUTO) {
+            LiveTranslateLanguage.BENGALI
+        } else {
+            targetLanguage
+        }
+        _studioState.update { state ->
+            val adjustedSource = if (state.translateSourceLang == safeTarget) {
+                LiveTranslateLanguage.AUTO
+            } else {
+                state.translateSourceLang
+            }
+            state.copy(
+                translateSourceLang = adjustedSource,
+                translateTargetLang = safeTarget,
+                translateVideoContextTitle = videoTitle?.trim()?.take(120)?.takeIf { it.isNotBlank() },
+                translateError = null,
+                translateNotice = null
+            )
+        }
+    }
+
+    fun clearTranslateVideoContext() {
+        _studioState.update {
+            it.copy(translateVideoContextTitle = null)
+        }
+    }
+
+    fun clearTranslateTranscripts() {
+        _studioState.update {
+            it.copy(
+                translateLines = emptyList(),
+                translateError = null,
+                translateNotice = null
+            )
+        }
+    }
+
+    fun startLiveTranslation() {
+        val snap = _studioState.value
+        if (snap.isTranslateActive || snap.isTranslateConnecting) return
+        liveJob?.cancel()
+        translateJob?.cancel()
+        translateTimerJob?.cancel()
+        translateJob = viewModelScope.launch {
+            _studioState.update {
+                it.copy(
+                    isLiveConnecting = false,
+                    isLiveActive = false,
+                    isTranslateConnecting = true,
+                    translateElapsedSec = 0,
+                    translateError = null,
+                    translateNotice = null
+                )
+            }
+            try {
+                geminiService.startLiveTranslation(
+                    sourceLanguage = snap.translateSourceLang,
+                    targetLanguage = snap.translateTargetLang,
+                    voice = snap.translateVoice,
+                    videoContextTitle = snap.translateVideoContextTitle,
+                    onTranscriptUpdate = { inputText, outputText ->
+                        _studioState.update { state ->
+                            val updated = state.translateLines.toMutableList()
+                            if (!inputText.isNullOrBlank()) {
+                                val srcTag = if (state.translateSourceLang == LiveTranslateLanguage.AUTO) {
+                                    "Heard"
+                                } else {
+                                    state.translateSourceLang.shortLabel
+                                }
+                                updated.add(
+                                    LiveTranscriptLine(
+                                        id = "ti_${System.nanoTime()}",
+                                        speaker = srcTag,
+                                        text = inputText.trim()
+                                    )
+                                )
+                            }
+                            if (!outputText.isNullOrBlank()) {
+                                updated.add(
+                                    LiveTranscriptLine(
+                                        id = "to_${System.nanoTime()}",
+                                        speaker = state.translateTargetLang.shortLabel,
+                                        text = outputText.trim()
+                                    )
+                                )
+                            }
+                            state.copy(translateLines = updated.takeLast(80))
+                        }
+                    },
+                    onGoAway = { message ->
+                        _studioState.update { it.copy(translateNotice = message) }
+                    }
+                )
+                _studioState.update {
+                    it.copy(
+                        isTranslateConnecting = false,
+                        isTranslateActive = true,
+                        translateElapsedSec = 0
+                    )
+                }
+                // Automatic 15-minute privacy cap so the microphone never stays open indefinitely.
+                translateTimerJob = viewModelScope.launch {
+                    while (_studioState.value.isTranslateActive) {
+                        delay(1000L)
+                        val nextSec = _studioState.value.translateElapsedSec + 1
+                        if (nextSec >= 900) {
+                            runCatching { geminiService.stopLiveVoiceConversation() }
+                            _studioState.update {
+                                it.copy(
+                                    isTranslateActive = false,
+                                    isTranslateConnecting = false,
+                                    translateElapsedSec = 900,
+                                    translateNotice = "Auto-stopped at 15 minutes to protect your microphone privacy."
+                                )
+                            }
+                            break
+                        }
+                        _studioState.update { it.copy(translateElapsedSec = nextSec) }
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Live translation connection timed out", e)
+                _studioState.update {
+                    it.copy(
+                        isTranslateConnecting = false,
+                        isTranslateActive = false,
+                        translateElapsedSec = 0,
+                        translateError = "Live translation timed out. Check connection and tap Retry."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Live translation failed", e)
+                _studioState.update {
+                    it.copy(
+                        isTranslateConnecting = false,
+                        isTranslateActive = false,
+                        translateElapsedSec = 0,
+                        translateError = e.localizedMessage ?: "Live translation failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopLiveTranslation() {
+        translateJob?.cancel()
+        translateTimerJob?.cancel()
+        viewModelScope.launch {
+            runCatching { geminiService.stopLiveVoiceConversation() }
+            _studioState.update {
+                it.copy(
+                    isTranslateConnecting = false,
+                    isTranslateActive = false,
+                    translateElapsedSec = 0,
+                    translateNotice = null
+                )
+            }
+        }
+    }
+
+    fun saveTranslateTranscriptToLocal() {
+        val snap = _studioState.value
+        if (snap.translateLines.isEmpty()) return
+        val combined = snap.translateLines.joinToString("\n") { "${it.speaker}: ${it.text}" }
+        viewModelScope.launch {
+            aiStudioDao.insertCreation(
+                AiCreationRecord(
+                    id = UUID.randomUUID().toString(),
+                    kind = "transcript",
+                    title = "Live Translation (${snap.translateSourceLang.shortLabel} → ${snap.translateTargetLang.shortLabel})",
+                    content = combined,
+                    modelUsed = "gemini-3.1-flash-live-preview",
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            _studioState.update { it.copy(cloudNotice = "Saved Live Translation transcript.") }
+        }
+    }
+
     fun startAudioRecording() {
         if (_studioState.value.isRecordingAudio || _studioState.value.isTranscribing) return
         val started = wavRecorder.start(viewModelScope) {
@@ -515,6 +773,8 @@ class CloudAiViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         chatJob?.cancel()
         liveJob?.cancel()
+        translateJob?.cancel()
+        translateTimerJob?.cancel()
         recordTimerJob?.cancel()
         transcribeJob?.cancel()
         musicJob?.cancel()
