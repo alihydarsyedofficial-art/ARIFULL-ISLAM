@@ -65,22 +65,41 @@ export const SecurityAdminDashboard: React.FC<{
 
   // Real-time bi-directional Firestore listeners shared with Android APK Admin Panel
   useEffect(() => {
-    const unsubCodes = subscribeActivationCodes(
-      (rows) => setCodes(rows),
-      (err) => setError(err.message),
-    );
-    const unsubBans = subscribeBannedClients(
-      (rows) => setBans(rows),
-      (err) => setError(err.message),
-    );
-    const unsubAlerts = subscribeTamperAlerts(
-      (rows) => setAlerts(rows),
-      (err) => setError(err.message),
-    );
+    const unsubs: Array<() => void> = [];
+    try {
+      unsubs.push(
+        subscribeActivationCodes(
+          (rows) => setCodes(rows),
+          (err) => setError(err.message),
+        ),
+      );
+      unsubs.push(
+        subscribeBannedClients(
+          (rows) => setBans(rows),
+          (err) => setError(err.message),
+        ),
+      );
+      unsubs.push(
+        subscribeTamperAlerts(
+          (rows) => setAlerts(rows),
+          (err) => setError(err.message),
+        ),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not connect to Firestore live sync listeners.',
+      );
+    }
     return () => {
-      unsubCodes();
-      unsubBans();
-      unsubAlerts();
+      unsubs.forEach((unsub) => {
+        try {
+          unsub();
+        } catch {
+          // Ignore unsubscribe cleanup failures.
+        }
+      });
     };
   }, []);
 

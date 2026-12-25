@@ -15,7 +15,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { SubtitleCue } from '../types';
+import type { SubtitleCue } from '../shared/subtitles/parser';
 import {
   type AspectRatioMode,
   type Batch1PlayerPrefs,

@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   Activity,
   ArrowLeft,
@@ -8590,6 +8591,42 @@ export default function App() {
     ],
   );
 
+  // Auto-float video into a floating mini-player when scrolling away from the active player
+  // Must stay above all early returns so React hook count never changes across renders (#310).
+  useEffect(() => {
+    if (!currentMedia || activeTab !== 'EXPLORE' || isMiniPlayer) {
+      setIsScrollFloatingMini(false);
+      return;
+    }
+    const anchor = playerAnchorRef.current;
+    if (!anchor) return;
+    if (anchor.offsetHeight > 120) {
+      setReservedPlayerHeight(anchor.offsetHeight);
+    }
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (!entry.isIntersecting && entry.boundingClientRect.bottom < 80) {
+          if (anchor.offsetHeight > 120) {
+            setReservedPlayerHeight(anchor.offsetHeight);
+          }
+          setIsScrollFloatingMini(true);
+        } else if (entry.isIntersecting && entry.intersectionRatio >= 0.2) {
+          setIsScrollFloatingMini(false);
+        }
+      },
+      {
+        threshold: [0, 0.2, 0.5],
+        rootMargin: '-64px 0px 0px 0px',
+      },
+    );
+    observer.observe(anchor);
+    return () => observer.disconnect();
+  }, [currentMedia?.id, activeTab, isMiniPlayer, playbackMode]);
+
   if (tamperBreach?.tampered) {
     return (
       <div className="tamper-lockout-screen" role="alert">
@@ -8634,8 +8671,17 @@ export default function App() {
           setActivationCheckTick((v) => v + 1);
         }}
         onAdminSignedIn={(session) => {
+          setWebBanStatus(null);
           setAdminSession(session);
           setControllerUnlocked(Boolean(session?.emailVerified));
+          if (session?.emailVerified) {
+            setActivationState({
+              status: 'allowed',
+              reason: 'ADMIN_VERIFIED',
+              code: '',
+              expiresAtMs: 0,
+            });
+          }
           setShowHiddenController(true);
           setControllerTab('access');
           setControllerStatus(`Verified Firebase Master Admin Google Sign-In (${session.email}).`);
@@ -8774,41 +8820,6 @@ export default function App() {
           : adminConfig.activeLogoId === 'matrix_green'
             ? '#22c55e'
             : 'var(--primary)';
-
-  // Auto-float video into a floating mini-player when scrolling away from the active player
-  useEffect(() => {
-    if (!currentMedia || activeTab !== 'EXPLORE' || isMiniPlayer) {
-      setIsScrollFloatingMini(false);
-      return;
-    }
-    const anchor = playerAnchorRef.current;
-    if (!anchor) return;
-    if (anchor.offsetHeight > 120) {
-      setReservedPlayerHeight(anchor.offsetHeight);
-    }
-    if (typeof IntersectionObserver === 'undefined') return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        if (!entry.isIntersecting && entry.boundingClientRect.bottom < 80) {
-          if (anchor.offsetHeight > 120) {
-            setReservedPlayerHeight(anchor.offsetHeight);
-          }
-          setIsScrollFloatingMini(true);
-        } else if (entry.isIntersecting && entry.intersectionRatio >= 0.2) {
-          setIsScrollFloatingMini(false);
-        }
-      },
-      {
-        threshold: [0, 0.2, 0.5],
-        rootMargin: '-64px 0px 0px 0px',
-      },
-    );
-    observer.observe(anchor);
-    return () => observer.disconnect();
-  }, [currentMedia?.id, activeTab, isMiniPlayer, playbackMode]);
 
   const effectiveIsMiniPlayer = isMiniPlayer || isScrollFloatingMini || activeTab !== 'EXPLORE';
 
@@ -11128,8 +11139,15 @@ export default function App() {
                       setIsPublishingAdmin(true);
                       try {
                         const session = await signInMasterAdminWithGoogle(apiBase);
+                        setWebBanStatus(null);
                         setAdminSession(session);
                         setControllerUnlocked(true);
+                        setActivationState({
+                          status: 'allowed',
+                          reason: 'ADMIN_VERIFIED',
+                          code: '',
+                          expiresAtMs: 0,
+                        });
                         setControllerStatus(
                           `Verified Firebase Master Admin Google Sign-In (${session.email}).`,
                         );
@@ -11211,8 +11229,15 @@ export default function App() {
                               adminPasswordInput,
                               apiBase,
                             );
+                            setWebBanStatus(null);
                             setAdminSession(session);
                             setControllerUnlocked(true);
+                            setActivationState({
+                              status: 'allowed',
+                              reason: 'ADMIN_VERIFIED',
+                              code: '',
+                              expiresAtMs: 0,
+                            });
                             setAdminPasswordInput('');
                             setControllerStatus(`Verified Firebase Master Admin (${session.email}).`);
                           } catch (err) {
@@ -11340,6 +11365,7 @@ export default function App() {
                   )}
 
                   <div className="admin-section-card">
+                    <ErrorBoundary title="Admin Panel Safe Recovery">
                     <Suspense
                       fallback={
                         <div style={{ padding: 18, color: '#94A3B8', fontSize: 13 }}>
@@ -11470,6 +11496,7 @@ export default function App() {
                         />
                       )}
                     </Suspense>
+                    </ErrorBoundary>
 
                 {controllerTab === 'brand' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

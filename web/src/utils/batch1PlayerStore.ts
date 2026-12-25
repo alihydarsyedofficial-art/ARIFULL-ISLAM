@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { SubtitleCue } from '../types';
+import type { SubtitleCue } from '../shared/subtitles/parser';
 
 export type AspectRatioMode = 'fit' | 'fill' | 'zoom' | '16:9';
 export type DoubleTapSeekSec = 5 | 10 | 15 | 30;
