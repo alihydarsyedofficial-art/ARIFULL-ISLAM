@@ -764,7 +764,7 @@ fun AdminFreeAiSupportSection(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Built-in AI routing across Google Firebase AI (Gemini 2.5) and backend failover pools — no manual API key required.",
+                    text = "Built-in AI routing across TRICK A4IF Cloud AI Engine and multi-pool failover — no manual API key required.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -851,7 +851,7 @@ fun AdminFreeAiSupportSection(
                     OutlinedTextField(
                         value = geminiKey,
                         onValueChange = { geminiKey = it },
-                        label = { Text("Gemini Free API Key (optional, AIza...)") },
+                        label = { Text("TRICK A4IF Primary AI Key (optional)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()

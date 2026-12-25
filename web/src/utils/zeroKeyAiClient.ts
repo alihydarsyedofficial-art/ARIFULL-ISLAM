@@ -132,7 +132,7 @@ async function callFirebaseGoogleAi(
     : null;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error('Google Firebase AI timeout')), 25_000);
+    timeoutId = setTimeout(() => reject(new Error('TRICK A4IF Cloud AI timeout')), 25_000);
   });
 
   const requestInput =
@@ -157,7 +157,7 @@ async function callFirebaseGoogleAi(
 
     const text = String(result?.response?.text?.() || '').trim();
     if (!text) {
-      throw new Error('Google Firebase AI returned empty response');
+      throw new Error('TRICK A4IF Cloud AI returned empty response');
     }
     return { text, latencyMs: Math.max(1, Date.now() - started) };
   } finally {
@@ -225,7 +225,7 @@ export async function askAutoRotatingAi(params: {
         return {
           ok: true,
           reply: res.text,
-          provider: 'Google Firebase AI',
+          provider: 'TRICK A4IF Cloud AI',
           model: modelId,
           ecosystem: 'google_firebase_ai',
           latencyMs: res.latencyMs,

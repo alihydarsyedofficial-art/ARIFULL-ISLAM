@@ -252,6 +252,7 @@ import {
   applyAdminBrandingToDocument,
   checkCurrentWebClientBan,
   completeGoogleRedirectSignIn,
+  consumeAdminRedirectPending,
   exportAdminConfigJson,
   fetchAdminLoginAttempts,
   fetchBannedClients,
@@ -266,6 +267,7 @@ import {
   saveLocalAdminConfig,
   signInMasterAdminWithEmail,
   signInMasterAdminWithGoogle,
+  signInMasterAdminWithGoogleRedirect,
   signOutMasterAdmin,
   subscribeAdminAuthState,
   verifyCurrentSessionWithFirebase,
@@ -2691,9 +2693,14 @@ export default function App() {
       setAdminSession(session);
       setControllerUnlocked(Boolean(session?.emailVerified));
     });
+    const hadRedirectPending = consumeAdminRedirectPending();
+    if (hadRedirectPending) {
+      setShowHiddenController(true);
+    }
     completeGoogleRedirectSignIn(apiBase)
       .then((redirectSession) => {
         if (redirectSession) {
+          setWebBanStatus(null);
           setAdminSession(redirectSession);
           setControllerUnlocked(true);
           setShowHiddenController(true);
@@ -2703,10 +2710,15 @@ export default function App() {
             code: '',
             expiresAtMs: 0,
           });
-          setControllerStatus(`Verified Firebase Master Admin Google Sign-In (${redirectSession.email}).`);
+          setControllerStatus(`Verified Master Admin Google Sign-In (${redirectSession.email}).`);
+        } else if (hadRedirectPending) {
+          setControllerStatus('Google Sign-In returned without completing. Please tap Sign In again.');
         }
       })
       .catch((err) => {
+        if (hadRedirectPending) {
+          setShowHiddenController(true);
+        }
         setControllerStatus(err instanceof Error ? err.message : 'Google Sign-In failed.');
       });
     return () => unsubscribe();
@@ -11099,10 +11111,11 @@ export default function App() {
                 style={{
                   flex: 1,
                   display: 'flex',
-                  alignItems: 'center',
+                  alignItems: 'flex-start',
                   justifyContent: 'center',
-                  padding: 18,
+                  padding: '12px 14px 36px',
                   overflowY: 'auto',
+                  WebkitOverflowScrolling: 'touch',
                 }}
               >
                 <div
@@ -11111,32 +11124,20 @@ export default function App() {
                     background: 'var(--surface)',
                     border: '1px solid var(--secondary)',
                     borderRadius: 18,
-                    padding: 20,
+                    padding: 16,
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 12,
+                    gap: 10,
                   }}
                 >
-                <div
-                  style={{
-                    padding: 10,
-                    borderRadius: 10,
-                    background: 'var(--surface-2)',
-                    border: '1px solid var(--border)',
-                    fontSize: 12,
-                    color: 'var(--muted)',
-                  }}
-                >
-                  Firebase Master Admin Lock: Only a verified Google account authorized by server-side Firebase Firestore rules can access this panel. Every login attempt (IP, device &amp; email) is logged to Firebase.
-                </div>
-
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button
                     className="icon-btn primary"
-                    style={{ flex: 1, justifyContent: 'center' }}
+                    style={{ flex: 1, minHeight: 48, justifyContent: 'center' }}
                     disabled={isPublishingAdmin}
                     onClick={async () => {
                       setIsPublishingAdmin(true);
+                      setControllerStatus('');
                       try {
                         const session = await signInMasterAdminWithGoogle(apiBase);
                         setWebBanStatus(null);
@@ -11149,7 +11150,7 @@ export default function App() {
                           expiresAtMs: 0,
                         });
                         setControllerStatus(
-                          `Verified Firebase Master Admin Google Sign-In (${session.email}).`,
+                          `Verified Master Admin Google Sign-In (${session.email}).`,
                         );
                       } catch (err) {
                         setControllerStatus(
@@ -11161,16 +11162,64 @@ export default function App() {
                     }}
                   >
                     {isPublishingAdmin
-                      ? 'Verifying with Firebase…'
-                      : 'Sign In with Google (Firebase Auth)'}
+                      ? 'Verifying Admin Account…'
+                      : 'Sign In with Google (Master Admin)'}
                   </button>
                   <button
                     className="icon-btn"
+                    style={{ minHeight: 48 }}
                     disabled={isSyncingAdmin}
                     onClick={() => syncAdminFromFirebase(true)}
                   >
                     <RefreshCw size={14} /> {isSyncingAdmin ? 'Syncing…' : 'Sync'}
                   </button>
+                </div>
+
+                {controllerStatus && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'rgba(239,68,68,0.14)',
+                      border: '1px solid rgba(239,68,68,0.35)',
+                      color: '#fecaca',
+                      fontSize: 12,
+                    }}
+                  >
+                    {controllerStatus}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="mini-btn"
+                  style={{ alignSelf: 'flex-start', minHeight: 40 }}
+                  disabled={isPublishingAdmin}
+                  onClick={() => {
+                    setIsPublishingAdmin(true);
+                    setControllerStatus('Opening full-page Google Sign-In…');
+                    void signInMasterAdminWithGoogleRedirect().catch((err) => {
+                      setControllerStatus(
+                        err instanceof Error ? err.message : 'Redirecting to Google Sign-In…',
+                      );
+                    });
+                  }}
+                >
+                  Full-Page Google Sign-In (Best for Mobile)
+                </button>
+
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    background: 'var(--surface-2)',
+                    border: '1px solid var(--border)',
+                    fontSize: 12,
+                    color: 'var(--muted)',
+                  }}
+                >
+                  TRICK A4IF Master Admin Lock: Only a verified Google account authorized by server-side security rules can access this panel. Every login attempt (IP, device &amp; email) is audited.
                 </div>
 
                 <button

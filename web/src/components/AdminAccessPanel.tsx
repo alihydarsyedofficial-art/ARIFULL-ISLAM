@@ -140,6 +140,27 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
             {adminSession?.emailVerified ? 'Locked & Active' : 'Sign In Required'}
           </span>
         </div>
+        <button
+          type="button"
+          className="mini-btn play"
+          style={{ width: '100%', minHeight: 44, justifyContent: 'center', marginTop: 2 }}
+          disabled={reauthing}
+          onClick={async () => {
+            setReauthing(true);
+            try {
+              const session = await signInMasterAdminWithGoogle(apiBase);
+              onAdminSessionChange(session);
+              onStatus(`Verified Master Admin Google Sign-In (${session.email}).`);
+              await refreshAll();
+            } catch (err) {
+              onStatus(err instanceof Error ? err.message : 'Google Sign-In failed or cancelled.');
+            } finally {
+              setReauthing(false);
+            }
+          }}
+        >
+          {reauthing ? 'Opening Google Sign-In…' : 'Verify / Switch Google (Master Admin)'}
+        </button>
         <div className="card-meta">
           Authority: <strong>Server-locked single owner (Firestore Rules)</strong>
         </div>

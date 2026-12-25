@@ -135,13 +135,14 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
         inset: 0,
         zIndex: 9999,
         display: 'flex',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         justifyContent: 'center',
-        padding: 16,
+        padding: '14px 14px 36px',
         background:
           'radial-gradient(circle at top, rgba(34,211,238,0.16), transparent 55%), #05070e',
         color: '#f5f7ff',
         overflowY: 'auto',
+        WebkitOverflowScrolling: 'touch',
       }}
       data-testid="web-activation-gate"
     >
@@ -214,6 +215,31 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
                 : 'Enter your Nickname & Activation Code to unlock Web mode'}
           </div>
         </div>
+
+        {/* Hidden Master Admin Google Sign-In — anchored near the TOP once revealed by 5 logo taps */}
+        {showAdminHint && (
+          <button
+            type="button"
+            onClick={handleAdminSignIn}
+            disabled={adminBusy}
+            data-testid="activation-admin-signin-btn"
+            style={{
+              minHeight: 48,
+              width: '100%',
+              borderRadius: 12,
+              border: '1px solid rgba(34,211,238,0.45)',
+              background: 'rgba(34,211,238,0.16)',
+              color: '#e0f2fe',
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: adminBusy ? 'wait' : 'pointer',
+            }}
+          >
+            {adminBusy
+              ? 'Opening Master Admin Sign-In…'
+              : 'Master Admin Google Sign-In'}
+          </button>
+        )}
 
         {/* Checking state */}
         {state.status === 'checking' && (
@@ -394,45 +420,21 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
           </form>
         )}
 
-        {/* Hidden Master Admin Google Sign-In — revealed ONLY after 5 taps on the brand logo */}
+        {/* Footer secret tap area */}
         <div
           style={{
             borderTop: '1px solid rgba(148,163,184,0.14)',
-            paddingTop: 12,
+            paddingTop: 10,
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
             alignItems: 'center',
           }}
         >
-          {showAdminHint && (
-            <button
-              type="button"
-              onClick={handleAdminSignIn}
-              disabled={adminBusy}
-              data-testid="activation-admin-signin-btn"
-              style={{
-                minHeight: 48,
-                width: '100%',
-                borderRadius: 10,
-                border: '1px solid rgba(148,163,184,0.22)',
-                background: 'rgba(255,255,255,0.05)',
-                color: '#cbd5e1',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: adminBusy ? 'wait' : 'pointer',
-              }}
-            >
-              {adminBusy
-                ? 'Signing in Master Admin…'
-                : 'Master Admin Google Sign-In'}
-            </button>
-          )}
           <div
             onClick={registerSecretTap}
             style={{ fontSize: 11, color: '#64748b', cursor: 'pointer', userSelect: 'none' }}
           >
-            Secured by {promoTeam} • Live Firestore Sync
+            Secured by {promoTeam} • Live Cloud Sync
           </div>
         </div>
       </div>

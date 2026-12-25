@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -93,8 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.AiAssistantClient
@@ -369,27 +370,33 @@ fun HiddenAdminControllerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnClickOutside = false
-        )
+    // Keep inside the main Activity window (no nested Dialog window) so Google Credential Manager
+    // email picker on mobile phones does NOT auto-cancel on window focus loss.
+    BackHandler(enabled = true) {
+        if (!isBusy) onDismiss()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
+            .imePadding()
+            .testTag("hidden_admin_studio_root")
     ) {
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .testTag("hidden_admin_studio_root")
+            modifier = Modifier.fillMaxSize()
         ) {
             if (!isUnlocked) {
-                // Full-page centered secure sign-in gate
+                // Top-aligned scrollable sign-in gate so small mobile screens show the button right at the top
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.TopCenter
                 ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -406,55 +413,67 @@ fun HiddenAdminControllerDialog(
                             )
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier.padding(18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Text(
-                                text = "TRICK A4IF Admin Studio",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "DEV: TRICK A4IF • Hidden Master Gate",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "TRICK A4IF Admin Studio",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Hidden Master Gate",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    enabled = !isBusy,
+                                    onClick = onDismiss,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Close Admin Gate")
+                                }
                             }
-                            Text(
-                                text = "Sign in with your authorized Master Admin Google account. Authorization is enforced strictly by Firebase server rules, and all login attempts are audited.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
+
+                            // Primary Google Sign-In anchored at the TOP for easy one-tap mobile access
                             Button(
                                 enabled = !isBusy,
                                 onClick = triggerAdminSignIn,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
                                     .testTag("admin_master_google_signin_btn")
                             ) {
                                 Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (isBusy) "Verifying with Firebase…" else "Sign In with Google (Firebase Admin)")
+                                Text(if (isBusy) "Verifying Admin Account…" else "Sign In with Google (Master Admin)")
                             }
+
                             if (!statusText.isNullOrBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -462,11 +481,22 @@ fun HiddenAdminControllerDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                                     )
                                 }
                             }
-                            TextButton(onClick = onDismiss) {
+
+                            Text(
+                                text = "Sign in with your authorized Master Admin Google account. Verification is enforced strictly by server-side security rules, and every login attempt is audited.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            TextButton(
+                                enabled = !isBusy,
+                                onClick = onDismiss,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
                                 Text("Close")
                             }
                         }

@@ -869,7 +869,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
                 onUpdateAiConfig({ ...aiConfig, provider, model: defaultModel });
               }}
             >
-              <option value="GEMINI">Google Gemini (Free Pool)</option>
+              <option value="GEMINI">TRICK A4IF Cloud AI (Free Pool)</option>
               <option value="CLAUDE">Anthropic Claude</option>
               <option value="OPENAI">OpenAI</option>
               <option value="CUSTOM">Custom HTTPS API</option>
@@ -886,9 +886,9 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
                 }
                 onChange={(e) => onUpdateAiConfig({ ...aiConfig, model: e.target.value })}
               >
-                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                <option value="gemini-2.5-flash">TRICK A4IF Flash</option>
+                <option value="gemini-2.5-flash-lite">TRICK A4IF Turbo</option>
+                <option value="gemini-2.5-pro">TRICK A4IF Ultra</option>
               </select>
             ) : (
               <input

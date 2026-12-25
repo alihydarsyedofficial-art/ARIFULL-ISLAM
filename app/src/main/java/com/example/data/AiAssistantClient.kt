@@ -349,29 +349,29 @@ class AiAssistantClient(
         return listOf(
             statusWithTelemetry(
                 id = "firebase_ai",
-                label = "Google Firebase AI Logic",
+                label = "TRICK A4IF Cloud AI",
                 model = PRIMARY_GEMINI_MODEL,
                 requiresKey = false,
                 ready = true,
-                note = "Zero-key Gemini 4 Hydrogen (Auto-Rotating Kernel)",
+                note = "Zero-key A4IF Ultra Search (Auto-Rotating Kernel)",
                 nowMs = nowMs
             ),
             statusWithTelemetry(
                 id = "firebase_ai_lite",
-                label = "Google Firebase AI Lite",
+                label = "TRICK A4IF Turbo AI",
                 model = FAST_GEMINI_MODEL,
                 requiresKey = false,
                 ready = true,
-                note = "Managed Gemini 3.5 Flash-Lite",
+                note = "Managed A4IF Turbo Engine",
                 nowMs = nowMs
             ),
             statusWithTelemetry(
                 id = "pollinations_gemini",
-                label = "Google Gemini Gateway",
-                model = "gemini",
+                label = "TRICK A4IF AI Gateway",
+                model = "a4if-core",
                 requiresKey = false,
                 ready = true,
-                note = "Managed Google Gemini route",
+                note = "Managed TRICK A4IF core route",
                 nowMs = nowMs
             ),
             statusWithTelemetry(
@@ -430,7 +430,7 @@ class AiAssistantClient(
             ),
             statusWithTelemetry(
                 id = "hf_space_gemma2",
-                label = "HuggingFace Space Google Gemma 2",
+                label = "Open-Source Space AI (9B)",
                 model = "google/gemma-2-9b-it",
                 requiresKey = false,
                 ready = true,
@@ -559,7 +559,7 @@ class AiAssistantClient(
             ),
             statusWithTelemetry(
                 id = "openrouter",
-                label = "OpenRouter :free (Google Gemma 3 + Llama)",
+                label = "OpenRouter :free (Open-Source Pool)",
                 model = "gemma-3-27b:free / gemma-3-12b:free / llama-3.3-70b:free",
                 requiresKey = true,
                 ready = resolved.openRouter.isNotEmpty(),
@@ -568,11 +568,11 @@ class AiAssistantClient(
             ),
             statusWithTelemetry(
                 id = "gemini_rest",
-                label = "Google Gemini REST Free",
-                model = "$PRIMARY_GEMINI_MODEL / $FAST_GEMINI_MODEL",
+                label = "TRICK A4IF REST Free",
+                model = "a4if-ultra / a4if-turbo",
                 requiresKey = true,
                 ready = resolved.gemini.isNotEmpty(),
-                note = if (resolved.gemini.isNotEmpty()) "${resolved.gemini.size} key(s) active" else "Optional Gemini API key",
+                note = if (resolved.gemini.isNotEmpty()) "${resolved.gemini.size} key(s) active" else "Optional personal AI key",
                 nowMs = nowMs
             ),
             statusWithTelemetry(
@@ -846,7 +846,7 @@ class AiAssistantClient(
                         val text = callFirebaseAiLogic(PRIMARY_GEMINI_MODEL, systemPrompt, cleanPrompt)
                         FreeAiReply(
                             text = text,
-                            provider = "Firebase AI Logic",
+                            provider = "TRICK A4IF Cloud AI",
                             model = PRIMARY_GEMINI_MODEL,
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -855,7 +855,7 @@ class AiAssistantClient(
                         val text = callFirebaseAiLogic(FAST_GEMINI_MODEL, systemPrompt, cleanPrompt)
                         FreeAiReply(
                             text = text,
-                            provider = "Firebase AI Logic",
+                            provider = "TRICK A4IF Turbo AI",
                             model = FAST_GEMINI_MODEL,
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -864,7 +864,7 @@ class AiAssistantClient(
                         val text = callFirebaseAiLogic(FLASH38_GEMINI_MODEL, systemPrompt, cleanPrompt)
                         FreeAiReply(
                             text = text,
-                            provider = "Firebase AI Logic",
+                            provider = "TRICK A4IF Deep AI",
                             model = FLASH38_GEMINI_MODEL,
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -1041,7 +1041,7 @@ class AiAssistantClient(
                             )
                             FreeAiReply(
                                 text = text,
-                                provider = "Gemini REST Free",
+                                provider = "TRICK A4IF REST AI",
                                 model = PRIMARY_GEMINI_MODEL,
                                 latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                             )
@@ -1061,7 +1061,7 @@ class AiAssistantClient(
                             )
                             FreeAiReply(
                                 text = text,
-                                provider = "Gemini REST Free",
+                                provider = "TRICK A4IF REST AI",
                                 model = FAST_GEMINI_MODEL,
                                 latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                             )
@@ -1134,7 +1134,7 @@ class AiAssistantClient(
                         )
                         FreeAiReply(
                             text = text,
-                            provider = "Google Gemini Gateway",
+                            provider = "TRICK A4IF AI Gateway",
                             model = "gemini",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -1143,7 +1143,7 @@ class AiAssistantClient(
                         val text = callPollinationsZeroKey("gemini", systemPrompt, cleanPrompt)
                         FreeAiReply(
                             text = text,
-                            provider = "Google Gemini AI",
+                            provider = "TRICK A4IF AI Core",
                             model = "gemini",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -1158,7 +1158,7 @@ class AiAssistantClient(
                         )
                         FreeAiReply(
                             text = text,
-                            provider = "Gemini Search Free",
+                            provider = "TRICK A4IF Search AI",
                             model = "gemini-search",
                             latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
                         )
@@ -1507,7 +1507,7 @@ class AiAssistantClient(
             model.generateContent(userPrompt)
         }
         val text = response.text?.trim().orEmpty()
-        if (text.isEmpty()) throw IllegalStateException("Firebase AI returned empty response.")
+        if (text.isEmpty()) throw IllegalStateException("TRICK A4IF AI returned empty response.")
         return text
     }
 
@@ -1546,7 +1546,7 @@ class AiAssistantClient(
                 }
                 val text = response.text?.trim().orEmpty()
                 if (text.isNotBlank()) {
-                    return text to "Firebase AI Vision • $modelName"
+                    return text to "TRICK A4IF Vision AI"
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2568,7 +2568,7 @@ class AiAssistantClient(
             val json = runCatching { JSONObject(bodyStr) }.getOrNull()
             if (!res.isSuccessful) {
                 val msg = json?.optJSONObject("error")?.optString("message")
-                    ?: "Gemini request failed (${res.code})"
+                    ?: "AI request failed (${res.code})"
                 throw AiHttpStatusException(res.code, msg)
             }
             return json?.optJSONArray("candidates")
@@ -2577,8 +2577,8 @@ class AiAssistantClient(
                 ?.optJSONArray("parts")
                 ?.optJSONObject(0)
                 ?.optString("text")
-                ?.ifBlank { "No response received from Gemini." }
-                ?: "No response received from Gemini."
+                ?.ifBlank { "No response received from TRICK A4IF AI." }
+                ?: "No response received from TRICK A4IF AI."
         }
     }
 

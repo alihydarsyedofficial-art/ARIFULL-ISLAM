@@ -88,7 +88,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
       role: 'assistant',
       provider: 'Auto-Rotating AI Kernel',
       content:
-        'Free Auto-Rotating AI Pool is online — automatically rotates Google Firebase AI (Gemini 2.5 Flash / 2.5 Lite), Google Gemini Public Gateway, OVHcloud Anonymous Open-Source (Llama / Mistral / Qwen / DeepSeek), HuggingFace Public Spaces & OpenAI-Source routes, while still supporting optional manual API keys.',
+        'TRICK A4IF Auto-Rotating AI Pool is online — automatically rotates TRICK A4IF Cloud AI, Multi-Provider Failover, Open-Source LLM Pool (Llama / Mistral / Qwen / DeepSeek) & Public Spaces, while still supporting optional personal API keys.',
     },
   ]);
 
@@ -311,7 +311,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cpu size={16} color="#C084FC" />
             <strong style={{ fontSize: 13 }}>
-              TRICK A4IF Managed AI Engine (Gemini 2.5 + Multi-Provider Failover)
+              TRICK A4IF Managed AI Engine (Multi-Provider Failover)
             </strong>
           </div>
           <span
@@ -341,7 +341,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
               color: '#86EFAC',
             }}
           >
-            Google Firebase AI (gemini-2.5-flash / gemini-2.5-flash-lite)
+            TRICK A4IF Cloud AI (Turbo / Ultra)
           </span>
           {providers.filter((p) => !p.requiresKey || p.configured).map((p) => {
             const isCooling = Boolean(p.coolingDown);
@@ -383,11 +383,11 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
             onChange={(e) => setSelectedProvider(e.target.value)}
             style={{ fontSize: 12 }}
           >
-            <option value="auto">Automatic AI Routing (Gemini 2.5 + Backend Failover)</option>
-            <option value="firebase_google">Google Firebase AI (gemini-2.5-flash / gemini-2.5-flash-lite)</option>
-            <option value="google_zero_key">Google Gemini Backend Pool</option>
+            <option value="auto">Automatic AI Routing (TRICK A4IF + Failover)</option>
+            <option value="firebase_google">TRICK A4IF Cloud AI (Turbo / Ultra)</option>
+            <option value="google_zero_key">TRICK A4IF Core AI Pool</option>
             <option value="ovh_opensource">Open-Source LLM Pool (Llama / Mistral / Qwen / DeepSeek)</option>
-            <option value="hf_spaces_zero_key">HuggingFace Public Spaces (Qwen / Gemma)</option>
+            <option value="hf_spaces_zero_key">Public Spaces AI Pool (Qwen / Open-Source)</option>
             <option value="pollinations">Multi-Model Backend Pool</option>
           </select>
 

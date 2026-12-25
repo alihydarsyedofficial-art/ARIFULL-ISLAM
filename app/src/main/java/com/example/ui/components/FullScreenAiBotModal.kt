@@ -1478,7 +1478,7 @@ internal fun AiEngineSettingsCard(
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
-                text = "Auto-rotates Firebase AI (Gemini 4 Hydrogen, 3.5 Flash Lite, 3.8 Flash), Cloud AI Relay, OVH Open-Source, Pollinations & HuggingFace Spaces — no key required!",
+                text = "Auto-rotates TRICK A4IF Ultra Search, Turbo & Deep Think pools plus multi-provider failover — no key required!",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

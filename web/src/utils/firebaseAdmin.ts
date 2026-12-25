@@ -889,16 +889,67 @@ async function finalizeFirebaseAdminUser(user: User, apiBase: string): Promise<M
   return session;
 }
 
+const ADMIN_REDIRECT_PENDING_KEY = 'tricka4if_admin_redirect_pending_v1';
+
+export function consumeAdminRedirectPending(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return false;
+    const pending = window.sessionStorage.getItem(ADMIN_REDIRECT_PENDING_KEY) === '1';
+    if (pending) {
+      window.sessionStorage.removeItem(ADMIN_REDIRECT_PENDING_KEY);
+    }
+    return pending;
+  } catch {
+    return false;
+  }
+}
+
+function setAdminRedirectPending(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(ADMIN_REDIRECT_PENDING_KEY, '1');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isMobileOrSmallViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile|wv\)|WebView/i.test(ua);
+  const isSmallScreen = window.innerWidth <= 768 || window.innerHeight <= 720;
+  return isMobileUa || isSmallScreen;
+}
+
+export async function signInMasterAdminWithGoogleRedirect(): Promise<never> {
+  const { auth } = getFirebaseClients();
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  setAdminRedirectPending();
+  await signInWithRedirect(auth, provider);
+  throw new Error('Redirecting to Google Sign-In…');
+}
+
 export async function signInMasterAdminWithGoogle(apiBase: string): Promise<MasterAdminSession> {
   const { auth } = getFirebaseClients();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
+
+  // On small mobile screens & in-app browsers, popups frequently auto-cancel right after selecting
+  // an email. Use full-page redirect directly so the user can smoothly pick/scroll their account.
+  if (isMobileOrSmallViewport()) {
+    setAdminRedirectPending();
+    await signInWithRedirect(auth, provider);
+    throw new Error('Redirecting to Google Sign-In…');
+  }
+
   try {
-    const cred = await withTimeout(signInWithPopup(auth, provider), 25000);
+    const cred = await withTimeout(signInWithPopup(auth, provider), 30000);
     if (!cred) {
-      throw new Error(
-        'Google Sign-In timed out. Allow popups for this site and verify this domain is in Firebase Authorized Domains.',
-      );
+      setAdminRedirectPending();
+      await signInWithRedirect(auth, provider);
+      throw new Error('Redirecting to Google Sign-In…');
     }
     return await finalizeFirebaseAdminUser(cred.user, apiBase);
   } catch (err: unknown) {
@@ -906,8 +957,10 @@ export async function signInMasterAdminWithGoogle(apiBase: string): Promise<Mast
       typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
     if (
       code === 'auth/popup-blocked' ||
+      code === 'auth/cancelled-popup-request' ||
       code === 'auth/operation-not-supported-in-this-environment'
     ) {
+      setAdminRedirectPending();
       await signInWithRedirect(auth, provider);
       throw new Error('Redirecting to Google Sign-In…');
     }

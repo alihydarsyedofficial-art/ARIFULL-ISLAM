@@ -777,14 +777,25 @@ class AdminControllerRepository(private val context: Context) {
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(option)
                 .build()
+            kotlinx.coroutines.delay(80L)
             val result = credentialManager.getCredential(activity, request)
-            val idTokenCred = GoogleIdTokenCredential.createFrom(result.credential.data)
+            val credential = result.credential
+            val idTokenCred = when (credential) {
+                is androidx.credentials.CustomCredential -> {
+                    if (credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                        GoogleIdTokenCredential.createFrom(credential.data)
+                    } else {
+                        GoogleIdTokenCredential.createFrom(credential.data)
+                    }
+                }
+                else -> GoogleIdTokenCredential.createFrom(credential.data)
+            }
             val firebaseCred = GoogleAuthProvider.getCredential(idTokenCred.idToken, null)
             val firebaseAuth = requireNotNull(auth) { "Firebase Auth is not initialized." }
-            val authResult = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+            val authResult = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
                 firebaseAuth.signInWithCredential(firebaseCred).await()
             } ?: return Result.failure(
-                IllegalStateException("Firebase sign-in timed out. Check internet connection and retry.")
+                IllegalStateException("Sign-in timed out. Check your internet connection and tap Google Sign-In again.")
             )
             val user = requireNotNull(authResult.user) { "Google Sign-In did not return an account." }
             val userEmail = user.email.orEmpty().trim().lowercase()
@@ -850,8 +861,10 @@ class AdminControllerRepository(private val context: Context) {
             }
             Result.success(user.uid)
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Admin Google Sign-In cancelled by user", e)
-            Result.failure(Exception("Google Sign-In cancelled."))
+            Log.w("Auth", "Admin Google Sign-In cancelled: ${e.message}", e)
+            Result.failure(
+                Exception("Google Sign-In was cancelled before finishing. Tap the button again and wait for your email to complete verifying.")
+            )
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google account credential available", e)
             Result.failure(Exception("No Google account found on device. Add your Admin Google account in Android Settings and retry."))
