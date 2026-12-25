@@ -33,18 +33,34 @@ service cloud.firestore {
              request.auth.token.email_verified == true;
     }
 
-    // Strict single-owner Master Admin authorization enforced server-side.
-    // Verified email MUST match the authorized owner Gmail, and once /appController/config
-    // pins adminUid, the caller's Firebase UID must also match exactly.
+    // Strict single-owner Master Admin authorization enforced 100% server-side.
+    // Client binaries (APK/Web/EXE) carry NO hardcoded admin email. Access requires:
+    //   1. Verified Firebase Auth email matching the server-only owner rule OR a console-managed /appAdmins/{uid} record (active == true).
+    //   2. Once /appController/config pins adminUid, the caller's Firebase UID must match exactly.
+    function isServerApprovedAdminIdentity() {
+      return hasVerifiedEmail() && (
+        request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/appAdmins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/appAdmins/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
     function isMasterAdmin() {
-      return hasVerifiedEmail() &&
-             request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' &&
+      return isServerApprovedAdminIdentity() &&
              (
                !exists(/databases/$(database)/documents/appController/config) ||
                !('adminUid' in get(/databases/$(database)/documents/appController/config).data) ||
                get(/databases/$(database)/documents/appController/config).data.adminUid == '' ||
                get(/databases/$(database)/documents/appController/config).data.adminUid == request.auth.uid
              );
+    }
+
+    // Console / Admin-SDK managed UID registry (clients can NEVER list, create, update, or delete).
+    match /appAdmins/{uid} {
+      allow get: if isOwner(uid);
+      allow list, create, update, delete: if false;
     }
 
     function isOwner(userId) {
@@ -177,6 +193,7 @@ service cloud.firestore {
              data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400 &&
              data.antiTamperStrict is bool &&
              (!('appDisplayName' in data) || (data.appDisplayName is string && data.appDisplayName.size() >= 1 && data.appDisplayName.size() <= 60)) &&
+             (!('dailyAiChatLimit' in data) || (data.dailyAiChatLimit is int && data.dailyAiChatLimit >= 0 && data.dailyAiChatLimit <= 500)) &&
              (!('showWelcomeBanner' in data) || data.showWelcomeBanner is bool) &&
              (!('apkDownloadUrl' in data) || isValidOptionalUrl(data.apkDownloadUrl)) &&
              (!('exeDownloadUrl' in data) || isValidOptionalUrl(data.exeDownloadUrl)) &&
@@ -334,7 +351,7 @@ service cloud.firestore {
                           'customAnnouncementBody', 'customAnnouncementUrl',
                           'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
                           'accentColorHex', 'defaultPlaybackMode',
-                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
+                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                         ]) &&
                         isValidAppControllerConfig(incoming()) &&
                         incoming().updatedAt == request.time;
@@ -355,7 +372,7 @@ service cloud.firestore {
                          'customAnnouncementBody', 'customAnnouncementUrl',
                          'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
                          'accentColorHex', 'defaultPlaybackMode',
-                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
+                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                        ]) &&
                        isValidAppControllerConfig(incoming()) &&
                        incoming().updatedAt == request.time;

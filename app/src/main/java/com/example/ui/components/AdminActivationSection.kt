@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import android.content.Intent
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.firebase.ActivationCodeRecord
 import com.example.firebase.ActivationCodeRules
@@ -85,6 +89,7 @@ fun AdminActivationSection(
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     var codes by remember { mutableStateOf<List<ActivationCodeRecord>>(emptyList()) }
     var alerts by remember { mutableStateOf<List<TamperAlertRecord>>(emptyList()) }
@@ -95,8 +100,35 @@ fun AdminActivationSection(
     var maxDevicesInput by remember { mutableStateOf("1") }
     var durationDaysInput by remember { mutableStateOf("30") }
     var customCodeInput by remember { mutableStateOf("") }
+    var bulkCountInput by remember { mutableStateOf("1") }
     var selectedPlatforms by remember { mutableStateOf(listOf("apk", "web")) }
     var startImmediately by remember { mutableStateOf(false) }
+
+    var codeSearchQuery by remember { mutableStateOf("") }
+    var codeFilter by remember { mutableStateOf("ALL") } // ALL, ACTIVE, EXPIRED, DISABLED, APK, WEB, EXE
+    var alertFilter by remember { mutableStateOf("ALL") } // ALL, WRONG, VPN, PLATFORM, TAMPER
+
+    fun csvCell(value: String): String =
+        "\"${value.replace("\"", "\"\"").replace("\n", " ").replace("\r", " ")}\""
+
+    fun buildCodesCsv(): String {
+        val header = "code,label,active,used_devices,max_devices,duration_days,platforms,last_nickname,last_platform,expires_at"
+        val rows = codes.map { r ->
+            listOf(
+                r.code,
+                r.label,
+                r.active.toString(),
+                r.usedDeviceCount.toString(),
+                r.maxDevices.toString(),
+                r.durationDays.toString(),
+                r.allowedPlatforms.joinToString("|"),
+                r.lastNickname,
+                r.lastPlatform,
+                formatLicenseDate(r.expiresAtMs)
+            ).joinToString(",") { csvCell(it) }
+        }
+        return (listOf(header) + rows).joinToString("\n")
+    }
 
     fun refreshAll() {
         if (!isMasterAdminSignedIn) return
@@ -232,7 +264,7 @@ fun AdminActivationSection(
                     OutlinedTextField(
                         value = maxDevicesInput,
                         onValueChange = { maxDevicesInput = it.filter(Char::isDigit).take(3) },
-                        label = { Text("Max Devices") },
+                        label = { Text("Max Dev") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier
@@ -242,12 +274,22 @@ fun AdminActivationSection(
                     OutlinedTextField(
                         value = durationDaysInput,
                         onValueChange = { durationDaysInput = it.filter(Char::isDigit).take(4) },
-                        label = { Text("Valid Days") },
+                        label = { Text("Days") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("admin_code_days_input")
+                    )
+                    OutlinedTextField(
+                        value = bulkCountInput,
+                        onValueChange = { bulkCountInput = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Qty") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .testTag("admin_code_bulk_qty_input")
                     )
                 }
 
@@ -332,25 +374,41 @@ fun AdminActivationSection(
                     onClick = {
                         val maxDev = (maxDevicesInput.toIntOrNull() ?: 1).coerceIn(1, 100)
                         val days = (durationDaysInput.toIntOrNull() ?: 30).coerceIn(1, 3650)
+                        val qty = (bulkCountInput.toIntOrNull() ?: 1).coerceIn(1, 20)
                         isLoading = true
                         scope.launch {
-                            val res = activationRepo.createActivationCode(
-                                label = labelInput,
-                                maxDevices = maxDev,
-                                durationDays = days,
-                                customCode = customCodeInput,
-                                allowedPlatforms = selectedPlatforms,
-                                startExpiryImmediately = startImmediately
-                            )
+                            val generatedCodes = mutableListOf<String>()
+                            var firstError: String? = null
+                            for (i in 1..qty) {
+                                val itemLabel = if (qty > 1) {
+                                    "${labelInput.trim().ifBlank { "License" }} #$i"
+                                } else {
+                                    labelInput
+                                }
+                                val res = activationRepo.createActivationCode(
+                                    label = itemLabel,
+                                    maxDevices = maxDev,
+                                    durationDays = days,
+                                    customCode = if (qty > 1) customCodeInput.take(6) else customCodeInput,
+                                    allowedPlatforms = selectedPlatforms,
+                                    startExpiryImmediately = startImmediately
+                                )
+                                res.onSuccess { generatedCodes.add(it.code) }
+                                    .onFailure { if (firstError == null) firstError = it.message }
+                            }
                             isLoading = false
-                            res.onSuccess { created ->
-                                clipboard.setText(AnnotatedString(created.code))
-                                onStatusMessage("Created & copied code: ${created.code} (${selectedPlatforms.joinToString("/").uppercase()}, $maxDev dev, ${days}d)")
+                            if (generatedCodes.isNotEmpty()) {
+                                clipboard.setText(AnnotatedString(generatedCodes.joinToString("\n")))
+                                onStatusMessage(
+                                    "Created & copied ${generatedCodes.size} code(s): ${generatedCodes.first()}" +
+                                        if (generatedCodes.size > 1) " …" else ""
+                                )
                                 labelInput = ""
                                 customCodeInput = ""
+                                bulkCountInput = "1"
                                 refreshAll()
-                            }.onFailure { err ->
-                                onStatusMessage(err.message ?: "Failed to create activation code.")
+                            } else {
+                                onStatusMessage(firstError ?: "Failed to create activation code.")
                             }
                         }
                     },
@@ -361,26 +419,50 @@ fun AdminActivationSection(
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Generate & Save Activation Code", fontWeight = FontWeight.Bold)
+                    Text("Generate & Save Activation Code(s)", fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // --- Active Codes List ---
+        // --- Active Codes Search, Filter, Bulk Actions & Export ---
+        val nowCheckMs = System.currentTimeMillis()
+        val expiredActiveCount = codes.count { it.active && ActivationCodeRules.isExpired(it.expiresAtMs, nowCheckMs) }
+        val filteredCodes = remember(codes, codeSearchQuery, codeFilter) {
+            val q = codeSearchQuery.trim().lowercase(Locale.ROOT)
+            codes.filter { rec ->
+                val isExp = ActivationCodeRules.isExpired(rec.expiresAtMs, System.currentTimeMillis())
+                val matchesFilter = when (codeFilter) {
+                    "ACTIVE" -> rec.active && !isExp
+                    "EXPIRED" -> isExp
+                    "DISABLED" -> !rec.active
+                    "APK" -> ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, "apk")
+                    "WEB" -> ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, "web")
+                    "EXE" -> ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, "exe")
+                    else -> true
+                }
+                val matchesQuery = q.isEmpty() ||
+                    rec.code.lowercase(Locale.ROOT).contains(q) ||
+                    rec.label.lowercase(Locale.ROOT).contains(q) ||
+                    rec.lastNickname.lowercase(Locale.ROOT).contains(q)
+                matchesFilter && matchesQuery
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Activation Codes (${codes.size})",
+                text = "Activation Codes (${filteredCodes.size}/${codes.size})",
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
             OutlinedButton(
                 enabled = !isLoading,
                 onClick = { refreshAll() },
-                modifier = Modifier.testTag("admin_codes_refresh_btn")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("admin_codes_refresh_btn")
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -388,14 +470,92 @@ fun AdminActivationSection(
             }
         }
 
-        if (codes.isEmpty()) {
+        OutlinedTextField(
+            value = codeSearchQuery,
+            onValueChange = { codeSearchQuery = it.take(60) },
+            label = { Text("Search code, label, or nickname") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_codes_search_input")
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("ALL" to "All", "ACTIVE" to "Active", "EXPIRED" to "Expired", "DISABLED" to "Disabled", "APK" to "APK", "WEB" to "Web", "EXE" to "EXE").forEach { (key, label) ->
+                FilterChip(
+                    selected = codeFilter == key,
+                    onClick = { codeFilter = key },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_code_filter_${key.lowercase()}")
+                )
+            }
+        }
+
+        if (codes.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val csv = buildCodesCsv()
+                        clipboard.setText(AnnotatedString(csv))
+                        onStatusMessage("Copied CSV for ${codes.size} activation code(s).")
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_export_codes_csv_btn")
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy CSV", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val csv = buildCodesCsv()
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/csv"
+                            putExtra(Intent.EXTRA_SUBJECT, "Activation Codes Report")
+                            putExtra(Intent.EXTRA_TEXT, csv)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(send, "Export Codes CSV")) }
+                            .onFailure { onStatusMessage("No share target available; CSV copied instead.") }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_share_codes_csv_btn")
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share CSV", style = MaterialTheme.typography.labelSmall)
+                }
+                if (expiredActiveCount > 0) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                activationRepo.disableExpiredActivationCodes(codes)
+                                    .onSuccess { n ->
+                                        onStatusMessage("Disabled $n expired activation code(s).")
+                                        refreshAll()
+                                    }
+                                    .onFailure { onStatusMessage(it.message ?: "Bulk disable failed.") }
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("admin_disable_expired_btn")
+                    ) {
+                        Text("Disable Expired ($expiredActiveCount)", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        if (filteredCodes.isEmpty()) {
             Text(
-                text = "No activation codes created yet.",
+                text = if (codes.isEmpty()) "No activation codes created yet." else "No codes match current filter.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            codes.forEach { rec ->
+            filteredCodes.forEach { rec ->
                 val isExpired = ActivationCodeRules.isExpired(rec.expiresAtMs, System.currentTimeMillis())
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -526,8 +686,81 @@ fun AdminActivationSection(
                                         }
                                     },
                                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag("admin_code_${rec.code}_platform_$key")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_code_${rec.code}_platform_$key")
                                 )
+                            }
+                        }
+
+                        // Real-time Expiry & Seat Controls
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(7, 30, 90).forEach { addDays ->
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            activationRepo.extendActivationCodeExpiry(rec.code, addDays)
+                                                .onSuccess {
+                                                    onStatusMessage("Extended ${rec.code} by +${addDays}d.")
+                                                    refreshAll()
+                                                }
+                                                .onFailure { onStatusMessage(it.message ?: "Could not extend expiry.") }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_code_${rec.code}_ext_$addDays")
+                                ) {
+                                    Text("+${addDays}d", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            OutlinedButton(
+                                enabled = rec.maxDevices > maxOf(1, rec.deviceHashes.size),
+                                onClick = {
+                                    scope.launch {
+                                        activationRepo.updateActivationCodeMaxDevices(rec.code, rec.maxDevices - 1)
+                                            .onSuccess { next ->
+                                                onStatusMessage("${rec.code} max devices → $next")
+                                                refreshAll()
+                                            }
+                                            .onFailure { onStatusMessage(it.message ?: "Could not reduce limit.") }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("−1 dev", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                enabled = rec.maxDevices < 100,
+                                onClick = {
+                                    scope.launch {
+                                        activationRepo.updateActivationCodeMaxDevices(rec.code, rec.maxDevices + 1)
+                                            .onSuccess { next ->
+                                                onStatusMessage("${rec.code} max devices → $next")
+                                                refreshAll()
+                                            }
+                                            .onFailure { onStatusMessage(it.message ?: "Could not increase limit.") }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("+1 dev", style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (rec.expiresAtMs > 0L) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            activationRepo.resetActivationCodeTimer(rec.code)
+                                                .onSuccess {
+                                                    onStatusMessage("Reset expiry timer on ${rec.code}.")
+                                                    refreshAll()
+                                                }
+                                                .onFailure { onStatusMessage(it.message ?: "Could not reset timer.") }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Reset Timer", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
 
@@ -663,6 +896,19 @@ fun AdminActivationSection(
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
         // --- Attempt, VPN & Tamper Telemetry Log ---
+        val filteredAlerts = remember(alerts, alertFilter) {
+            alerts.filter { alert ->
+                val r = alert.reason.uppercase(Locale.ROOT)
+                when (alertFilter) {
+                    "WRONG" -> r.contains("WRONG_ATTEMPT") || r.contains("LOCKED_2_STRIKES")
+                    "VPN" -> r.contains("VPN")
+                    "PLATFORM" -> r.contains("PLATFORM")
+                    "TAMPER" -> !r.contains("WRONG_ATTEMPT") && !r.contains("LOCKED_2_STRIKES") && !r.contains("VPN") && !r.contains("PLATFORM")
+                    else -> true
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -670,21 +916,37 @@ fun AdminActivationSection(
         ) {
             Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             Text(
-                text = "VPN, Attempt & Tamper Log (${alerts.size})",
+                text = "VPN, Attempt & Tamper Log (${filteredAlerts.size}/${alerts.size})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        if (alerts.isEmpty()) {
+        if (alerts.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("ALL" to "All", "WRONG" to "Bad Attempts", "VPN" to "VPN", "PLATFORM" to "Platform", "TAMPER" to "Tamper").forEach { (key, label) ->
+                    FilterChip(
+                        selected = alertFilter == key,
+                        onClick = { alertFilter = key },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+        }
+
+        if (filteredAlerts.isEmpty()) {
             Text(
-                text = "No tamper or reverse-engineering alerts reported.",
+                text = if (alerts.isEmpty()) "No tamper or reverse-engineering alerts reported." else "No alerts match selected filter.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            alerts.forEach { alert ->
+            filteredAlerts.forEach { alert ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),

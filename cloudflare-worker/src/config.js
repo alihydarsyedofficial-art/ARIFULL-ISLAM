@@ -7,7 +7,6 @@
 export const DEFAULT_FIRESTORE_PROJECT_ID = 'ai-studio-applet-webapp-a0b41';
 export const DEFAULT_FIRESTORE_DB_ID =
   'ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2';
-export const DEFAULT_BOOTSTRAP_ADMIN_EMAIL = 'alihydarsyedofficial@gmail.com';
 export const DEFAULT_MAX_WRONG_ATTEMPTS = 2;
 export const WORKER_VERSION = '3.0.0';
 

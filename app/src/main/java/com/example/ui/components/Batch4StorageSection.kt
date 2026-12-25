@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -45,8 +46,10 @@ import com.example.data.OfflineMediaEntity
 import com.example.util.Batch4Manager
 import com.example.util.Batch4Settings
 import com.example.util.OfflineFolder
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -94,7 +97,11 @@ fun Batch4StorageSection(
         )
     }
 
-    val storageSummary = remember(offlineItems, watchedIds) {
+    val scope = rememberCoroutineScope()
+    var cacheRefreshTick by remember { mutableStateOf(0) }
+    var cacheFeedback by remember { mutableStateOf<String?>(null) }
+
+    val storageSummary = remember(offlineItems, watchedIds, cacheRefreshTick) {
         Batch4Manager.inspectStorage(context, offlineItems, watchedIds)
     }
     val folderCounts = remember(offlineItems) {
@@ -140,7 +147,7 @@ fun Batch4StorageSection(
                     onClick = { dataUsage = Batch4Manager.sampleDataUsage() },
                     label = {
                         Text(
-                            "${MediaApiClient.formatSize(dataUsage.totalRxBytes)} • ${MediaApiClient.formatSize(dataUsage.speedBytesPerSec)}/s"
+                            "↓ ${MediaApiClient.formatSize(dataUsage.totalRxBytes)} • ↑ ${MediaApiClient.formatSize(dataUsage.totalTxBytes)} (${MediaApiClient.formatSize(dataUsage.totalSpeedBytesPerSec)}/s)"
                         )
                     },
                     leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -168,29 +175,71 @@ fun Batch4StorageSection(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val deviceUsedRatio = if (storageSummary.totalDeviceBytes > 0L) {
+                (storageSummary.usedDeviceBytes.toFloat() / storageSummary.totalDeviceBytes.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = "Offline ${MediaApiClient.formatSize(storageSummary.offlineBytes)} • Free ${MediaApiClient.formatSize(storageSummary.freeDeviceBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Offline ${MediaApiClient.formatSize(storageSummary.offlineBytes)} • Cache ${MediaApiClient.formatSize(storageSummary.cacheBytes)} • Free ${MediaApiClient.formatSize(storageSummary.freeDeviceBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (storageSummary.totalDeviceBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { deviceUsedRatio },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (storageSummary.watchedEntities.isNotEmpty()) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { onDeleteWatchedOffline(storageSummary.watchedEntities) },
-                        label = { Text("Clear Watched (${storageSummary.watchedEntities.size})") },
-                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("b4_delete_watched_chip")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (storageSummary.cacheBytes > 0L) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    val freed = withContext(Dispatchers.IO) {
+                                        Batch4Manager.clearAppCache(context)
+                                    }
+                                    cacheRefreshTick++
+                                    cacheFeedback = "Cleared ${MediaApiClient.formatSize(freed)} cache."
+                                }
+                            },
+                            label = { Text("Clear Cache (${MediaApiClient.formatSize(storageSummary.cacheBytes)})") },
+                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("b4_clear_cache_chip")
+                        )
+                    }
+                    if (storageSummary.watchedEntities.isNotEmpty()) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { onDeleteWatchedOffline(storageSummary.watchedEntities) },
+                            label = { Text("Clear Watched (${storageSummary.watchedEntities.size})") },
+                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("b4_delete_watched_chip")
+                        )
+                    }
+                }
+                if (!cacheFeedback.isNullOrBlank()) {
+                    Text(
+                        text = cacheFeedback!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
                     )
                 }
             }

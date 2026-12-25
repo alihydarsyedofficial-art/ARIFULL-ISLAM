@@ -3068,9 +3068,11 @@ test('Zero AI Studio UI labels, Firebase Admin email connect UI, hardened MT Man
     'utf8',
   );
   assert.ok(adminAndroid.includes('admin_firebase_email_status_badge'));
-  assert.ok(adminAndroid.includes('Authorized Gmail: $lockedOwnerEmail'));
+  assert.ok(adminAndroid.includes('Server-locked single owner'));
+  assert.equal(adminAndroid.includes('MASTER_ADMIN_EMAIL'), false);
   assert.ok(adminWeb.includes('admin-firebase-email-status-badge'));
-  assert.ok(adminWeb.includes('Authorized Gmail: <strong>{MASTER_ADMIN_EMAIL}</strong>'));
+  assert.ok(adminWeb.includes('Server-locked single owner'));
+  assert.equal(adminWeb.includes('MASTER_ADMIN_EMAIL'), false);
 
   const guardSrc = fs.readFileSync(
     path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'security', 'AntiTamperGuard.kt'),

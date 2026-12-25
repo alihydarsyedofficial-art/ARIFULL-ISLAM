@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,9 +108,19 @@ import com.example.firebase.FeedbackRepository
 import com.example.security.AdminLiveDebugReport
 import com.example.security.AppLogoManager
 import com.example.security.AppLogoPreset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private fun Context?.findActivity(): Activity? {
+    var current = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
 
 private enum class AdminSectionTab(val label: String, val icon: ImageVector) {
     HEALTH("Health & Mirrors", Icons.Filled.MonitorHeart),
@@ -301,9 +313,9 @@ fun HiddenAdminControllerDialog(
     }
 
     val triggerAdminSignIn: () -> Unit = {
-        val act = context as? Activity
+        val act = context.findActivity()
         if (act == null) {
-            statusText = "Master Admin sign-in requires an active screen."
+            statusText = "Master Admin sign-in requires an active Android screen."
         } else {
             isBusy = true
             statusText = null
@@ -317,9 +329,19 @@ fun HiddenAdminControllerDialog(
                         onSessionStateChanged(true)
                         statusText = "Verified Firebase Master Admin signed in (${adminEmail.orEmpty()})."
                     }.onFailure { err ->
+                        isMasterAdminSignedIn = false
+                        isUnlocked = false
+                        adminEmail = null
+                        onSessionStateChanged(false)
                         statusText = err.message ?: "Master Admin Google Sign-In failed. Please try again."
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
+                    isMasterAdminSignedIn = false
+                    isUnlocked = false
+                    adminEmail = null
+                    onSessionStateChanged(false)
                     statusText = e.message ?: "Google Sign-In interrupted. Please try again."
                 } finally {
                     isBusy = false
@@ -413,7 +435,7 @@ fun HiddenAdminControllerDialog(
                                 )
                             }
                             Text(
-                                text = "Sign in with the single authorized Master Admin Gmail (${AdminControllerRepository.MASTER_ADMIN_EMAIL}). All login attempts are logged.",
+                                text = "Sign in with your authorized Master Admin Google account. Authorization is enforced strictly by Firebase server rules, and all login attempts are audited.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -430,12 +452,19 @@ fun HiddenAdminControllerDialog(
                                 Text(if (isBusy) "Verifying with Firebase…" else "Sign In with Google (Firebase Admin)")
                             }
                             if (!statusText.isNullOrBlank()) {
-                                Text(
-                                    text = statusText.orEmpty(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    textAlign = TextAlign.Center
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = statusText.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                             TextButton(onClick = onDismiss) {
                                 Text("Close")
@@ -1280,7 +1309,7 @@ fun HiddenAdminControllerDialog(
                                                 selectedLogo = AppLogoPreset.DEFAULT
                                                 draft = AppControllerConfig(
                                                     adminUid = config.adminUid,
-                                                    adminEmail = AdminControllerRepository.MASTER_ADMIN_EMAIL,
+                                                    adminEmail = "",
                                                     allowedAdminEmails = emptyList(),
                                                     logoChangeLocked = true
                                                 )

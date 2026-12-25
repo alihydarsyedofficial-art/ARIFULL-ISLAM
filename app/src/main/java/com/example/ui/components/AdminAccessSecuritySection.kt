@@ -101,9 +101,8 @@ fun AdminAccessSecuritySection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Strict Single Master Admin Policy (Server-enforced in Firestore rules & Cloudflare Worker)
+        // Strict Single Master Admin Policy (Server-enforced in Firestore rules & Worker secrets)
         val connectedEmail = repository.currentAdminEmail().orEmpty().trim()
-        val lockedOwnerEmail = AdminControllerRepository.MASTER_ADMIN_EMAIL
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -149,7 +148,7 @@ fun AdminAccessSecuritySection(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "Authorized Gmail: $lockedOwnerEmail",
+                    text = "Authority: Server-locked single owner (Firestore Rules)",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

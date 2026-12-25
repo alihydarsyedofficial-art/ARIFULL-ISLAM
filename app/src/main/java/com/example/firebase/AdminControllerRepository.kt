@@ -8,12 +8,15 @@ import androidx.annotation.Keep
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.AppUpdateService
 import com.example.security.AppLogoManager
 import com.example.security.AppLogoPreset
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
@@ -391,18 +394,14 @@ class AdminControllerRepository(private val context: Context) {
     fun isAuthorizedMasterAdmin(config: AppControllerConfig? = null): Boolean {
         val user = auth?.currentUser ?: return false
         if (!user.isEmailVerified) return false
-        val email = user.email?.trim()?.lowercase().orEmpty()
-        if (email != MASTER_ADMIN_EMAIL) return false
         if (config != null && config.isSyncedFromFirebase && config.adminUid.isNotBlank()) {
             if (config.adminUid != user.uid) return false
         }
-        return true
+        return serverVerifiedAdminUid == user.uid
     }
 
     fun hasCachedVerifiedSession(config: AppControllerConfig? = null): Boolean {
-        val user = auth?.currentUser ?: return false
-        if (!isAuthorizedMasterAdmin(config)) return false
-        return serverVerifiedAdminUid == user.uid
+        return isAuthorizedMasterAdmin(config)
     }
 
     fun currentAdminEmail(): String? = auth?.currentUser?.email
@@ -412,7 +411,8 @@ class AdminControllerRepository(private val context: Context) {
 
     /**
      * Tri-state server verification against Firestore Security Rules (`isMasterAdmin()`).
-     * Returns [AdminSessionVerifyState.TRANSIENT_ERROR] on timeouts/offline so the Admin
+     * Zero hardcoded admin email exists in the APK; the Firestore server decides authorization.
+     * Returns [AdminSessionVerifyState.TRANSIENT_ERROR] on timeouts/offline so a verified Admin
      * is NEVER auto-logged out due to weak mobile networks. Only explicit denials clear the session.
      */
     suspend fun verifySessionWithFirebaseState(forceTokenRefresh: Boolean = false): AdminSessionVerifyState {
@@ -421,15 +421,14 @@ class AdminControllerRepository(private val context: Context) {
             return AdminSessionVerifyState.DENIED
         }
         val email = user.email?.trim()?.lowercase().orEmpty()
-        if (!user.isEmailVerified || email != MASTER_ADMIN_EMAIL) {
+        if (!user.isEmailVerified || email.isBlank()) {
             persistVerifiedAdmin(null, null)
             return AdminSessionVerifyState.DENIED
         }
         val db = firestore ?: return AdminSessionVerifyState.TRANSIENT_ERROR
 
         return try {
-            // Use cached Firebase ID token first (instant 0ms check) unless explicitly forced
-            val tokenResult = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+            val tokenResult = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                 runCatching { user.getIdToken(forceTokenRefresh).await() }
             }
             if (tokenResult?.isFailure == true) {
@@ -440,7 +439,7 @@ class AdminControllerRepository(private val context: Context) {
                 }
             }
 
-            val rulesResult = kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+            val rulesResult = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
                 runCatching {
                     db.collection("AdminAuthLog")
                         .limit(1)
@@ -653,7 +652,7 @@ class AdminControllerRepository(private val context: Context) {
                     val featuresMap = snapshot.get("features") as? Map<*, *>
                     val remote = AppControllerConfig(
                         adminUid = snapshot.getString("adminUid").orEmpty(),
-                        adminEmail = MASTER_ADMIN_EMAIL,
+                        adminEmail = "",
                         allowedAdminEmails = emptyList(),
                         logoChangeLocked = snapshot.getBoolean("logoChangeLocked") ?: true,
                         activeLogoId = snapshot.getString("activeLogoId") ?: AppLogoPreset.DEFAULT.id,
@@ -766,17 +765,12 @@ class AdminControllerRepository(private val context: Context) {
 
     suspend fun signInAdmin(activity: Activity): Result<String> {
         return try {
-            val webClientIdResId = context.resources.getIdentifier(
-                "default_web_client_id",
-                "string",
-                context.packageName
-            )
-            val webClientId = if (webClientIdResId != 0) {
-                context.getString(webClientIdResId).trim()
-            } else {
-                ""
+            val webClientId = runCatching {
+                context.getString(R.string.default_web_client_id).trim()
+            }.getOrDefault("")
+            require(webClientId.isNotBlank()) {
+                "Firebase Google Sign-In client ID is missing. Rebuild with valid google-services.json."
             }
-            require(webClientId.isNotBlank()) { "Firebase auth client ID not configured." }
 
             val credentialManager = CredentialManager.create(activity)
             val option = GetSignInWithGoogleOption.Builder(webClientId).build()
@@ -786,8 +780,9 @@ class AdminControllerRepository(private val context: Context) {
             val result = credentialManager.getCredential(activity, request)
             val idTokenCred = GoogleIdTokenCredential.createFrom(result.credential.data)
             val firebaseCred = GoogleAuthProvider.getCredential(idTokenCred.idToken, null)
-            val authResult = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
-                requireNotNull(auth).signInWithCredential(firebaseCred).await()
+            val firebaseAuth = requireNotNull(auth) { "Firebase Auth is not initialized." }
+            val authResult = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                firebaseAuth.signInWithCredential(firebaseCred).await()
             } ?: return Result.failure(
                 IllegalStateException("Firebase sign-in timed out. Check internet connection and retry.")
             )
@@ -797,8 +792,19 @@ class AdminControllerRepository(private val context: Context) {
             val deviceFingerprint = getDeviceFingerprint()
             val deviceInfo = getDeviceInfo()
 
-            // Fast strict single-owner gate: reject unauthorized Gmail immediately (0ms wait)
-            if (!user.isEmailVerified || userEmail != MASTER_ADMIN_EMAIL) {
+            if (!user.isEmailVerified || userEmail.isBlank()) {
+                persistVerifiedAdmin(null, null)
+                withContext(NonCancellable) {
+                    runCatching { firebaseAuth.signOut() }
+                }
+                return Result.failure(
+                    IllegalAccessException("Google account email is not verified. Sign in with a verified Master Admin account.")
+                )
+            }
+
+            // Strictly server-side authorization via Firestore Security Rules (no hardcoded email in APK)
+            val verifyState = verifySessionWithFirebaseState(forceTokenRefresh = true)
+            if (verifyState == AdminSessionVerifyState.DENIED) {
                 kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                     val ipAddress = kotlinx.coroutines.withTimeoutOrNull(3_000L) { fetchPublicIpAddress() } ?: "unknown"
                     recordLoginAttempt(
@@ -809,31 +815,23 @@ class AdminControllerRepository(private val context: Context) {
                         deviceFingerprint = deviceFingerprint,
                         deviceInfo = deviceInfo,
                         status = "DENIED_UNAUTHORIZED",
-                        reason = "Unauthorized Google account attempted Master Admin login (strict single-Gmail lock)."
+                        reason = "Account rejected by server-side Firestore Master Admin rules."
                     )
                 }
                 persistVerifiedAdmin(null, null)
                 withContext(NonCancellable) {
-                    runCatching { auth?.signOut() }
+                    runCatching { firebaseAuth.signOut() }
                 }
                 return Result.failure(
-                    IllegalAccessException("Access denied: Only the authorized Master Admin Gmail is allowed.")
+                    IllegalAccessException("Access denied by Firebase server rules: this account is not authorized as Master Admin.")
+                )
+            }
+            if (verifyState == AdminSessionVerifyState.TRANSIENT_ERROR && serverVerifiedAdminUid != user.uid) {
+                return Result.failure(
+                    IllegalStateException("Could not verify Admin rights with Firebase server right now. Check your connection and retry.")
                 )
             }
 
-            // Confirm server-side against Firestore Security Rules (cached-first token for instant login)
-            val verifyState = verifySessionWithFirebaseState(forceTokenRefresh = false)
-            if (verifyState == AdminSessionVerifyState.DENIED) {
-                persistVerifiedAdmin(null, null)
-                withContext(NonCancellable) {
-                    runCatching { auth?.signOut() }
-                }
-                return Result.failure(
-                    IllegalAccessException("Access denied by Firebase Master Admin rules (UID mismatch or revoked).")
-                )
-            }
-
-            // Persist verified session immediately so Admin Studio opens instantly and never auto-logs out
             persistVerifiedAdmin(user.uid, userEmail)
 
             // Record successful login audit asynchronously
@@ -847,13 +845,23 @@ class AdminControllerRepository(private val context: Context) {
                     deviceFingerprint = deviceFingerprint,
                     deviceInfo = deviceInfo,
                     status = "SUCCESS",
-                    reason = "Verified single-owner Firebase Master Admin Google Sign-In."
+                    reason = "Verified server-locked Firebase Master Admin Google Sign-In."
                 )
             }
             Result.success(user.uid)
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Admin Google Sign-In cancelled by user", e)
             Result.failure(Exception("Google Sign-In cancelled."))
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google account credential available", e)
+            Result.failure(Exception("No Google account found on device. Add your Admin Google account in Android Settings and retry."))
+        } catch (e: GoogleIdTokenParsingException) {
+            Log.w("Auth", "Invalid Google ID token", e)
+            Result.failure(Exception("Invalid Google Sign-In token. Update Google Play Services and retry."))
+        } catch (e: GetCredentialException) {
+            Log.w("Auth", "Credential Manager error: ${e.type} - ${e.message}", e)
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: e.type
+            Result.failure(Exception("Google Sign-In failed ($detail). Verify APK SHA-1 fingerprint is added in Firebase Console."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1157,7 +1165,7 @@ class AdminControllerRepository(private val context: Context) {
             val cleanSupportPhone = draft.supportPhone.trim().take(40)
 
             val effectiveAdminUid = current.adminUid.ifBlank { uid }
-            val effectiveAdminEmail = MASTER_ADMIN_EMAIL
+            val effectiveAdminEmail = ""
             val cleanAllowedAdmins = emptyList<String>()
 
             val updatedLocal = draft.copy(
@@ -1606,7 +1614,6 @@ class AdminControllerRepository(private val context: Context) {
     }
 
     companion object {
-        const val MASTER_ADMIN_EMAIL = "alihydarsyedofficial@gmail.com"
         private const val TAG = "AdminControllerRepo"
         private const val PREF_CLIENT_DEVICE_ID = "client_device_id_v1"
         private const val PREF_VERIFIED_ADMIN_UID = "verified_admin_uid_v1"

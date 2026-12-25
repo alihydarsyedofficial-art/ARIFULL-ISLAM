@@ -918,6 +918,115 @@ class ActivationRepository(private val context: Context) {
         }
     }
 
+    suspend fun extendActivationCodeExpiry(codeId: String, addDays: Int): Result<Long> {
+        val safeAdd = addDays.coerceIn(1, 365)
+        return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            val nextExpiry = db.runTransaction { txn ->
+                val ref = db.collection(COLLECTION_CODES).document(codeId)
+                val snap = txn.get(ref)
+                if (!snap.exists()) error("Activation code not found.")
+                val rec = snap.toActivationRecord()
+                val nowMs = System.currentTimeMillis()
+                val nextMs = if (rec.expiresAtMs > 0L) {
+                    maxOf(nowMs, rec.expiresAtMs) + safeAdd.toLong() * 86_400_000L
+                } else {
+                    0L
+                }
+                val nextDays = (rec.durationDays + safeAdd).coerceIn(1, 3650)
+                txn.update(
+                    ref,
+                    mapOf(
+                        "durationDays" to nextDays,
+                        "expiresAtMs" to nextMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                nextMs
+            }.await()
+            Result.success(nextExpiry)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateActivationCodeMaxDevices(codeId: String, requestedMax: Int): Result<Int> {
+        return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            val applied = db.runTransaction { txn ->
+                val ref = db.collection(COLLECTION_CODES).document(codeId)
+                val snap = txn.get(ref)
+                if (!snap.exists()) error("Activation code not found.")
+                val rec = snap.toActivationRecord()
+                val minAllowed = maxOf(1, rec.deviceHashes.size)
+                val nextMax = requestedMax.coerceIn(minAllowed, 100)
+                txn.update(
+                    ref,
+                    mapOf(
+                        "maxDevices" to nextMax,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                nextMax
+            }.await()
+            Result.success(applied)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetActivationCodeTimer(codeId: String): Result<Unit> {
+        return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            db.collection(COLLECTION_CODES).document(codeId)
+                .update(
+                    mapOf(
+                        "expiresAtMs" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun disableExpiredActivationCodes(codes: List<ActivationCodeRecord>): Result<Int> {
+        return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            val nowMs = System.currentTimeMillis()
+            val targets = codes.filter { it.active && ActivationCodeRules.isExpired(it.expiresAtMs, nowMs) }
+            if (targets.isEmpty()) return Result.success(0)
+            var count = 0
+            targets.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { rec ->
+                    batch.update(
+                        db.collection(COLLECTION_CODES).document(rec.code),
+                        mapOf(
+                            "active" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    count++
+                }
+                batch.commit().await()
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun revokeDeviceFromCode(codeId: String, deviceHash: String): Result<Unit> {
         return try {
             val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }

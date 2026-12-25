@@ -4,7 +4,6 @@
  */
 
 import {
-  DEFAULT_BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_FIRESTORE_PROJECT_ID,
   base64UrlDecode,
   base64UrlEncode,
@@ -85,21 +84,23 @@ export async function verifyFirebaseIdToken(token, env) {
 
 export function isAuthorizedAdmin(user, env) {
   if (!user || !user.uid || user.emailVerified !== true) return false;
-  const ownerEmail = DEFAULT_BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase();
   const userEmail = String(user.email || '').trim().toLowerCase();
-  if (!ownerEmail || userEmail !== ownerEmail) return false;
 
   const rawAdminUids = String(env?.ADMIN_UIDS || '').trim();
+  const rawAdminEmails = String(env?.ADMIN_EMAILS || '').trim().toLowerCase();
+
+  // Fail closed when neither ADMIN_UIDS nor ADMIN_EMAILS is configured as a Worker Secret/Var
+  if (!rawAdminUids && !rawAdminEmails) return false;
+
   if (rawAdminUids) {
     // Strict single-UID binding: reject comma-separated multi-admin sprawl
     const pinnedUid = rawAdminUids.split(',').map((s) => s.trim()).filter(Boolean);
-    if (pinnedUid.length !== 1 || user.uid !== pinnedUid[0]) return false;
+    if (pinnedUid.length !== 1 || !safeEqual(user.uid, pinnedUid[0])) return false;
   }
 
-  const rawAdminEmails = String(env?.ADMIN_EMAILS || '').trim().toLowerCase();
   if (rawAdminEmails) {
     const pinnedEmail = rawAdminEmails.split(',').map((s) => s.trim()).filter(Boolean);
-    if (pinnedEmail.length !== 1 || userEmail !== pinnedEmail[0]) return false;
+    if (pinnedEmail.length !== 1 || !safeEqual(userEmail, pinnedEmail[0])) return false;
   }
 
   return true;

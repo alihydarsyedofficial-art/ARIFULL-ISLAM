@@ -1143,6 +1143,14 @@ private fun TrickA4ifTubeApp(
             },
             onSessionStateChanged = { unlocked ->
                 isAdminSessionUnlocked = unlocked
+                if (unlocked) {
+                    clientBanStatus = ClientBanStatus(isBanned = false)
+                    activationState = ActivationAccessState.Allowed(
+                        code = "",
+                        expiresAtMs = 0L,
+                        reason = "ADMIN_VERIFIED"
+                    )
+                }
             },
             onDismiss = {
                 showHiddenAdminController = false
@@ -2145,17 +2153,9 @@ private fun TrickA4ifTubeApp(
                                 Batch5PrivacyManager.applyFlagSecure(context as? Activity, batch5Settings.flagSecureEnabled)
                             }
                         )
-                        val isAdminEmailMatch = remember(controllerConfig.adminEmail) {
-                            val currentEmail = runCatching {
-                                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty()
-                            }.getOrDefault("")
-                            currentEmail.isNotBlank() &&
-                                controllerConfig.adminEmail.isNotBlank() &&
-                                currentEmail.equals(controllerConfig.adminEmail, ignoreCase = true)
-                        }
                         Batch10SystemSection(
                             settings = batch10Settings,
-                            isAdminAuthorized = isAdminEmailMatch || isAdminSessionUnlocked || showHiddenAdminController,
+                            isAdminAuthorized = isAdminSessionUnlocked || showHiddenAdminController,
                             announcementEnabled = controllerConfig.showCustomAnnouncement,
                             onUpdateSettings = onUpdateBatch10Settings,
                             onSwitchProfile = { nextProfile: SystemProfileId ->

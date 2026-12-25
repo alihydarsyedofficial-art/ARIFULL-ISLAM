@@ -237,12 +237,17 @@ function resolvePreloadScriptPath() {
 }
 
 function isSafeLocalOrigin(origin) {
-  if (!origin || origin === 'null') return true;
-  return (
-    origin.startsWith('http://127.0.0.1:') ||
-    origin.startsWith('http://localhost:') ||
-    origin.startsWith('file://')
-  );
+  if (!origin || origin === 'null') return false;
+  if (origin.startsWith('file://')) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost') return false;
+    return localApiPort > 0 && Number(parsed.port) === localApiPort;
+  } catch {
+    return false;
+  }
 }
 
 const STATIC_MIME_TYPES = {
@@ -334,6 +339,8 @@ async function tryServeDistAsset(reqUrl, req, res) {
   const ext = path.extname(fileToServe).toLowerCase();
   res.statusCode = 200;
   res.setHeader('Content-Type', STATIC_MIME_TYPES[ext] || 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
     'Cache-Control',
     ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
@@ -355,10 +362,8 @@ async function startLocalApiServer() {
     const server = http.createServer(async (req, res) => {
       const origin = String(req.headers.origin || '');
       if (isSafeLocalOrigin(origin)) {
-        res.setHeader(
-          'Access-Control-Allow-Origin',
-          origin && origin !== 'null' ? origin : '*',
-        );
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Accept');
         res.setHeader(
@@ -480,6 +485,14 @@ function createWindow(apiPort) {
       additionalArguments: [`--api-port=${apiPort}`],
     },
   });
+
+  // Deny unexpected OS/hardware permission requests from embedded web content by default
+  if (session?.defaultSession?.setPermissionRequestHandler) {
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      const allowed = new Set(['fullscreen', 'clipboard-sanitized-write', 'mediaKeySystem']);
+      callback(allowed.has(permission));
+    });
+  }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedOAuthPopupUrl(url)) {
@@ -643,7 +656,8 @@ ipcMain.handle('venom:downloadChunkedMedia', async (event, payload) => {
     ? `${base}${rawProxyUrl}`
     : rawProxyUrl;
 
-  if (!resolvedProxyUrl.startsWith(`${base}/api/yt?`) && !resolvedProxyUrl.startsWith('http://127.0.0.1:')) {
+  const localPrefix = localApiPort > 0 ? `http://127.0.0.1:${localApiPort}/api/yt?` : '';
+  if (!resolvedProxyUrl.startsWith(`${base}/api/yt?`) && (!localPrefix || !resolvedProxyUrl.startsWith(localPrefix))) {
     return { ok: false, error: 'Blocked untrusted desktop proxy URL' };
   }
 
@@ -694,7 +708,12 @@ ipcMain.handle('venom:saveOfflineFile', async (_event, payload) => {
       return { ok: false, error: 'Invalid binary payload' };
     }
 
-    const allowedMediaExts = new Set(['.m4a', '.mp3', '.aac', '.ogg', '.webm', '.mp4', '.ts', '.mkv', '.apk', '.exe']);
+    const MAX_IPC_SAVE_BYTES = 256 * 1024 * 1024;
+    if (bytes.byteLength > MAX_IPC_SAVE_BYTES) {
+      return { ok: false, error: 'Offline payload exceeds maximum allowed size.' };
+    }
+
+    const allowedMediaExts = new Set(['.m4a', '.mp3', '.aac', '.ogg', '.webm', '.mp4', '.ts', '.mkv']);
     const ext = path.extname(safeBaseName).toLowerCase();
     const finalName = allowedMediaExts.has(ext) ? safeBaseName : `${safeBaseName}.m4a`;
 

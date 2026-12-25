@@ -74,21 +74,32 @@ data class Batch4Settings(
 data class NetworkQualityStatus(
     val label: String,
     val recommendedQuality: String,
-    val isMetered: Boolean
+    val isMetered: Boolean,
+    val isVpnActive: Boolean = false,
+    val downMbps: Float = 0f,
+    val upMbps: Float = 0f
 )
 
 data class DataUsageSnapshot(
     val totalRxBytes: Long,
-    val speedBytesPerSec: Long
-)
+    val speedBytesPerSec: Long,
+    val totalTxBytes: Long = 0L,
+    val txSpeedBytesPerSec: Long = 0L
+) {
+    val totalBytes: Long get() = totalRxBytes + totalTxBytes
+    val totalSpeedBytesPerSec: Long get() = speedBytesPerSec + txSpeedBytesPerSec
+}
 
 data class StorageManagerSummary(
     val offlineBytes: Long,
     val freeDeviceBytes: Long,
     val totalDeviceBytes: Long,
     val watchedEntities: List<OfflineMediaEntity>,
-    val watchedBytes: Long
-)
+    val watchedBytes: Long,
+    val cacheBytes: Long = 0L
+) {
+    val usedDeviceBytes: Long get() = (totalDeviceBytes - freeDeviceBytes).coerceAtLeast(0L)
+}
 
 object Batch4Manager {
     private const val PREFS_NAME = "tricka4if_b4_prefs_v1"
@@ -126,6 +137,7 @@ object Batch4Manager {
     )
 
     private var prevRxBytes: Long = -1L
+    private var prevTxBytes: Long = -1L
     private var prevSampleElapsedMs: Long = 0L
 
     fun loadSettings(context: Context): Batch4Settings {
@@ -332,7 +344,7 @@ object Batch4Manager {
         return out
     }
 
-    /** #36 Real network type & quality recommendation. */
+    /** #36 Real network type, VPN transport, metered state, & quality recommendation. */
     fun detectNetworkQuality(context: Context): NetworkQualityStatus {
         return runCatching {
             val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -344,7 +356,9 @@ object Batch4Manager {
             val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
             val isEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             val isCell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-            val downKbps = caps.linkDownstreamBandwidthKbps
+            val isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            val downKbps = caps.linkDownstreamBandwidthKbps.coerceAtLeast(0)
+            val upKbps = caps.linkUpstreamBandwidthKbps.coerceAtLeast(0)
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val rec = when {
                 isWifi || isEth -> if (downKbps in 1..1500) "480p" else "HD"
@@ -357,22 +371,46 @@ object Batch4Manager {
                 isCell -> "Cellular"
                 else -> "Connected"
             }
+            val vpnTag = if (isVpn) " · VPN" else ""
+            val meteredTag = if (metered && !isCell) " · Metered" else ""
             val bwText = if (downKbps > 0) " · ${String.format(Locale.US, "%.1f", downKbps / 1000f)} Mbps" else ""
-            NetworkQualityStatus("$typeLabel$bwText", rec, metered)
+            NetworkQualityStatus(
+                label = "$typeLabel$vpnTag$meteredTag$bwText",
+                recommendedQuality = rec,
+                isMetered = metered,
+                isVpnActive = isVpn,
+                downMbps = downKbps / 1000f,
+                upMbps = upKbps / 1000f
+            )
         }.getOrDefault(NetworkQualityStatus("Standard", "480p", false))
     }
 
-    /** #37 Real app RX byte counter via TrafficStats. */
+    /** #37 Real app RX + TX byte counter and live throughput via TrafficStats. */
     fun sampleDataUsage(): DataUsageSnapshot {
-        val rx = TrafficStats.getUidRxBytes(Process.myUid()).let { if (it < 0L) 0L else it }
+        val uid = Process.myUid()
+        val rx = TrafficStats.getUidRxBytes(uid).let { if (it < 0L) 0L else it }
+        val tx = TrafficStats.getUidTxBytes(uid).let { if (it < 0L) 0L else it }
         val now = SystemClock.elapsedRealtime()
-        var speed = 0L
-        if (prevRxBytes >= 0L && now > prevSampleElapsedMs && rx >= prevRxBytes) {
-            speed = ((rx - prevRxBytes) * 1000L) / (now - prevSampleElapsedMs)
+        var rxSpeed = 0L
+        var txSpeed = 0L
+        val elapsedMs = now - prevSampleElapsedMs
+        if (prevSampleElapsedMs > 0L && elapsedMs > 0L) {
+            if (prevRxBytes >= 0L && rx >= prevRxBytes) {
+                rxSpeed = ((rx - prevRxBytes) * 1000L) / elapsedMs
+            }
+            if (prevTxBytes >= 0L && tx >= prevTxBytes) {
+                txSpeed = ((tx - prevTxBytes) * 1000L) / elapsedMs
+            }
         }
         prevRxBytes = rx
+        prevTxBytes = tx
         prevSampleElapsedMs = now
-        return DataUsageSnapshot(rx, speed)
+        return DataUsageSnapshot(
+            totalRxBytes = rx,
+            speedBytesPerSec = rxSpeed,
+            totalTxBytes = tx,
+            txSpeedBytesPerSec = txSpeed
+        )
     }
 
     /** #38 Auto-classify offline files into Movies / Songs / Natok / Islamic / Other. */
@@ -387,16 +425,54 @@ object Batch4Manager {
         }
     }
 
-    /** #39 Real device & offline storage summary using StatFs. */
+    private fun computeDirBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 4000) {
+            val current = stack.removeLast()
+            visited++
+            val children = current.listFiles() ?: continue
+            for (child in children) {
+                if (child.isDirectory) stack.addLast(child)
+                else total += child.length().coerceAtLeast(0L)
+            }
+        }
+        return total
+    }
+
+    /** Real cache cleanup for internal and external app cache dirs (never deletes offline downloads). */
+    fun clearAppCache(context: Context): Long {
+        val appCtx = context.applicationContext
+        val dirs = listOfNotNull(appCtx.cacheDir, appCtx.externalCacheDir)
+        var freed = 0L
+        for (dir in dirs) {
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                if (child.name.startsWith("trim_")) continue
+                val size = if (child.isDirectory) computeDirBytes(child) else child.length().coerceAtLeast(0L)
+                if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                    freed += size
+                }
+            }
+        }
+        return freed
+    }
+
+    /** #39 Real device, cache & offline storage summary using StatFs + File traversal. */
     fun inspectStorage(
         context: Context,
         offlineItems: List<OfflineMediaEntity>,
         watchedIds: Set<String>
     ): StorageManagerSummary {
-        val stat = runCatching { StatFs(context.filesDir.absolutePath) }.getOrNull()
+        val appCtx = context.applicationContext
+        val stat = runCatching { StatFs(appCtx.filesDir.absolutePath) }.getOrNull()
         val freeBytes = stat?.availableBytes ?: 0L
         val totalBytes = stat?.totalBytes ?: 0L
         val offlineBytes = offlineItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val cacheBytes = computeDirBytes(appCtx.cacheDir) + computeDirBytes(appCtx.externalCacheDir)
         val watchedEntities = offlineItems.filter { entity ->
             val baseId = entity.id.removeSuffix("_mp4").removeSuffix("_mp3")
             entity.id in watchedIds || baseId in watchedIds
@@ -406,7 +482,8 @@ object Batch4Manager {
             freeDeviceBytes = freeBytes,
             totalDeviceBytes = totalBytes,
             watchedEntities = watchedEntities,
-            watchedBytes = watchedEntities.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            watchedBytes = watchedEntities.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            cacheBytes = cacheBytes
         )
     }
 
@@ -434,7 +511,7 @@ object Batch4Manager {
 
         return runCatching {
             if (isMp3) {
-                trimMp3ByEstimatedRate(inputFile, tempFile, safeStart, endSec)
+                trimMp3ByFrameSync(inputFile, tempFile, safeStart, endSec)
             } else {
                 muxTrimContainer(inputFile, tempFile, safeStart * 1_000_000L, endSec * 1_000_000L)
             }
@@ -446,35 +523,101 @@ object Batch4Manager {
         }
     }
 
-    private fun trimMp3ByEstimatedRate(input: File, output: File, startSec: Int, endSec: Int) {
-        val extractor = MediaExtractor()
-        extractor.setDataSource(input.absolutePath)
-        var durationUs = 0L
-        if (extractor.trackCount > 0) {
-            val fmt = extractor.getTrackFormat(0)
-            if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
-                durationUs = fmt.getLong(MediaFormat.KEY_DURATION)
+    /**
+     * Real MPEG Audio frame-boundary MP3 trimmer:
+     * skips ID3v2 tags, decodes MPEG-1/2/2.5 Layer III frame headers (bitrate, sample rate, padding),
+     * and copies only whole valid audio frames matching [startSec, endSec].
+     */
+    private fun trimMp3ByFrameSync(input: File, output: File, startSec: Int, endSec: Int) {
+        val bytes = input.readBytes()
+        if (bytes.size < 10) error("MP3 file is too small or corrupted.")
+
+        var offset = 0
+        // Skip ID3v2 header if present (syncsafe 28-bit size)
+        if (bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) {
+            val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
+                ((bytes[7].toInt() and 0x7F) shl 14) or
+                ((bytes[8].toInt() and 0x7F) shl 7) or
+                (bytes[9].toInt() and 0x7F)
+            val footer = if ((bytes[5].toInt() and 0x10) != 0) 10 else 0
+            offset = (10 + tagSize + footer).coerceIn(0, bytes.size)
+        }
+
+        val bitratesMpeg1L3 = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+        val bitratesMpeg2L3 = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+        val sampleRatesMpeg1 = intArrayOf(44100, 48000, 32000, 0)
+        val sampleRatesMpeg2 = intArrayOf(22050, 24000, 16000, 0)
+        val sampleRatesMpeg25 = intArrayOf(11025, 12000, 8000, 0)
+
+        var elapsedSec = 0.0
+        var framesWritten = 0
+        var totalFramesSeen = 0
+        val startTarget = startSec.toDouble()
+        val endTarget = endSec.toDouble()
+
+        FileOutputStream(output).use { fos ->
+            while (offset + 4 <= bytes.size) {
+                val b0 = bytes[offset].toInt() and 0xFF
+                val b1 = bytes[offset + 1].toInt() and 0xFF
+                if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) {
+                    // Stop cleanly if trailing ID3v1 tag reached
+                    if (offset + 128 == bytes.size &&
+                        bytes[offset] == 'T'.code.toByte() &&
+                        bytes[offset + 1] == 'A'.code.toByte() &&
+                        bytes[offset + 2] == 'G'.code.toByte()
+                    ) {
+                        break
+                    }
+                    offset++
+                    continue
+                }
+                val b2 = bytes[offset + 2].toInt() and 0xFF
+                val versionBits = (b1 shr 3) and 0x03
+                val layerBits = (b1 shr 1) and 0x03
+                val bitrateIdx = (b2 shr 4) and 0x0F
+                val sampleIdx = (b2 shr 2) and 0x03
+                val padding = (b2 shr 1) and 0x01
+
+                if (versionBits == 1 || layerBits != 1 || bitrateIdx == 0 || bitrateIdx == 15 || sampleIdx == 3) {
+                    offset++
+                    continue
+                }
+                val isMpeg1 = versionBits == 3
+                val bitrateKbps = if (isMpeg1) bitratesMpeg1L3[bitrateIdx] else bitratesMpeg2L3[bitrateIdx]
+                val sampleRate = when (versionBits) {
+                    3 -> sampleRatesMpeg1[sampleIdx]
+                    2 -> sampleRatesMpeg2[sampleIdx]
+                    else -> sampleRatesMpeg25[sampleIdx]
+                }
+                if (bitrateKbps <= 0 || sampleRate <= 0) {
+                    offset++
+                    continue
+                }
+                val samplesPerFrame = if (isMpeg1) 1152 else 576
+                val frameLen = if (isMpeg1) {
+                    ((144 * bitrateKbps * 1000) / sampleRate) + padding
+                } else {
+                    ((72 * bitrateKbps * 1000) / sampleRate) + padding
+                }
+                if (frameLen < 4 || offset + frameLen > bytes.size) {
+                    break
+                }
+                totalFramesSeen++
+                val frameDurSec = samplesPerFrame.toDouble() / sampleRate.toDouble()
+                if (elapsedSec + frameDurSec >= startTarget && elapsedSec < endTarget) {
+                    fos.write(bytes, offset, frameLen)
+                    framesWritten++
+                }
+                elapsedSec += frameDurSec
+                if (elapsedSec >= endTarget && framesWritten > 0) break
+                offset += frameLen
             }
         }
-        extractor.release()
-        val totalLen = input.length()
-        if (durationUs <= 0L) error("Could not read MP3 duration.")
-        val durSec = durationUs / 1_000_000.0
-        if (startSec >= durSec) error("Start time exceeds audio duration (${durSec.toInt()}s).")
-        val startByte = ((startSec / durSec) * totalLen).toLong().coerceIn(0L, totalLen - 1L)
-        val endByte = ((endSec / durSec) * totalLen).toLong().coerceIn(startByte + 1L, totalLen)
-        FileInputStream(input).use { fis ->
-            fis.skip(startByte)
-            FileOutputStream(output).use { fos ->
-                val buf = ByteArray(16 * 1024)
-                var remaining = endByte - startByte
-                while (remaining > 0L) {
-                    val read = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                    if (read <= 0) break
-                    fos.write(buf, 0, read)
-                    remaining -= read
-                }
-            }
+        if (totalFramesSeen == 0) {
+            error("No valid MPEG Layer III audio frames found in this file.")
+        }
+        if (framesWritten == 0) {
+            error("Start time exceeds audio duration (${elapsedSec.toInt()}s).")
         }
     }
 

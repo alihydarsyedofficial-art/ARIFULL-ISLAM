@@ -306,26 +306,47 @@ export const AdminHealthPanel: React.FC<AdminHealthPanelProps> = ({
 
     const aiPromise = (async (): Promise<WebFeatureDiagnosticItem> => {
       const cooling = getAiCooldownSnapshot();
-      if (cooling.length > 0) {
-        return {
-          id: 'ai_pool',
-          featureName: 'Zero-Key & Gemini AI Pool',
-          sourceModule: 'web/src/utils/zeroKeyAiClient.ts',
-          status: 'warn',
-          summary: `${cooling.length} AI route(s) currently cooling down`,
-          errorDetail: cooling.map((c) => `${c.routeId} (${c.remainingSec}s)`).join(', '),
-          fixActionLabel: 'Clear AI Cooldowns',
-          canAutoFix: true,
-        };
+      const t0 = Date.now();
+      let reachNote = '';
+      let reachOk = true;
+      let status: WebDebugProbeStatus = cooling.length > 0 ? 'warn' : 'pass';
+      if (base) {
+        try {
+          const probeRes = await fetch(`${base}/api/yt?action=health`, {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          });
+          const rtt = Math.max(1, Date.now() - t0);
+          reachOk = probeRes.ok;
+          reachNote = `Relay HTTP ${probeRes.status} (${rtt}ms)`;
+          if (!probeRes.ok) status = 'warn';
+        } catch {
+          reachOk = false;
+          reachNote = 'Relay unreachable';
+          status = 'warn';
+        }
+      } else {
+        reachNote = 'Worker URL unset (local rotation only)';
       }
+      const rttMs = Math.max(1, Date.now() - t0);
       return {
         id: 'ai_pool',
-        featureName: 'Zero-Key & Gemini AI Pool',
+        featureName: 'Zero-Key & Cloud AI Pool',
         sourceModule: 'web/src/utils/zeroKeyAiClient.ts',
-        status: 'pass',
-        summary: 'Google Firebase AI & backend rotation pool ready (0 cooldowns)',
+        status,
+        summary:
+          cooling.length > 0
+            ? `${cooling.length} route(s) cooling down • ${reachNote}`
+            : `0 active cooldowns • ${reachNote}`,
+        errorDetail:
+          cooling.length > 0
+            ? cooling.map((c) => `${c.routeId} (${c.remainingSec}s)`).join(', ')
+            : !reachOk
+              ? 'Backend AI relay did not respond OK; direct fallback routes remain active.'
+              : '',
         fixActionLabel: 'Clear AI Cooldowns',
-        canAutoFix: false,
+        canAutoFix: cooling.length > 0,
+        latencyMs: rttMs,
       };
     })();
 

@@ -21,6 +21,9 @@ export interface NetworkQualityStatus {
   saveData: boolean;
   recommended: NetworkQualityRec;
   supported: boolean;
+  online: boolean;
+  rttMs: number;
+  downlinkMbps: number;
 }
 
 export interface DataUsageSnapshot {
@@ -33,6 +36,9 @@ export interface WebStorageSummary {
   offlineBytes: number;
   usageBytes: number;
   quotaBytes: number;
+  indexedDbBytes: number;
+  cacheBytes: number;
+  persisted: boolean;
   watchedOfflineIds: string[];
   watchedOfflineBytes: number;
   estimateSupported: boolean;
@@ -282,29 +288,47 @@ interface NetworkInformationLike {
   type?: string;
   effectiveType?: string;
   downlink?: number;
+  rtt?: number;
   saveData?: boolean;
 }
 
-/** #36 Real network quality detection via Network Information API. */
+/** #36 Real network quality detection via Network Information API + navigator.onLine. */
 export function detectNetworkQuality(): NetworkQualityStatus {
+  const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  if (!online) {
+    return {
+      connectionLabel: 'Offline',
+      effectiveType: 'offline',
+      saveData: true,
+      recommended: '360p',
+      supported: true,
+      online: false,
+      rttMs: 0,
+      downlinkMbps: 0,
+    };
+  }
   const nav = navigator as Navigator & { connection?: NetworkInformationLike };
   const conn = nav.connection;
   if (!conn) {
     return {
-      connectionLabel: 'Standard (Browser hides link type)',
+      connectionLabel: 'Online (Standard)',
       effectiveType: 'unknown',
       saveData: false,
       recommended: '480p',
       supported: false,
+      online: true,
+      rttMs: 0,
+      downlinkMbps: 0,
     };
   }
   const eff = (conn.effectiveType || '4g').toLowerCase();
   const netType = (conn.type || '').toLowerCase();
   const saveData = Boolean(conn.saveData);
   const downlink = typeof conn.downlink === 'number' ? conn.downlink : 0;
+  const rttMs = typeof conn.rtt === 'number' && Number.isFinite(conn.rtt) ? Math.max(0, Math.round(conn.rtt)) : 0;
 
   let recommended: NetworkQualityRec = '480p';
-  if (saveData || eff === 'slow-2g' || eff === '2g' || (downlink > 0 && downlink < 1.2)) {
+  if (saveData || eff === 'slow-2g' || eff === '2g' || (downlink > 0 && downlink < 1.2) || rttMs > 450) {
     recommended = '360p';
   } else if (netType === 'wifi' || netType === 'ethernet' || (eff === '4g' && downlink >= 4)) {
     recommended = 'hd';
@@ -315,6 +339,7 @@ export function detectNetworkQuality(): NetworkQualityStatus {
   const labelParts = [
     netType ? netType.toUpperCase() : eff.toUpperCase(),
     downlink > 0 ? `${downlink.toFixed(1)} Mbps` : '',
+    rttMs > 0 ? `${rttMs}ms RTT` : '',
     saveData ? 'Data Saver' : '',
   ].filter(Boolean);
   return {
@@ -323,6 +348,9 @@ export function detectNetworkQuality(): NetworkQualityStatus {
     saveData,
     recommended,
     supported: true,
+    online: true,
+    rttMs,
+    downlinkMbps: downlink,
   };
 }
 
@@ -373,7 +401,7 @@ export function classifyOfflineFolder(title: string, channel: string): OfflineFo
   return 'Other';
 }
 
-/** #39 Real storage usage estimate + watched offline detection. */
+/** #39 Real storage usage estimate, IndexedDB/Cache breakdown, persistence flag, + watched offline detection. */
 export async function inspectWebStorageUsage(
   records: OfflineMediaRecord[],
   watchedIds: Set<string>,
@@ -386,13 +414,25 @@ export async function inspectWebStorageUsage(
   const watchedOfflineBytes = watchedRecords.reduce((acc, r) => acc + Math.max(0, r.sizeBytes || 0), 0);
   let usageBytes = offlineBytes;
   let quotaBytes = 0;
+  let indexedDbBytes = offlineBytes;
+  let cacheBytes = 0;
+  let persisted = false;
   let estimateSupported = false;
   try {
     if (navigator.storage && typeof navigator.storage.estimate === 'function') {
-      const est = await navigator.storage.estimate();
+      const est = await navigator.storage.estimate() as StorageEstimate & {
+        usageDetails?: { indexedDB?: number; caches?: number };
+      };
       usageBytes = typeof est.usage === 'number' ? est.usage : offlineBytes;
       quotaBytes = typeof est.quota === 'number' ? est.quota : 0;
+      if (est.usageDetails) {
+        if (typeof est.usageDetails.indexedDB === 'number') indexedDbBytes = est.usageDetails.indexedDB;
+        if (typeof est.usageDetails.caches === 'number') cacheBytes = est.usageDetails.caches;
+      }
       estimateSupported = true;
+    }
+    if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+      persisted = await navigator.storage.persisted();
     }
   } catch {
     estimateSupported = false;
@@ -401,10 +441,40 @@ export async function inspectWebStorageUsage(
     offlineBytes,
     usageBytes,
     quotaBytes,
+    indexedDbBytes,
+    cacheBytes,
+    persisted,
     watchedOfflineIds: watchedRecords.map((r) => r.id),
     watchedOfflineBytes,
     estimateSupported,
   };
+}
+
+/** Request browser persistent storage protection so offline downloads aren't evicted. */
+export async function requestPersistentWebStorage(): Promise<boolean> {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      return await navigator.storage.persist();
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Delete browser Cache Storage entries (never touches IndexedDB offline downloads). */
+export async function clearUnusedWebCaches(): Promise<number> {
+  try {
+    if (typeof caches === 'undefined' || typeof caches.keys !== 'function') return 0;
+    const keys = await caches.keys();
+    let deleted = 0;
+    for (const k of keys) {
+      if (await caches.delete(k)) deleted += 1;
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 function encodeWavFromAudioBuffer(buffer: AudioBuffer, startSample: number, endSample: number): Blob {

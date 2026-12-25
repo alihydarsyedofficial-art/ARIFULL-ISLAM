@@ -265,7 +265,6 @@ export const DEFAULT_FIREBASE_ADMIN_CONFIG: FirebaseAdminConfig = {
   isSyncedFromFirebase: false,
 };
 
-export const MASTER_ADMIN_EMAIL = 'alihydarsyedofficial@gmail.com';
 const STORAGE_KEY = 'tricka4if_firebase_admin_config_v3';
 const ADMIN_SESSION_STORAGE_KEY = 'tricka4if_master_admin_session_v2';
 const WEB_DEVICE_ID_KEY = 'tricka4if_web_device_id_v1';
@@ -629,16 +628,13 @@ export function loadStoredMasterAdminSession(): MasterAdminSession | null {
       const raw = window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<MasterAdminSession>;
-        if (
-          parsed &&
-          parsed.uid &&
-          parsed.emailVerified === true &&
-          String(parsed.email || '').trim().toLowerCase() === MASTER_ADMIN_EMAIL
-        ) {
+        const cleanEmail = String(parsed?.email || '').trim().toLowerCase();
+        if (parsed && parsed.uid && parsed.emailVerified === true && cleanEmail) {
+          // Never trust cached idToken from localStorage; Auth SDK refreshes tokens in memory
           inMemoryMasterAdminSession = {
             uid: String(parsed.uid),
-            email: MASTER_ADMIN_EMAIL,
-            idToken: String(parsed.idToken || ''),
+            email: cleanEmail,
+            idToken: '',
             emailVerified: true,
             provider: parsed.provider === 'password' ? 'password' : 'google',
           };
@@ -656,8 +652,17 @@ export function saveStoredMasterAdminSession(session: MasterAdminSession | null)
   inMemoryMasterAdminSession = session;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      if (session && session.email.toLowerCase() === MASTER_ADMIN_EMAIL && session.emailVerified) {
-        window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(session));
+      if (session && session.uid && session.emailVerified) {
+        // Store minimal non-token UI metadata only (zero JWT tokens in localStorage)
+        window.localStorage.setItem(
+          ADMIN_SESSION_STORAGE_KEY,
+          JSON.stringify({
+            uid: session.uid,
+            email: session.email.trim().toLowerCase(),
+            emailVerified: true,
+            provider: session.provider,
+          }),
+        );
       } else {
         window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
       }
@@ -704,10 +709,9 @@ export async function verifySessionWithFirebaseStatus(
     const user = auth.currentUser;
     if (!user) return 'denied';
     const email = (user.email || '').trim().toLowerCase();
-    if (!user.emailVerified || email !== MASTER_ADMIN_EMAIL) return 'denied';
+    if (!user.emailVerified || !email) return 'denied';
 
-    // Cached token first for instant verification (no unnecessary network stall)
-    const token = await withTimeout(user.getIdToken(forceTokenRefresh), 2500).catch((err: unknown) => {
+    const token = await withTimeout(user.getIdToken(forceTokenRefresh), 4000).catch((err: unknown) => {
       const code =
         typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
       if (code === 'auth/user-disabled' || code === 'auth/user-token-expired') {
@@ -717,7 +721,7 @@ export async function verifySessionWithFirebaseStatus(
     });
     if (token === null) return 'transient';
 
-    const snap = await withTimeout(getDocs(query(collection(db, 'AdminAuthLog'), limit(1))), 3500);
+    const snap = await withTimeout(getDocs(query(collection(db, 'AdminAuthLog'), limit(1))), 6000);
     if (snap === null) return 'transient';
     return 'verified';
   } catch (err: unknown) {
@@ -826,8 +830,15 @@ async function finalizeFirebaseAdminUser(user: User, apiBase: string): Promise<M
   const email = (user.email || '').trim().toLowerCase();
   const { auth } = getFirebaseClients();
 
-  // Fast strict single-owner gate: reject unauthorized Gmail immediately (0ms wait)
-  if (!user.emailVerified || email !== MASTER_ADMIN_EMAIL) {
+  if (!user.emailVerified || !email) {
+    await signOut(auth).catch(() => undefined);
+    saveStoredMasterAdminSession(null);
+    throw new Error('Access denied: A verified Master Admin account is required.');
+  }
+
+  // Strictly server-side authorization via Firestore Security Rules (no hardcoded email in client bundle)
+  const verifyStatus = await verifySessionWithFirebaseStatus(true);
+  if (verifyStatus === 'denied') {
     void getClientAuditTelemetry(apiBase)
       .then((telemetry) =>
         recordWebLoginAttempt({
@@ -838,44 +849,39 @@ async function finalizeFirebaseAdminUser(user: User, apiBase: string): Promise<M
           deviceFingerprint: telemetry.deviceFingerprint,
           deviceInfo: telemetry.deviceInfo,
           status: 'DENIED_UNAUTHORIZED',
-          reason: 'Unauthorized Google account attempted Master Admin login (strict single-Gmail lock).',
+          reason: 'Account rejected by server-side Firestore Master Admin rules.',
         }),
       )
       .catch(() => undefined);
     await signOut(auth).catch(() => undefined);
     saveStoredMasterAdminSession(null);
-    throw new Error('Access denied: Only the authorized Master Admin Gmail is allowed.');
+    throw new Error('Access denied by Firebase server rules: this account is not authorized as Master Admin.');
   }
-
-  const verifyStatus = await verifySessionWithFirebaseStatus(false);
-  if (verifyStatus === 'denied') {
-    await signOut(auth).catch(() => undefined);
-    saveStoredMasterAdminSession(null);
-    throw new Error('Access denied by Firebase Master Admin rules (UID mismatch or revoked).');
+  if (verifyStatus === 'transient') {
+    throw new Error('Could not verify Admin rights with Firebase server right now. Check connection and retry.');
   }
 
   const idToken = (await user.getIdToken(false).catch(() => '')) || '';
   const session: MasterAdminSession = {
     uid: user.uid,
-    email: MASTER_ADMIN_EMAIL,
+    email,
     idToken,
     emailVerified: user.emailVerified,
     provider: 'google',
   };
   saveStoredMasterAdminSession(session);
 
-  // Non-blocking audit telemetry so Admin login completes instantaneously
   void getClientAuditTelemetry(apiBase)
     .then((telemetry) =>
       recordWebLoginAttempt({
         uid: user.uid,
-        email: MASTER_ADMIN_EMAIL,
+        email,
         ipAddress: telemetry.ipAddress,
         deviceId: telemetry.deviceId,
         deviceFingerprint: telemetry.deviceFingerprint,
         deviceInfo: telemetry.deviceInfo,
         status: 'SUCCESS',
-        reason: 'Verified single-owner Firebase Master Admin Google Sign-In on Web.',
+        reason: 'Verified server-locked Firebase Master Admin Google Sign-In on Web.',
       }),
     )
     .catch(() => undefined);
@@ -933,29 +939,44 @@ export function subscribeAdminAuthState(
         return;
       }
       const email = (user.email || '').trim().toLowerCase();
-      if (!user.emailVerified || email !== MASTER_ADMIN_EMAIL) {
+      if (!user.emailVerified || !email) {
         saveStoredMasterAdminSession(null);
         onUpdate(null);
         return;
       }
 
-      // Immediately hydrate session from persistent Firebase user (zero flash, zero logout on weak network)
-      const cachedIdToken = await user.getIdToken(false).catch(() => loadStoredMasterAdminSession()?.idToken || '');
-      const hydrated: MasterAdminSession = {
-        uid: user.uid,
-        email: MASTER_ADMIN_EMAIL,
-        idToken: cachedIdToken,
-        emailVerified: true,
-        provider: user.providerData.some((p) => p.providerId === 'google.com')
-          ? 'google'
-          : 'password',
-      };
-      saveStoredMasterAdminSession(hydrated);
-      onUpdate(hydrated);
+      // Only hydrate immediately if this UID was already verified server-side; otherwise confirm first
+      const cached = loadStoredMasterAdminSession();
+      if (cached && cached.uid === user.uid) {
+        const cachedIdToken = await user.getIdToken(false).catch(() => '');
+        const hydrated: MasterAdminSession = {
+          uid: user.uid,
+          email,
+          idToken: cachedIdToken,
+          emailVerified: true,
+          provider: user.providerData.some((p) => p.providerId === 'google.com')
+            ? 'google'
+            : 'password',
+        };
+        saveStoredMasterAdminSession(hydrated);
+        onUpdate(hydrated);
+      }
 
-      // Verify silently in the background; NEVER sign out on 'transient' network errors
       const status = await verifySessionWithFirebaseStatus(false);
-      if (status === 'denied') {
+      if (status === 'verified') {
+        const freshToken = await user.getIdToken(false).catch(() => '');
+        const verified: MasterAdminSession = {
+          uid: user.uid,
+          email,
+          idToken: freshToken,
+          emailVerified: true,
+          provider: user.providerData.some((p) => p.providerId === 'google.com')
+            ? 'google'
+            : 'password',
+        };
+        saveStoredMasterAdminSession(verified);
+        onUpdate(verified);
+      } else if (status === 'denied') {
         saveStoredMasterAdminSession(null);
         onUpdate(null);
       }
@@ -971,9 +992,6 @@ export async function signInMasterAdminWithEmail(
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail.includes('@')) throw new Error('Enter a valid email address.');
   if (!password.trim()) throw new Error('Enter your password.');
-  if (cleanEmail !== MASTER_ADMIN_EMAIL) {
-    throw new Error('Access denied: Only the authorized Master Admin Gmail is allowed.');
-  }
 
   const { auth } = getFirebaseClients();
   let cred;
@@ -985,7 +1003,14 @@ export async function signInMasterAdminWithEmail(
   const user = cred.user;
   const userEmail = (user.email || cleanEmail).trim().toLowerCase();
 
-  if (!user.emailVerified || userEmail !== MASTER_ADMIN_EMAIL) {
+  if (!user.emailVerified || !userEmail) {
+    await signOut(auth).catch(() => undefined);
+    saveStoredMasterAdminSession(null);
+    throw new Error('Access denied: A verified Master Admin account is required.');
+  }
+
+  const verifyStatus = await verifySessionWithFirebaseStatus(true);
+  if (verifyStatus === 'denied') {
     void getClientAuditTelemetry(apiBase)
       .then((telemetry) =>
         recordWebLoginAttempt({
@@ -996,28 +1021,22 @@ export async function signInMasterAdminWithEmail(
           deviceFingerprint: telemetry.deviceFingerprint,
           deviceInfo: telemetry.deviceInfo,
           status: 'DENIED_UNAUTHORIZED',
-          reason: user.emailVerified
-            ? 'Unauthorized email/password account attempted Master Admin login (strict single-Gmail lock).'
-            : 'Unverified email account attempted Master Admin login.',
+          reason: 'Email account rejected by server-side Firestore Master Admin rules.',
         }),
       )
       .catch(() => undefined);
     await signOut(auth).catch(() => undefined);
     saveStoredMasterAdminSession(null);
-    throw new Error('Access denied: Only the authorized Master Admin Gmail is allowed.');
+    throw new Error('Access denied by Firebase server rules: this account is not authorized as Master Admin.');
   }
-
-  const verifyStatus = await verifySessionWithFirebaseStatus(false);
-  if (verifyStatus === 'denied') {
-    await signOut(auth).catch(() => undefined);
-    saveStoredMasterAdminSession(null);
-    throw new Error('Access denied by Firebase Master Admin rules (UID mismatch or revoked).');
+  if (verifyStatus === 'transient') {
+    throw new Error('Could not verify Admin rights with Firebase server right now. Check connection and retry.');
   }
 
   const idToken = (await user.getIdToken(false).catch(() => '')) || '';
   const session: MasterAdminSession = {
     uid: user.uid,
-    email: MASTER_ADMIN_EMAIL,
+    email: userEmail,
     idToken,
     emailVerified: user.emailVerified,
     provider: 'password',
@@ -1028,13 +1047,13 @@ export async function signInMasterAdminWithEmail(
     .then((telemetry) =>
       recordWebLoginAttempt({
         uid: user.uid,
-        email: MASTER_ADMIN_EMAIL,
+        email: userEmail,
         ipAddress: telemetry.ipAddress,
         deviceId: telemetry.deviceId,
         deviceFingerprint: telemetry.deviceFingerprint,
         deviceInfo: telemetry.deviceInfo,
         status: 'SUCCESS',
-        reason: 'Verified single-owner Firebase Master Admin Email Sign-In.',
+        reason: 'Verified server-locked Firebase Master Admin Email Sign-In.',
       }),
     )
     .catch(() => undefined);
@@ -1469,7 +1488,7 @@ export async function publishAdminConfigToFirebase(
   }
 
   const effectiveAdminUid = cfg.adminUid.trim() || user.uid || session.uid;
-  const effectiveAdminEmail = MASTER_ADMIN_EMAIL;
+  const effectiveAdminEmail = '';
   const cleanAllowedAdmins: string[] = [];
 
   const cleanCfg: FirebaseAdminConfig = {

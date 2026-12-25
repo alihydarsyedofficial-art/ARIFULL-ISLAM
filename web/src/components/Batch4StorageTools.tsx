@@ -15,8 +15,10 @@ import {
   type OfflineFolder,
   type WebStorageSummary,
   classifyOfflineFolder,
+  clearUnusedWebCaches,
   detectNetworkQuality,
   inspectWebStorageUsage,
+  requestPersistentWebStorage,
   sampleLiveDataUsage,
   saveBatch4Prefs,
   trimOfflineRecordAndDownload,
@@ -57,6 +59,7 @@ export const Batch4StorageTools: React.FC<Batch4StorageToolsProps> = ({
   const [trimEnd, setTrimEnd] = useState('15');
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimFeedback, setTrimFeedback] = useState<string | null>(null);
+  const [storageNote, setStorageNote] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -185,9 +188,45 @@ export const Batch4StorageTools: React.FC<Batch4StorageToolsProps> = ({
           <span style={{ fontSize: 11, color: '#cbd5e1', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <HardDrive size={12} />
             {storage
-              ? `Offline ${formatBytes(storage.offlineBytes)}${storage.quotaBytes > 0 ? ` (${usedPct}% quota)` : ''}`
+              ? `Offline ${formatBytes(storage.offlineBytes)}${storage.cacheBytes > 0 ? ` · Cache ${formatBytes(storage.cacheBytes)}` : ''}${storage.quotaBytes > 0 ? ` (${usedPct}% quota)` : ''}`
               : 'Measuring…'}
           </span>
+          {storage && storage.estimateSupported && !storage.persisted && (
+            <button
+              type="button"
+              style={pillBtn(false)}
+              data-testid="b4-persist-storage-btn"
+              onClick={() => {
+                void requestPersistentWebStorage().then(async (granted) => {
+                  const info = await inspectWebStorageUsage(offlineRecords, watchedIds);
+                  setStorage(info);
+                  setStorageNote(
+                    granted
+                      ? 'Persistent storage enabled — downloads protected.'
+                      : 'Browser declined persistent storage lock.',
+                  );
+                });
+              }}
+            >
+              Protect Storage
+            </button>
+          )}
+          {storage && storage.cacheBytes > 0 && (
+            <button
+              type="button"
+              style={pillBtn(false)}
+              data-testid="b4-clear-cache-btn"
+              onClick={() => {
+                void clearUnusedWebCaches().then(async (removed) => {
+                  const info = await inspectWebStorageUsage(offlineRecords, watchedIds);
+                  setStorage(info);
+                  setStorageNote(`Cleared ${removed} browser cache bucket(s).`);
+                });
+              }}
+            >
+              <Trash2 size={12} /> Clear Cache
+            </button>
+          )}
           {storage && storage.watchedOfflineIds.length > 0 && (
             <button
               type="button"
@@ -200,6 +239,34 @@ export const Batch4StorageTools: React.FC<Batch4StorageToolsProps> = ({
           )}
         </div>
       </div>
+
+      {storage && storage.quotaBytes > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ width: '100%', height: 5, borderRadius: 999, background: '#1e2436', overflow: 'hidden' }}>
+            <div
+              style={{
+                width: `${usedPct}%`,
+                height: '100%',
+                borderRadius: 999,
+                background: usedPct > 85 ? '#ef4444' : usedPct > 60 ? '#f59e0b' : '#22d3ee',
+                transition: 'width 200ms ease',
+              }}
+            />
+          </div>
+          <div style={{ fontSize: 10.5, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <span>
+              Used {formatBytes(storage.usageBytes)} / {formatBytes(storage.quotaBytes)}
+              {storage.persisted ? ' · Protected' : ''}
+            </span>
+            <span>{dataUsage.resourceCount} requests measured</span>
+          </div>
+        </div>
+      )}
+      {storageNote && (
+        <div style={{ fontSize: 11, color: '#93c5fd' }} data-testid="b4-storage-note">
+          {storageNote}
+        </div>
+      )}
 
       {/* #38 Auto-Sorted Offline Folders + #41 Clip Trimmer Toggle */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>

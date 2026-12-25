@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Ban, CheckCircle2, Globe, Laptop, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import {
-  MASTER_ADMIN_EMAIL,
   banClientInFirebase,
   deleteAdminLoginAttempt,
   fetchAdminLoginAttempts,
@@ -142,7 +141,7 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
           </span>
         </div>
         <div className="card-meta">
-          Authorized Gmail: <strong>{MASTER_ADMIN_EMAIL}</strong>
+          Authority: <strong>Server-locked single owner (Firestore Rules)</strong>
         </div>
         <div className="card-meta">
           UID Lock:{' '}

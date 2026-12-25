@@ -2436,6 +2436,7 @@ export default function App() {
     format: 'mp4' | 'mp3';
   } | null>(null);
   const [addToPlaylistTarget, setAddToPlaylistTarget] = useState<MediaItem | null>(null);
+  const [newPlaylistDraft, setNewPlaylistDraft] = useState('');
   const [autoDub, setAutoDub] = useState<AutoDubState>(DEFAULT_DUB);
   const [bgPlayback, setBgPlayback] = useState<BackgroundPlaybackState>(DEFAULT_BG_AUDIO);
   const [welcomeDismissed, setWelcomeDismissed] = useState(
@@ -11126,8 +11127,7 @@ export default function App() {
                     color: 'var(--muted)',
                   }}
                 >
-                  Firebase Master Admin Lock: Only verified Google accounts authorized in Firebase Firestore
-                  {adminConfig.adminEmail ? ` (${adminConfig.adminEmail})` : ''} can access this panel. Every login attempt (IP, device &amp; email) is logged to Firebase.
+                  Firebase Master Admin Lock: Only a verified Google account authorized by server-side Firebase Firestore rules can access this panel. Every login attempt (IP, device &amp; email) is logged to Firebase.
                 </div>
 
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -12137,27 +12137,44 @@ export default function App() {
                 {pl.name} ({pl.items.length})
               </button>
             ))}
-            <button
-              className="icon-btn primary"
-              onClick={() => {
-                const name = window.prompt('New playlist name:', 'Favorites');
-                if (name && name.trim()) {
-                  setPlaylists((prev) => [
-                    {
-                      id: `pl_${Date.now()}`,
-                      name: name.trim(),
-                      createdAt: Date.now(),
-                      items: [addToPlaylistTarget],
-                    },
-                    ...prev,
-                  ]);
-                  setStatusBanner(`Created "${name.trim()}" and added video.`);
-                  setAddToPlaylistTarget(null);
-                }
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = newPlaylistDraft.trim();
+                if (!name) return;
+                setPlaylists((prev) => [
+                  {
+                    id: `pl_${Date.now()}`,
+                    name: name.slice(0, 80),
+                    createdAt: Date.now(),
+                    items: [addToPlaylistTarget],
+                  },
+                  ...prev,
+                ]);
+                setStatusBanner(`Created "${name.slice(0, 80)}" and added video.`);
+                setNewPlaylistDraft('');
+                setAddToPlaylistTarget(null);
               }}
+              style={{ display: 'flex', gap: 8, marginTop: 4 }}
             >
-              <Plus size={14} /> Create New Playlist
-            </button>
+              <input
+                type="text"
+                className="search-input"
+                value={newPlaylistDraft}
+                onChange={(e) => setNewPlaylistDraft(e.target.value.slice(0, 80))}
+                placeholder="New playlist name"
+                aria-label="New playlist name"
+                style={{ flex: 1 }}
+              />
+              <button
+                type="submit"
+                className="icon-btn primary"
+                disabled={!newPlaylistDraft.trim()}
+                data-testid="create-playlist-submit-btn"
+              >
+                <Plus size={14} /> Create
+              </button>
+            </form>
           </div>
         </div>
       )}

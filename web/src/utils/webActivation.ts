@@ -1034,6 +1034,89 @@ export async function updateFirestoreActivationCodePlatforms(
   });
 }
 
+export async function extendFirestoreActivationCodeExpiry(
+  codeId: string,
+  addDays: number,
+): Promise<number> {
+  const safeAdd = Math.max(1, Math.min(365, Math.round(addDays || 30)));
+  const db = getFirebaseDbInstance();
+  return runTransaction(db, async (txn) => {
+    const ref = doc(db, COLLECTION_CODES, codeId);
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error('Activation code not found.');
+    const rec = parseActivationRecord(snap);
+    const nowMs = Date.now();
+    const nextExpiry =
+      rec.expiresAtMs > 0
+        ? Math.max(nowMs, rec.expiresAtMs) + safeAdd * 86_400_000
+        : 0;
+    const nextDays = Math.max(1, Math.min(3650, rec.durationDays + safeAdd));
+    txn.update(ref, {
+      durationDays: nextDays,
+      expiresAtMs: nextExpiry,
+      updatedAt: serverTimestamp(),
+    });
+    return nextExpiry;
+  });
+}
+
+export async function updateFirestoreActivationCodeMaxDevices(
+  codeId: string,
+  requestedMax: number,
+): Promise<number> {
+  const db = getFirebaseDbInstance();
+  return runTransaction(db, async (txn) => {
+    const ref = doc(db, COLLECTION_CODES, codeId);
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error('Activation code not found.');
+    const rec = parseActivationRecord(snap);
+    const minAllowed = Math.max(1, rec.deviceHashes.length);
+    const nextMax = Math.max(minAllowed, Math.min(100, Math.round(requestedMax || minAllowed)));
+    txn.update(ref, {
+      maxDevices: nextMax,
+      updatedAt: serverTimestamp(),
+    });
+    return nextMax;
+  });
+}
+
+export async function resetFirestoreActivationCodeTimer(codeId: string): Promise<void> {
+  const db = getFirebaseDbInstance();
+  await updateDoc(doc(db, COLLECTION_CODES, codeId), {
+    expiresAtMs: 0,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function disableExpiredFirestoreActivationCodes(
+  codes: ActivationCodeRecord[],
+): Promise<number> {
+  const nowMs = Date.now();
+  const targets = codes.filter((c) => c.active && isCodeExpired(c.expiresAtMs, nowMs));
+  if (targets.length === 0) return 0;
+  const db = getFirebaseDbInstance();
+  await Promise.all(
+    targets.map((c) =>
+      updateDoc(doc(db, COLLECTION_CODES, c.code), {
+        active: false,
+        updatedAt: serverTimestamp(),
+      }),
+    ),
+  );
+  return targets.length;
+}
+
+export async function measureFirestoreLatencyMs(): Promise<number | null> {
+  try {
+    const db = getFirebaseDbInstance();
+    const t0 = performance.now();
+    await getDoc(doc(db, 'appController', 'config'));
+    return Math.max(1, Math.round(performance.now() - t0));
+  } catch {
+    return null;
+  }
+}
+
 export async function revokeDeviceFromFirestoreCode(
   codeId: string,
   deviceHash: string,
