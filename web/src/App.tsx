@@ -2482,6 +2482,20 @@ export default function App() {
   const [showAdminJsonImport, setShowAdminJsonImport] = useState(false);
   const [adminJsonDraft, setAdminJsonDraft] = useState('');
   const [maintTapCount, setMaintTapCount] = useState(0);
+  const logoTapCountRef = useRef(0);
+  const lastLogoTapMsRef = useRef(0);
+  const handleBrandLogoSecretTap = useCallback(() => {
+    const now = Date.now();
+    if (now - lastLogoTapMsRef.current > 2500) {
+      logoTapCountRef.current = 0;
+    }
+    lastLogoTapMsRef.current = now;
+    logoTapCountRef.current += 1;
+    if (logoTapCountRef.current >= 5) {
+      logoTapCountRef.current = 0;
+      setShowHiddenController(true);
+    }
+  }, []);
   const [appUpdate, setAppUpdate] = useState<AppUpdateState>(() => ({
     currentVersion: CURRENT_APP_VERSION,
     currentVersionCode: CURRENT_VERSION_CODE,
@@ -2681,6 +2695,12 @@ export default function App() {
           setAdminSession(redirectSession);
           setControllerUnlocked(true);
           setShowHiddenController(true);
+          setActivationState({
+            status: 'allowed',
+            reason: 'ADMIN_VERIFIED',
+            code: '',
+            expiresAtMs: 0,
+          });
           setControllerStatus(`Verified Firebase Master Admin Google Sign-In (${redirectSession.email}).`);
         }
       })
@@ -8633,7 +8653,8 @@ export default function App() {
               src={activeLogoSrc}
               alt={`${adminConfig.appDisplayName} logo`}
               className="brand-logo-img"
-              style={{ width: 64, height: 64, borderRadius: 16 }}
+              onClick={handleBrandLogoSecretTap}
+              style={{ width: 64, height: 64, borderRadius: 16, cursor: 'pointer' }}
             />
           )}
           <strong style={{ color: '#f87171', fontSize: 19 }}>
@@ -8679,7 +8700,8 @@ export default function App() {
               src={activeLogoSrc}
               alt={`${adminConfig.appDisplayName} logo`}
               className="brand-logo-img"
-              style={{ width: 64, height: 64, borderRadius: 16 }}
+              onClick={handleBrandLogoSecretTap}
+              style={{ width: 64, height: 64, borderRadius: 16, cursor: 'pointer' }}
             />
           )}
           <strong style={{ color: 'var(--primary)', fontSize: 19 }}>Update Required</strong>
@@ -8714,7 +8736,8 @@ export default function App() {
               src={activeLogoSrc}
               alt={`${adminConfig.appDisplayName} logo`}
               className="brand-logo-img"
-              style={{ width: 64, height: 64, borderRadius: 16 }}
+              onClick={handleBrandLogoSecretTap}
+              style={{ width: 64, height: 64, borderRadius: 16, cursor: 'pointer' }}
             />
           )}
           <strong style={{ color: 'var(--primary)', fontSize: 19 }}>{adminConfig.appDisplayName}</strong>
@@ -8849,7 +8872,7 @@ export default function App() {
               src={activeLogoSrc}
               alt={`${adminConfig.appDisplayName} logo`}
               className="brand-logo-img"
-              onClick={() => setDrawerOpen(true)}
+              onClick={handleBrandLogoSecretTap}
               style={{ cursor: 'pointer' }}
             />
           )}

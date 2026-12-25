@@ -284,10 +284,9 @@ function getFirebaseClients(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   if (!cachedApp) {
     const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
     const apiKey = String(viteEnv?.VITE_FIREBASE_API_KEY || FIREBASE_PUBLIC_WEB_API_KEY).trim();
-    const authDomain = resolveFirebaseAuthDomain({
-      overrideDomain: viteEnv?.VITE_FIREBASE_AUTH_DOMAIN,
-      fallbackDomain: DEFAULT_FIREBASE_AUTH_DOMAIN,
-    });
+    const authDomain = String(
+      viteEnv?.VITE_FIREBASE_AUTH_DOMAIN || DEFAULT_FIREBASE_AUTH_DOMAIN,
+    ).trim();
     cachedApp = getApps().length
       ? getApp()
       : initializeApp({
@@ -327,7 +326,7 @@ function formatFirebaseAuthError(err: unknown, fallbackMessage: string): Error {
   switch (code) {
     case 'auth/unauthorized-domain':
       return new Error(
-        `Domain not authorized (${window.location.hostname}). Add this domain in Firebase Auth Authorized Domains and add https://${window.location.host}/__/auth/handler to your Google OAuth Web Client redirect URIs.`,
+        `Domain not authorized (${window.location.hostname}). Add this domain in Firebase Console → Authentication → Settings → Authorized Domains.`,
       );
     case 'auth/configuration-not-found':
     case 'auth/operation-not-allowed':
@@ -708,7 +707,7 @@ export async function verifySessionWithFirebaseStatus(
     if (!user.emailVerified || email !== MASTER_ADMIN_EMAIL) return 'denied';
 
     // Cached token first for instant verification (no unnecessary network stall)
-    const token = await withTimeout(user.getIdToken(forceTokenRefresh), 4000).catch((err: unknown) => {
+    const token = await withTimeout(user.getIdToken(forceTokenRefresh), 2500).catch((err: unknown) => {
       const code =
         typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
       if (code === 'auth/user-disabled' || code === 'auth/user-token-expired') {
@@ -718,7 +717,7 @@ export async function verifySessionWithFirebaseStatus(
     });
     if (token === null) return 'transient';
 
-    const snap = await withTimeout(getDocs(query(collection(db, 'AdminAuthLog'), limit(1))), 6000);
+    const snap = await withTimeout(getDocs(query(collection(db, 'AdminAuthLog'), limit(1))), 3500);
     if (snap === null) return 'transient';
     return 'verified';
   } catch (err: unknown) {
@@ -889,7 +888,12 @@ export async function signInMasterAdminWithGoogle(apiBase: string): Promise<Mast
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
-    const cred = await signInWithPopup(auth, provider);
+    const cred = await withTimeout(signInWithPopup(auth, provider), 25000);
+    if (!cred) {
+      throw new Error(
+        'Google Sign-In timed out. Allow popups for this site and verify this domain is in Firebase Authorized Domains.',
+      );
+    }
     return await finalizeFirebaseAdminUser(cred.user, apiBase);
   } catch (err: unknown) {
     const code =
@@ -967,6 +971,9 @@ export async function signInMasterAdminWithEmail(
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail.includes('@')) throw new Error('Enter a valid email address.');
   if (!password.trim()) throw new Error('Enter your password.');
+  if (cleanEmail !== MASTER_ADMIN_EMAIL) {
+    throw new Error('Access denied: Only the authorized Master Admin Gmail is allowed.');
+  }
 
   const { auth } = getFirebaseClients();
   let cred;

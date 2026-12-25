@@ -162,9 +162,10 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
           gap: 16,
         }}
       >
-        {/* Brand Header (tap 5x to reveal Admin button) */}
+        {/* Brand Header (tap logo 5x to reveal hidden Master Admin Sign-In) */}
         <div
           onClick={registerSecretTap}
+          data-testid="activation-gate-logo"
           style={{
             display: 'flex',
             flexDirection: 'column',
@@ -393,7 +394,7 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
           </form>
         )}
 
-        {/* Master Admin Google Sign-In Bypass (always accessible via button or 5-tap logo) */}
+        {/* Hidden Master Admin Google Sign-In — revealed ONLY after 5 taps on the brand logo */}
         <div
           style={{
             borderTop: '1px solid rgba(148,163,184,0.14)',
@@ -404,18 +405,18 @@ export const ActivationGateModal: React.FC<ActivationGateModalProps> = ({
             alignItems: 'center',
           }}
         >
-          {(showAdminHint || state.status !== 'checking') && (
+          {showAdminHint && (
             <button
               type="button"
               onClick={handleAdminSignIn}
               disabled={adminBusy}
               data-testid="activation-admin-signin-btn"
               style={{
-                minHeight: 44,
+                minHeight: 48,
                 width: '100%',
                 borderRadius: 10,
                 border: '1px solid rgba(148,163,184,0.22)',
-                background: 'rgba(255,255,255,0.03)',
+                background: 'rgba(255,255,255,0.05)',
                 color: '#cbd5e1',
                 fontSize: 12,
                 fontWeight: 600,

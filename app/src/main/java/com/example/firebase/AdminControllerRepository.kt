@@ -429,7 +429,7 @@ class AdminControllerRepository(private val context: Context) {
 
         return try {
             // Use cached Firebase ID token first (instant 0ms check) unless explicitly forced
-            val tokenResult = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+            val tokenResult = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
                 runCatching { user.getIdToken(forceTokenRefresh).await() }
             }
             if (tokenResult?.isFailure == true) {
@@ -440,7 +440,7 @@ class AdminControllerRepository(private val context: Context) {
                 }
             }
 
-            val rulesResult = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+            val rulesResult = kotlinx.coroutines.withTimeoutOrNull(3_500L) {
                 runCatching {
                     db.collection("AdminAuthLog")
                         .limit(1)
@@ -786,7 +786,7 @@ class AdminControllerRepository(private val context: Context) {
             val result = credentialManager.getCredential(activity, request)
             val idTokenCred = GoogleIdTokenCredential.createFrom(result.credential.data)
             val firebaseCred = GoogleAuthProvider.getCredential(idTokenCred.idToken, null)
-            val authResult = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+            val authResult = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 requireNotNull(auth).signInWithCredential(firebaseCred).await()
             } ?: return Result.failure(
                 IllegalStateException("Firebase sign-in timed out. Check internet connection and retry.")
