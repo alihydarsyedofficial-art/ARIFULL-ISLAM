@@ -246,13 +246,45 @@ class ActivationRepository(private val context: Context) {
             .apply()
     }
 
-    private fun clearSavedCode() {
+    fun clearSavedCode() {
         prefs.edit()
             .remove(KEY_SAVED_CODE)
             .remove(KEY_EXPIRES_AT_MS)
             .remove(KEY_LAST_VERIFIED_AT_MS)
             .remove(KEY_CACHE_SEAL)
             .apply()
+    }
+
+    /** Logs out the current activation session without triggering any ban or strike. */
+    fun logoutSession() {
+        clearSavedCode()
+    }
+
+    /**
+     * Returns the previously server-verified session if intact (Keystore seal valid,
+     * clock not rolled back, not locally locked, and not expired). Keeps the user
+     * logged in permanently until they log out or the code expires.
+     */
+    fun cachedActiveSession(nowMs: Long = System.currentTimeMillis()): ActivationAccessState.Allowed? {
+        if (isLocallyLocked()) return null
+        val cachedCode = ActivationCodeRules.normalizeCode(savedCode())
+        if (!ActivationCodeRules.isValidCodeFormat(cachedCode)) return null
+        val lastVerifiedMs = prefs.getLong(KEY_LAST_VERIFIED_AT_MS, 0L)
+        val cachedExpiryMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
+        val storedSeal = decryptVaultString(prefs.getString(KEY_CACHE_SEAL, "").orEmpty())
+        val expectedSeal = computeCacheSeal(cachedCode, cachedExpiryMs, lastVerifiedMs)
+        val sealValid = storedSeal.isNotBlank() && storedSeal == expectedSeal
+        val clockValid = lastVerifiedMs > 0L && nowMs >= lastVerifiedMs
+        val notExpired = !ActivationCodeRules.isExpired(cachedExpiryMs, nowMs)
+        return if (sealValid && clockValid && notExpired) {
+            ActivationAccessState.Allowed(
+                reason = "PERSISTENT_SESSION",
+                code = cachedCode,
+                expiresAtMs = cachedExpiryMs
+            )
+        } else {
+            null
+        }
     }
 
     fun savedCode(): String = decryptVaultString(prefs.getString(KEY_SAVED_CODE, "").orEmpty())
@@ -417,11 +449,12 @@ class ActivationRepository(private val context: Context) {
             )
         }
 
-        val db = firestore ?: return ActivationAccessState.RequiresActivation(
-            errorMessage = "Firebase connection unavailable. Please check internet and retry.",
-            deviceId = deviceId,
-            ipAddress = ipAddress
-        )
+        val db = firestore ?: return cachedActiveSession()
+            ?: ActivationAccessState.RequiresActivation(
+                errorMessage = "Firebase connection unavailable. Please check internet and retry.",
+                deviceId = deviceId,
+                ipAddress = ipAddress
+            )
 
         val deviceHash = AdminControllerRepository.sha256Hex(adminRepo.getDeviceFingerprint())
         val nowMs = System.currentTimeMillis()
@@ -481,28 +514,13 @@ class ActivationRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Brief offline grace period ONLY if previously server-verified, seal intact, clock not rolled back, & unexpired.
-            val lastVerifiedMs = prefs.getLong(KEY_LAST_VERIFIED_AT_MS, 0L)
-            val cachedExpiryMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
-            val storedSeal = decryptVaultString(prefs.getString(KEY_CACHE_SEAL, "").orEmpty())
-            val expectedSeal = computeCacheSeal(cachedCode, cachedExpiryMs, lastVerifiedMs)
-            val sealValid = storedSeal.isNotBlank() && storedSeal == expectedSeal
-            val clockValid = lastVerifiedMs > 0L && nowMs >= lastVerifiedMs
-            val withinGrace = clockValid && (nowMs - lastVerifiedMs) <= OFFLINE_GRACE_MS
-            val notExpired = !ActivationCodeRules.isExpired(cachedExpiryMs, nowMs)
-            if (sealValid && withinGrace && notExpired) {
-                ActivationAccessState.Allowed(
-                    reason = "OFFLINE_GRACE",
-                    code = cachedCode,
-                    expiresAtMs = cachedExpiryMs
-                )
-            } else {
-                ActivationAccessState.RequiresActivation(
+            // Stay logged in until expiry or explicit logout whenever the sealed cache is intact and clock wasn't rolled back.
+            cachedActiveSession(nowMs)
+                ?: ActivationAccessState.RequiresActivation(
                     errorMessage = "Could not verify activation code. Check internet and retry.",
                     deviceId = deviceId,
                     ipAddress = ipAddress
                 )
-            }
         }
     }
 
@@ -1039,7 +1057,6 @@ class ActivationRepository(private val context: Context) {
         private const val KEYSTORE_ALIAS = "tricka4if_activation_vault_v1"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val VAULT_PREFIX = "enc_v1:"
-        private const val OFFLINE_GRACE_MS = 24L * 60L * 60L * 1000L
         const val MAX_WRONG_ATTEMPTS = 2
         const val COLLECTION_CODES = "activationCodes"
         const val COLLECTION_TAMPER_ALERTS = "tamperAlerts"

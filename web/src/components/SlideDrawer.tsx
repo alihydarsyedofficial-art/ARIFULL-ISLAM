@@ -7,6 +7,7 @@ import {
   Globe,
   ListVideo,
   Lock,
+  LogOut,
   Moon,
   Music,
   Palette,
@@ -95,6 +96,9 @@ interface SlideDrawerProps {
   onSetSleepTimerMinutes?: (minutes: number) => void;
   onSetSleepTimerEndOfVideo?: (enabled: boolean) => void;
   onExtendSleepTimer?: (extraMinutes?: number) => void;
+  activeLicenseCode?: string;
+  activeLicenseExpiresAtMs?: number;
+  onLogoutLicense?: () => void;
   batch5Slot?: React.ReactNode;
 }
 
@@ -128,6 +132,9 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   onSetSleepTimerMinutes,
   onSetSleepTimerEndOfVideo,
   onExtendSleepTimer,
+  activeLicenseCode = '',
+  activeLicenseExpiresAtMs = 0,
+  onLogoutLicense,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('ZONES');
   const [pinDraft, setPinDraft] = useState('');
@@ -993,6 +1000,41 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
               )}
             </section>
             {batch5Slot}
+          </div>
+        )}
+
+        {activeLicenseCode && onLogoutLicense && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '8px 10px',
+              marginTop: 8,
+              borderRadius: 10,
+              border: '1px solid rgba(255,255,255,0.1)',
+              background: 'rgba(255,255,255,0.03)',
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#e4e4e7', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeLicenseCode}
+              </div>
+              <div style={{ fontSize: 10, color: '#a1a1aa' }}>
+                {activeLicenseExpiresAtMs > 0
+                  ? `Exp: ${new Date(activeLicenseExpiresAtMs).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}`
+                  : 'Active'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onLogoutLicense}
+              style={{ minHeight: 48, padding: '8px 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <LogOut size={13} /> Log Out
+            </button>
           </div>
         )}
 

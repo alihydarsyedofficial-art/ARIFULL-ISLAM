@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -174,6 +175,9 @@ fun SlideDrawerContent(
     onResetFilters: () -> Unit = {},
     onOpenHiddenController: () -> Unit = {},
     onOpenFullScreenAi: () -> Unit = {},
+    activeLicenseCode: String = "",
+    activeLicenseExpiresAtMs: Long = 0L,
+    onLogoutLicense: (() -> Unit)? = null,
     feedToolsSlot: (@Composable () -> Unit)? = null,
     batch5Slot: (@Composable () -> Unit)? = null
 ) {
@@ -446,6 +450,50 @@ fun SlideDrawerContent(
                         DrawerTab.SUPPORT -> SupportFeedbackDrawerTab(
                             controllerConfig = controllerConfig
                         )
+                    }
+                }
+
+                if (activeLicenseCode.isNotBlank() && onLogoutLicense != null) {
+                    val expiryLabel = if (activeLicenseExpiresAtMs > 0L) {
+                        val fmt = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.getDefault())
+                        "Exp: ${fmt.format(java.util.Date(activeLicenseExpiresAtMs))}"
+                    } else {
+                        "Active"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeLicenseCode,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = expiryLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onLogoutLicense,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("license_logout_button"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = "Log out",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Log Out", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
 

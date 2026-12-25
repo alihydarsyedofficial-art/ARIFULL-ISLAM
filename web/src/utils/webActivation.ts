@@ -45,7 +45,6 @@ const KEY_LAST_VERIFIED_MS = 'tricka4if_web_activation_verified_v1';
 const KEY_WRONG_ATTEMPTS = 'tricka4if_web_activation_wrong_v1';
 const KEY_PERM_LOCKED = 'tricka4if_web_activation_locked_v1';
 const KEY_PERM_LOCK_REASON = 'tricka4if_web_activation_lock_reason_v1';
-const OFFLINE_GRACE_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
 const CODE_ID_REGEX = /^[A-Z0-9-]{6,40}$/;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -202,15 +201,18 @@ async function computeWebCacheSeal(code: string, expiresAtMs: number, lastVerifi
   return sha256Hex(`ta4_web_vault|${deviceId}|${code}|${expiresAtMs}|${lastVerifiedMs}`);
 }
 
-function saveVerifiedWebCode(code: string, expiresAtMs: number): void {
+async function saveVerifiedWebCode(code: string, expiresAtMs: number): Promise<void> {
   const safeExpiry = Math.max(0, expiresAtMs);
   const verifiedAt = Date.now();
   writeStorage(KEY_SAVED_CODE, code);
   writeStorage(KEY_EXPIRES_AT_MS, String(safeExpiry));
   writeStorage(KEY_LAST_VERIFIED_MS, String(verifiedAt));
-  void computeWebCacheSeal(code, safeExpiry, verifiedAt)
-    .then((seal) => writeStorage(KEY_CACHE_SEAL, seal))
-    .catch(() => undefined);
+  try {
+    const seal = await computeWebCacheSeal(code, safeExpiry, verifiedAt);
+    writeStorage(KEY_CACHE_SEAL, seal);
+  } catch {
+    // Non-fatal in restricted WebCrypto contexts.
+  }
 }
 
 export function clearSavedWebCode(): void {
@@ -218,6 +220,35 @@ export function clearSavedWebCode(): void {
   removeStorage(KEY_EXPIRES_AT_MS);
   removeStorage(KEY_LAST_VERIFIED_MS);
   removeStorage(KEY_CACHE_SEAL);
+}
+
+/** Logs out the user's saved Web activation session without triggering any ban or strike. */
+export function logoutWebActivationSession(): void {
+  clearSavedWebCode();
+}
+
+/**
+ * Returns the cached persistent session synchronously on page load so logged-in
+ * users do not see a login/checking flash on refresh. Background startup verification
+ * still enforces bans, expiry, and Admin revocations in real time.
+ */
+export function getInitialWebActivationState(): ActivationAccessState {
+  if (isWebLocallyLocked()) return { status: 'checking' };
+  const cachedCode = savedWebCode();
+  if (!isValidActivationCodeFormat(cachedCode)) return { status: 'checking' };
+  const lastVerifiedMs = Number(readStorage(KEY_LAST_VERIFIED_MS)) || 0;
+  const cachedExpiryMs = Number(readStorage(KEY_EXPIRES_AT_MS)) || 0;
+  const storedSeal = readStorage(KEY_CACHE_SEAL);
+  const nowMs = Date.now();
+  if (storedSeal && lastVerifiedMs > 0 && nowMs >= lastVerifiedMs && !isCodeExpired(cachedExpiryMs, nowMs)) {
+    return {
+      status: 'allowed',
+      reason: 'PERSISTENT_SESSION',
+      code: cachedCode,
+      expiresAtMs: cachedExpiryMs,
+    };
+  }
+  return { status: 'checking' };
 }
 
 export function wrongWebAttemptsCount(): number {
@@ -532,7 +563,7 @@ export async function checkWebStartupAccess(apiBase: string): Promise<Activation
         maxAttempts: MAX_WRONG_ACTIVATION_ATTEMPTS,
       };
     }
-    saveVerifiedWebCode(rec.code, rec.expiresAtMs);
+    await saveVerifiedWebCode(rec.code, rec.expiresAtMs);
     return {
       status: 'allowed',
       reason: 'CODE_VERIFIED',
@@ -546,11 +577,10 @@ export async function checkWebStartupAccess(apiBase: string): Promise<Activation
     const expectedSeal = await computeWebCacheSeal(cachedCode, cachedExpiryMs, lastVerifiedMs).catch(() => '');
     const sealValid = Boolean(storedSeal && expectedSeal && storedSeal === expectedSeal);
     const clockValid = lastVerifiedMs > 0 && nowMs >= lastVerifiedMs;
-    const withinGrace = clockValid && nowMs - lastVerifiedMs <= OFFLINE_GRACE_MS;
-    if (sealValid && withinGrace && !isCodeExpired(cachedExpiryMs, nowMs)) {
+    if (sealValid && clockValid && !isCodeExpired(cachedExpiryMs, nowMs)) {
       return {
         status: 'allowed',
-        reason: 'OFFLINE_GRACE',
+        reason: 'PERSISTENT_SESSION',
         code: cachedCode,
         expiresAtMs: cachedExpiryMs,
       };
@@ -699,7 +729,7 @@ export async function redeemWebActivationCode(params: {
 
   if (txResult.kind === 'ok') {
     clearWebLocalLock();
-    saveVerifiedWebCode(code, txResult.expiresAtMs);
+    await saveVerifiedWebCode(code, txResult.expiresAtMs);
     return {
       ok: true,
       state: {

@@ -279,6 +279,8 @@ import {
 import { ActivationGateModal } from './components/ActivationGateModal';
 import {
   checkWebStartupAccess,
+  getInitialWebActivationState,
+  logoutWebActivationSession,
   observeWebActiveCodeStatus,
   observeWebClientBanLive,
   type ActivationAccessState,
@@ -2456,9 +2458,9 @@ export default function App() {
   ]);
   const [webBanStatus, setWebBanStatus] = useState<WebClientBanStatus | null>(null);
   const [banCheckVersion, setBanCheckVersion] = useState(0);
-  const [activationState, setActivationState] = useState<ActivationAccessState>({
-    status: 'checking',
-  });
+  const [activationState, setActivationState] = useState<ActivationAccessState>(() =>
+    getInitialWebActivationState(),
+  );
   const [activationCheckTick, setActivationCheckTick] = useState(0);
   const [showHiddenController, setShowHiddenController] = useState(false);
   const [controllerTab, setControllerTab] = useState<
@@ -10657,6 +10659,25 @@ export default function App() {
           handleUpdateSafety((s) => ({ ...s, verifiedOnly: false, countryFilter: 'ALL' }));
         }}
         onClose={() => setDrawerOpen(false)}
+        activeLicenseCode={activeLicenseCode}
+        activeLicenseExpiresAtMs={
+          activationState.status === 'allowed' ? activationState.expiresAtMs : 0
+        }
+        onLogoutLicense={() => {
+          setDrawerOpen(false);
+          stopBackgroundPlay();
+          setCurrentMedia(null);
+          setIsMiniPlayer(false);
+          logoutWebActivationSession();
+          setActivationState({
+            status: 'requires_activation',
+            errorMessage: 'Logged out. Enter your activation code anytime to sign back in.',
+            deviceId: '',
+            ipAddress: 'unknown',
+            attemptsUsed: 0,
+            maxAttempts: 2,
+          });
+        }}
         onSelectZone={(id) => {
           userSwitchedZoneRef.current = true;
           setActiveTab('EXPLORE');

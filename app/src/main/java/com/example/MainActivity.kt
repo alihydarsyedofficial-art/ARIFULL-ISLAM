@@ -669,7 +669,11 @@ private fun TrickA4ifTubeApp(
         mutableStateOf(adminControllerRepo.hasCachedVerifiedSession(null))
     }
     val activationRepo = remember(context) { ActivationRepository(context.applicationContext) }
-    var activationState by remember { mutableStateOf<ActivationAccessState>(ActivationAccessState.Checking) }
+    var activationState by remember {
+        mutableStateOf<ActivationAccessState>(
+            activationRepo.cachedActiveSession() ?: ActivationAccessState.Checking
+        )
+    }
     var activationCheckTrigger by remember { mutableStateOf(0) }
     var clientBanStatus by remember { mutableStateOf(ClientBanStatus()) }
     var banCheckTrigger by remember { mutableStateOf(0) }
@@ -2006,6 +2010,21 @@ private fun TrickA4ifTubeApp(
                 },
                 onOpenFullScreenAi = {
                     viewModel.openFullScreenAi()
+                },
+                activeLicenseCode = activeLicenseCode,
+                activeLicenseExpiresAtMs = (activationState as? ActivationAccessState.Allowed)?.expiresAtMs ?: 0L,
+                onLogoutLicense = {
+                    showControlPanel = false
+                    viewModel.stopBackgroundPlay()
+                    viewModel.closePlayer()
+                    activationRepo.logoutSession()
+                    activationState = ActivationAccessState.RequiresActivation(
+                        errorMessage = "Logged out. Enter your activation code anytime to sign back in.",
+                        deviceId = adminControllerRepo.getOrCreateDeviceId(),
+                        ipAddress = clientBanStatus.ipAddress,
+                        attemptsUsed = activationRepo.wrongAttemptsCount(),
+                        maxAttempts = ActivationRepository.MAX_WRONG_ATTEMPTS
+                    )
                 },
                 feedToolsSlot = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
