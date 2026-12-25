@@ -478,8 +478,8 @@ export const AdminAccessPanel: React.FC<AdminAccessPanelProps> = ({
 
       {adminSession?.emailVerified && (
         <div style={{ marginTop: 8, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
-          <ErrorBoundary title="Cloudflare Security Studio Recovery">
-            <SecurityAdminDashboard onStatus={onStatus} />
+          <ErrorBoundary title="Unified Security Admin Recovery">
+            <SecurityAdminDashboard onStatus={onStatus} onBanListChanged={onBanListChanged} />
           </ErrorBoundary>
         </div>
       )}

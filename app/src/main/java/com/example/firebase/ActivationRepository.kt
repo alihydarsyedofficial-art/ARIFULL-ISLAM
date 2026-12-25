@@ -15,14 +15,25 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 @Keep
 @IgnoreExtraProperties
@@ -34,6 +45,8 @@ data class ActivationCodeRecord(
     val usedDeviceCount: Int = 0,
     val deviceHashes: List<String> = emptyList(),
     val deviceSummaries: List<String> = emptyList(),
+    val allowedPlatforms: List<String> = listOf("apk", "web"),
+    val lastPlatform: String = "",
     val durationDays: Int = 30,
     val expiresAtMs: Long = 0L,
     val lastDeviceInfo: String = "",
@@ -82,6 +95,12 @@ sealed interface ActivationAccessState {
     ) : ActivationAccessState
 }
 
+private sealed interface RedeemTxOutcome {
+    data class Ok(val expiresAtMs: Long) : RedeemTxOutcome
+    data class PlatformDenied(val message: String) : RedeemTxOutcome
+    data class Strike(val reason: String, val message: String) : RedeemTxOutcome
+}
+
 /**
  * Pure validation & expiry helpers for activation codes (easy to unit test on JVM).
  */
@@ -119,6 +138,21 @@ object ActivationCodeRules {
         if (diff <= 0L) return 0
         return ((diff + DAY_MS - 1L) / DAY_MS).toInt()
     }
+
+    val ALL_PLATFORMS = listOf("apk", "web", "exe")
+
+    fun normalizePlatforms(raw: List<String>): List<String> {
+        val cleaned = raw.map { it.trim().lowercase() }
+            .filter { it in ALL_PLATFORMS }
+            .distinct()
+        return cleaned.ifEmpty { listOf("apk", "web") }
+    }
+
+    fun isPlatformAllowed(allowedPlatforms: List<String>, platform: String): Boolean {
+        if (allowedPlatforms.isEmpty()) return true
+        val target = platform.trim().lowercase()
+        return allowedPlatforms.any { it.trim().lowercase() == target }
+    }
 }
 
 /**
@@ -152,11 +186,63 @@ class ActivationRepository(private val context: Context) {
         }.getOrNull()
     }
 
+    private fun getOrCreateVaultKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        gen.generateKey()
+    }.getOrNull()
+
+    private fun encryptVaultString(plain: String): String {
+        if (plain.isBlank()) return ""
+        val key = getOrCreateVaultKey() ?: return plain
+        return runCatching {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+            "$VAULT_PREFIX$ivB64:$ctB64"
+        }.getOrDefault(plain)
+    }
+
+    private fun decryptVaultString(stored: String): String {
+        if (stored.isBlank()) return ""
+        if (!stored.startsWith(VAULT_PREFIX)) return stored
+        val key = getOrCreateVaultKey() ?: return ""
+        return runCatching {
+            val parts = stored.removePrefix(VAULT_PREFIX).split(":", limit = 2)
+            if (parts.size != 2) return@runCatching ""
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun computeCacheSeal(code: String, expiresAtMs: Long, lastVerifiedMs: Long): String {
+        return AdminControllerRepository.sha256Hex("ta4_vault|$code|$expiresAtMs|$lastVerifiedMs")
+    }
+
     private fun saveVerifiedCode(code: String, expiresAtMs: Long) {
+        val verifiedAt = System.currentTimeMillis()
+        val seal = computeCacheSeal(code, expiresAtMs, verifiedAt)
         prefs.edit()
-            .putString(KEY_SAVED_CODE, code)
+            .putString(KEY_SAVED_CODE, encryptVaultString(code))
             .putLong(KEY_EXPIRES_AT_MS, expiresAtMs)
-            .putLong(KEY_LAST_VERIFIED_AT_MS, System.currentTimeMillis())
+            .putLong(KEY_LAST_VERIFIED_AT_MS, verifiedAt)
+            .putString(KEY_CACHE_SEAL, encryptVaultString(seal))
             .apply()
     }
 
@@ -165,10 +251,11 @@ class ActivationRepository(private val context: Context) {
             .remove(KEY_SAVED_CODE)
             .remove(KEY_EXPIRES_AT_MS)
             .remove(KEY_LAST_VERIFIED_AT_MS)
+            .remove(KEY_CACHE_SEAL)
             .apply()
     }
 
-    fun savedCode(): String = prefs.getString(KEY_SAVED_CODE, "").orEmpty()
+    fun savedCode(): String = decryptVaultString(prefs.getString(KEY_SAVED_CODE, "").orEmpty())
 
     fun savedNickname(): String = prefs.getString(KEY_SAVED_NICKNAME, "").orEmpty()
 
@@ -189,10 +276,13 @@ class ActivationRepository(private val context: Context) {
             .apply()
     }
 
-    private fun recordWrongAttemptAndMaybeLock(
+    private suspend fun recordWrongAttemptAndMaybeLock(
         adminRepo: AdminControllerRepository,
         reason: String,
-        nickname: String
+        nickname: String,
+        deviceId: String,
+        ipAddress: String,
+        deviceInfo: String
     ): Pair<Int, Boolean> {
         val nextCount = wrongAttemptsCount() + 1
         val locked = nextCount >= MAX_WRONG_ATTEMPTS
@@ -201,7 +291,7 @@ class ActivationRepository(private val context: Context) {
             .putInt(KEY_WRONG_ATTEMPTS, nextCount)
             .putBoolean(KEY_PERM_LOCKED_LOCAL, locked)
             .apply {
-                if (locked) putString(KEY_PERM_LOCK_REASON, lockReason)
+                if (locked) putString(KEY_PERM_LOCK_REASON, encryptVaultString(lockReason))
             }
             .apply()
         val alertTag = if (locked) "ACTIVATION_LOCKED_2_STRIKES" else "ACTIVATION_WRONG_ATTEMPT_1"
@@ -212,7 +302,55 @@ class ActivationRepository(private val context: Context) {
             append("OpenedAt=${java.text.SimpleDateFormat("dd MMM yyyy hh:mm:ss a", java.util.Locale.getDefault()).format(java.util.Date())}")
         }
         reportTamperAlertSync(context, reason = alertTag, detail = detail, maxWaitMs = 1000L)
+        if (locked) {
+            writeAutoStrikeBans(
+                deviceId = deviceId,
+                ipAddress = ipAddress,
+                reason = lockReason,
+                deviceInfo = deviceInfo
+            )
+        }
         return nextCount to locked
+    }
+
+    private suspend fun writeAutoStrikeBans(
+        deviceId: String,
+        ipAddress: String,
+        reason: String,
+        deviceInfo: String
+    ) {
+        val db = firestore ?: return
+        val safeReason = if (reason.startsWith("Permanent block after ")) {
+            reason.take(240)
+        } else {
+            "Permanent block after 2 wrong activation codes ($reason).".take(240)
+        }
+        if (deviceId.isNotBlank() && !deviceId.equals("unknown", ignoreCase = true)) {
+            val devKey = AdminControllerRepository.computeBanKey("DEVICE", deviceId)
+            val payload = hashMapOf<String, Any>(
+                "banType" to "DEVICE",
+                "targetValue" to deviceId.take(128),
+                "active" to true,
+                "reason" to safeReason,
+                "deviceInfo" to deviceInfo.take(200),
+                "bannedByUid" to "AUTO_2_STRIKE",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            runCatching { db.collection("banList").document(devKey).set(payload).await() }
+        }
+        if (ipAddress.isNotBlank() && !ipAddress.equals("unknown", ignoreCase = true)) {
+            val ipKey = AdminControllerRepository.computeBanKey("IP", ipAddress)
+            val payload = hashMapOf<String, Any>(
+                "banType" to "IP",
+                "targetValue" to ipAddress.take(128),
+                "active" to true,
+                "reason" to safeReason,
+                "deviceInfo" to deviceInfo.take(200),
+                "bannedByUid" to "AUTO_2_STRIKE",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            runCatching { db.collection("banList").document(ipKey).set(payload).await() }
+        }
     }
 
     suspend fun checkStartupAccess(adminRepo: AdminControllerRepository): ActivationAccessState {
@@ -244,10 +382,11 @@ class ActivationRepository(private val context: Context) {
                     banType = "DEVICE_2_STRIKE",
                     ipAddress = ipAddress,
                     deviceId = deviceId,
-                    reason = prefs.getString(
-                        KEY_PERM_LOCK_REASON,
+                    reason = decryptVaultString(
+                        prefs.getString(KEY_PERM_LOCK_REASON, "").orEmpty()
+                    ).ifBlank {
                         "Permanently blocked after 2 wrong activation codes. Contact Admin to unblock."
-                    ).orEmpty()
+                    }
                 )
             )
         }
@@ -314,6 +453,14 @@ class ActivationRepository(private val context: Context) {
                         ipAddress = ipAddress
                     )
                 }
+                !ActivationCodeRules.isPlatformAllowed(record.allowedPlatforms, "apk") -> {
+                    clearSavedCode()
+                    ActivationAccessState.RequiresActivation(
+                        errorMessage = "This activation code is not enabled for Android APK.",
+                        deviceId = deviceId,
+                        ipAddress = ipAddress
+                    )
+                }
                 deviceHash !in record.deviceHashes -> {
                     clearSavedCode()
                     ActivationAccessState.RequiresActivation(
@@ -334,12 +481,16 @@ class ActivationRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Brief offline grace period ONLY if previously server-verified & unexpired.
+            // Brief offline grace period ONLY if previously server-verified, seal intact, clock not rolled back, & unexpired.
             val lastVerifiedMs = prefs.getLong(KEY_LAST_VERIFIED_AT_MS, 0L)
             val cachedExpiryMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
-            val withinGrace = lastVerifiedMs > 0L && (nowMs - lastVerifiedMs) <= OFFLINE_GRACE_MS
+            val storedSeal = decryptVaultString(prefs.getString(KEY_CACHE_SEAL, "").orEmpty())
+            val expectedSeal = computeCacheSeal(cachedCode, cachedExpiryMs, lastVerifiedMs)
+            val sealValid = storedSeal.isNotBlank() && storedSeal == expectedSeal
+            val clockValid = lastVerifiedMs > 0L && nowMs >= lastVerifiedMs
+            val withinGrace = clockValid && (nowMs - lastVerifiedMs) <= OFFLINE_GRACE_MS
             val notExpired = !ActivationCodeRules.isExpired(cachedExpiryMs, nowMs)
-            if (withinGrace && notExpired) {
+            if (sealValid && withinGrace && notExpired) {
                 ActivationAccessState.Allowed(
                     reason = "OFFLINE_GRACE",
                     code = cachedCode,
@@ -392,60 +543,113 @@ class ActivationRepository(private val context: Context) {
             )
         }
 
-        // Strictly enforce server-side Cloudflare Worker verification (rate-limited, atomic, 2-strike lockout).
-        val workerBase = com.example.config.EndpointsConfig.getActiveWorkerUrl(context)
-        if (workerBase.isBlank()) {
-            return Result.failure(
-                IllegalStateException("Activation requires the Cloudflare Worker backend URL configured in Admin Panel.")
-            )
-        }
-        val workerRes = com.example.security.WorkerSecurityClient.redeemCodeViaWorker(
-            context = context,
-            code = code,
-            deviceId = adminRepo.getOrCreateDeviceId(),
-            nickname = cleanNick,
-            appVersion = BuildConfig.VERSION_NAME
+        // Unified direct Firestore atomic transaction redemption across APK & Web
+        val db = firestore ?: return Result.failure(
+            IllegalStateException("Firebase connection unavailable. Check your internet connection and retry.")
         )
-        if (!workerRes.checkedOnline) {
-            return Result.failure(
-                IllegalStateException("Cannot reach the activation server right now. Check your internet connection and retry.")
-            )
-        }
-        if (workerRes.allowed) {
-            clearLocalLock()
-            saveVerifiedCode(code, 0L)
-            return Result.success(
-                ActivationAccessState.Allowed(
-                    reason = "WORKER_VERIFIED",
-                    code = code,
-                    expiresAtMs = 0L
+        val deviceId = adminRepo.getOrCreateDeviceId()
+        val ipAddress = banStatus.ipAddress.ifBlank { "unknown" }
+        val ipHash = AdminControllerRepository.sha256Hex(ipAddress)
+        val deviceInfo = adminRepo.getDeviceInfo().take(200)
+        val deviceHash = AdminControllerRepository.sha256Hex(adminRepo.getDeviceFingerprint())
+        val nowMs = System.currentTimeMillis()
+        val summary = "$cleanNick | $deviceInfo | apk | ${java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()).format(java.util.Date(nowMs))}".take(180)
+
+        val outcome = try {
+            db.runTransaction { txn ->
+                val ref = db.collection(COLLECTION_CODES).document(code)
+                val snap = txn.get(ref)
+                if (!snap.exists()) {
+                    return@runTransaction RedeemTxOutcome.Strike("INVALID_CODE", "Activation code not found.")
+                }
+                val rec = snap.toActivationRecord()
+                if (!rec.active) {
+                    return@runTransaction RedeemTxOutcome.Strike("CODE_DISABLED", "This activation code has been disabled by Admin.")
+                }
+                if (ActivationCodeRules.isExpired(rec.expiresAtMs, nowMs)) {
+                    return@runTransaction RedeemTxOutcome.Strike("CODE_EXPIRED", "This activation code has expired.")
+                }
+                if (!ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, "apk")) {
+                    return@runTransaction RedeemTxOutcome.PlatformDenied(
+                        "This activation code is not enabled for Android APK. Contact Admin to allow APK access."
+                    )
+                }
+                val alreadyBound = deviceHash in rec.deviceHashes
+                if (!alreadyBound && rec.deviceHashes.size >= rec.maxDevices) {
+                    return@runTransaction RedeemTxOutcome.Strike(
+                        "DEVICE_LIMIT_REACHED",
+                        "Maximum device limit (${rec.maxDevices}) reached for this activation code."
+                    )
+                }
+                val nextHashes = if (alreadyBound) rec.deviceHashes else rec.deviceHashes + deviceHash
+                val nextSummaries = if (alreadyBound) rec.deviceSummaries else rec.deviceSummaries + summary
+                val nextExpiry = ActivationCodeRules.computeExpiresAtMs(rec.expiresAtMs, rec.durationDays, nowMs)
+                txn.update(
+                    ref,
+                    mapOf(
+                        "deviceHashes" to nextHashes,
+                        "deviceSummaries" to nextSummaries,
+                        "usedDeviceCount" to nextHashes.size,
+                        "expiresAtMs" to nextExpiry,
+                        "lastDeviceInfo" to deviceInfo,
+                        "lastIpHash" to ipHash,
+                        "lastNickname" to cleanNick,
+                        "lastPlatform" to "apk",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
-        }
-        if (workerRes.reason == "VPN_ACTIVE_BLOCKED" || workerRes.reason == "VPN_BLOCKED") {
+                RedeemTxOutcome.Ok(nextExpiry)
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             return Result.failure(
-                IllegalStateException(
-                    workerRes.message.ifBlank { "VPN detected. Turn off VPN and retry. Admin has been alerted." }
-                )
+                IllegalStateException(e.localizedMessage ?: "Could not verify activation code. Check internet and retry.")
             )
         }
-        if (workerRes.blocked) {
-            prefs.edit()
-                .putBoolean(KEY_PERM_LOCKED_LOCAL, true)
-                .putInt(KEY_WRONG_ATTEMPTS, MAX_WRONG_ATTEMPTS)
-                .putString(KEY_PERM_LOCK_REASON, workerRes.message.ifBlank { "Permanently blocked after 2 wrong codes." })
-                .apply()
-            return Result.failure(
-                SecurityException(
-                    workerRes.message.ifBlank { "Maximum failed attempts ($MAX_WRONG_ATTEMPTS) reached. Permanently blocked." }
+
+        return when (outcome) {
+            is RedeemTxOutcome.Ok -> {
+                clearLocalLock()
+                saveVerifiedCode(code, outcome.expiresAtMs)
+                Result.success(
+                    ActivationAccessState.Allowed(
+                        reason = "CODE_VERIFIED",
+                        code = code,
+                        expiresAtMs = outcome.expiresAtMs
+                    )
                 )
-            )
+            }
+            is RedeemTxOutcome.PlatformDenied -> {
+                reportTamperAlertSync(
+                    context = context,
+                    reason = "PLATFORM_NOT_ALLOWED",
+                    detail = "Nickname=$cleanNick | Code=$code | Platform=apk | Denied by allowedPlatforms",
+                    maxWaitMs = 900L
+                )
+                Result.failure(IllegalStateException(outcome.message))
+            }
+            is RedeemTxOutcome.Strike -> {
+                val (attempts, locked) = recordWrongAttemptAndMaybeLock(
+                    adminRepo = adminRepo,
+                    reason = outcome.reason,
+                    nickname = cleanNick,
+                    deviceId = deviceId,
+                    ipAddress = ipAddress,
+                    deviceInfo = deviceInfo
+                )
+                if (locked) {
+                    Result.failure(
+                        SecurityException("Maximum failed attempts ($MAX_WRONG_ATTEMPTS) reached. Permanently blocked.")
+                    )
+                } else {
+                    val left = (MAX_WRONG_ATTEMPTS - attempts).coerceAtLeast(0)
+                    Result.failure(
+                        IllegalArgumentException("${outcome.message} $left attempt(s) remaining before permanent block.")
+                    )
+                }
+            }
         }
-        return Result.failure(
-            IllegalArgumentException(
-                workerRes.message.ifBlank { "Invalid activation code. ${MAX_WRONG_ATTEMPTS - workerRes.attemptsUsed} attempt(s) remaining before permanent block." }
-            )
-        )
     }
 
     suspend fun createActivationCode(
@@ -453,51 +657,63 @@ class ActivationRepository(private val context: Context) {
         maxDevices: Int,
         durationDays: Int,
         customCode: String = "",
+        allowedPlatforms: List<String> = listOf("apk", "web"),
         startExpiryImmediately: Boolean = false
     ): Result<ActivationCodeRecord> {
         return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
             val user = requireNotNull(auth?.currentUser) { "Master Admin Google Sign-In required." }
             val uid = user.uid
-            val idToken = requireNotNull(user.getIdToken(false).await()?.token?.takeIf { it.isNotBlank() }) {
-                "Could not verify Master Admin session token."
-            }
             val safeLabel = label.trim().ifBlank { "Customer License" }.take(120)
-            val safeMax = maxDevices.coerceIn(1, 50)
+            val safeMax = maxDevices.coerceIn(1, 100)
             val safeDays = durationDays.coerceIn(1, 3650)
-
-            // Strictly generate activation codes server-side via Cloudflare Worker CSPRNG (/api/admin/codes).
-            val prefix = customCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "").take(6).ifBlank { "TA4" }
-            val workerJson = com.example.security.WorkerSecurityClient.createAdminCodeViaWorker(
-                context = context,
-                idToken = idToken,
-                label = safeLabel,
-                maxDevices = safeMax,
-                durationDays = safeDays,
-                prefix = prefix
-            ).getOrElse { return Result.failure(it) }
-
-            val code = workerJson.optString("code").trim().uppercase()
-            require(code.isNotBlank()) { "Activation server returned an empty code." }
+            val safePlatforms = ActivationCodeRules.normalizePlatforms(allowedPlatforms)
+            val normalizedCustom = ActivationCodeRules.normalizeCode(customCode)
+            val code = if (ActivationCodeRules.isValidCodeFormat(normalizedCustom)) {
+                normalizedCustom
+            } else {
+                val prefix = customCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "").take(6).ifBlank { "TA4" }
+                ActivationCodeRules.generateCode(prefix)
+            }
             val nowMs = System.currentTimeMillis()
             val expiresAtMs = if (startExpiryImmediately) {
                 ActivationCodeRules.computeExpiresAtMs(0L, safeDays, nowMs)
             } else {
-                workerJson.optLong("expiresAtMs", 0L)
+                0L
             }
-
+            val payload = hashMapOf<String, Any>(
+                "code" to code,
+                "label" to safeLabel,
+                "active" to true,
+                "maxDevices" to safeMax,
+                "usedDeviceCount" to 0,
+                "deviceHashes" to emptyList<String>(),
+                "deviceSummaries" to emptyList<String>(),
+                "allowedPlatforms" to safePlatforms,
+                "durationDays" to safeDays,
+                "expiresAtMs" to expiresAtMs,
+                "lastDeviceInfo" to "",
+                "lastIpHash" to "",
+                "lastNickname" to "",
+                "createdByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(COLLECTION_CODES).document(code).set(payload).await()
             Result.success(
                 ActivationCodeRecord(
                     code = code,
-                    label = workerJson.optString("label", safeLabel),
+                    label = safeLabel,
                     active = true,
-                    maxDevices = workerJson.optInt("maxDevices", safeMax),
+                    maxDevices = safeMax,
                     usedDeviceCount = 0,
                     deviceHashes = emptyList(),
                     deviceSummaries = emptyList(),
-                    durationDays = workerJson.optInt("durationDays", safeDays),
+                    allowedPlatforms = safePlatforms,
+                    durationDays = safeDays,
                     expiresAtMs = expiresAtMs,
                     createdByUid = uid,
-                    createdAtMs = workerJson.optLong("createdAtMs", nowMs),
+                    createdAtMs = nowMs,
                     updatedAtMs = nowMs
                 )
             )
@@ -510,44 +726,6 @@ class ActivationRepository(private val context: Context) {
 
     suspend fun listActivationCodes(limitCount: Long = 80): Result<List<ActivationCodeRecord>> {
         return try {
-            val user = auth?.currentUser
-            val workerBase = com.example.config.EndpointsConfig.getActiveWorkerUrl(context)
-            if (workerBase.isNotBlank() && user != null) {
-                val idToken = user.getIdToken(false).await()?.token.orEmpty()
-                if (idToken.isNotBlank()) {
-                    val arr = com.example.security.WorkerSecurityClient
-                        .listAdminCodesViaWorker(context, idToken)
-                        .getOrElse { return Result.failure(it) }
-                    val records = mutableListOf<ActivationCodeRecord>()
-                    val maxItems = minOf(arr.length(), limitCount.toInt())
-                    for (i in 0 until maxItems) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val boundArr = obj.optJSONArray("boundDeviceHashes")
-                        val boundHashes = buildList {
-                            if (boundArr != null) {
-                                for (j in 0 until boundArr.length()) {
-                                    boundArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
-                                }
-                            }
-                        }
-                        records += ActivationCodeRecord(
-                            code = obj.optString("code", obj.optString("id")),
-                            label = obj.optString("label", "Issued Code"),
-                            active = obj.optString("status", "ACTIVE").equals("ACTIVE", ignoreCase = true),
-                            maxDevices = obj.optInt("maxDevices", 1),
-                            usedDeviceCount = obj.optInt("usedCount", boundHashes.size),
-                            deviceHashes = boundHashes,
-                            deviceSummaries = boundHashes.map { "Device ${it.take(8)}" },
-                            durationDays = obj.optInt("durationDays", 30),
-                            expiresAtMs = obj.optLong("expiresAtMs", 0L),
-                            createdByUid = obj.optString("createdByUid"),
-                            createdAtMs = obj.optLong("createdAtMs", 0L),
-                            updatedAtMs = obj.optLong("createdAtMs", 0L)
-                        )
-                    }
-                    return Result.success(records)
-                }
-            }
             val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
             val snap = db.collection(COLLECTION_CODES)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
@@ -562,6 +740,127 @@ class ActivationRepository(private val context: Context) {
         }
     }
 
+    fun observeActivationCodes(limitCount: Long = 80): Flow<List<ActivationCodeRecord>> = callbackFlow {
+        val db = firestore ?: run {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection(COLLECTION_CODES)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limitCount)
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null) return@addSnapshotListener
+                trySend(snap.documents.map { it.toActivationRecord() })
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeTamperAlerts(limitCount: Long = 80): Flow<List<TamperAlertRecord>> = callbackFlow {
+        val db = firestore ?: run {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection(COLLECTION_TAMPER_ALERTS)
+            .orderBy("reportedAt", Query.Direction.DESCENDING)
+            .limit(limitCount)
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("reportedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    TamperAlertRecord(
+                        alertId = doc.id,
+                        deviceId = doc.getString("deviceId").orEmpty(),
+                        deviceHash = doc.getString("deviceHash").orEmpty(),
+                        ipAddress = doc.getString("ipAddress").orEmpty(),
+                        ipHash = doc.getString("ipHash").orEmpty(),
+                        reason = doc.getString("reason").orEmpty(),
+                        detail = doc.getString("detail").orEmpty(),
+                        deviceInfo = doc.getString("deviceInfo").orEmpty(),
+                        platform = doc.getString("platform").orEmpty().ifBlank { "android" },
+                        appVersion = doc.getString("appVersion").orEmpty(),
+                        reportedAtMs = ts?.toDate()?.time ?: 0L
+                    )
+                }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    /**
+     * Real-time watcher for the currently active code on this APK device.
+     * Immediately emits RequiresActivation if Admin disables, deletes, removes APK permission,
+     * expires, or revokes this device from either APK or Web Admin Panel.
+     */
+    fun observeActiveCodeStatus(
+        codeId: String,
+        adminRepo: AdminControllerRepository
+    ): Flow<ActivationAccessState?> = callbackFlow {
+        val cleanCode = ActivationCodeRules.normalizeCode(codeId)
+        val db = firestore
+        if (db == null || cleanCode.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val deviceHash = AdminControllerRepository.sha256Hex(adminRepo.getDeviceFingerprint())
+        val deviceId = adminRepo.getOrCreateDeviceId()
+        val reg = db.collection(COLLECTION_CODES).document(cleanCode)
+            .addSnapshotListener { snap, error ->
+                if (error != null) return@addSnapshotListener
+                if (snap == null || !snap.exists()) {
+                    clearSavedCode()
+                    trySend(
+                        ActivationAccessState.RequiresActivation(
+                            errorMessage = "Activation code was removed by Admin.",
+                            deviceId = deviceId
+                        )
+                    )
+                    return@addSnapshotListener
+                }
+                val rec = snap.toActivationRecord()
+                val nowMs = System.currentTimeMillis()
+                when {
+                    !rec.active -> {
+                        clearSavedCode()
+                        trySend(
+                            ActivationAccessState.RequiresActivation(
+                                errorMessage = "This activation code has been disabled by Admin.",
+                                deviceId = deviceId
+                            )
+                        )
+                    }
+                    ActivationCodeRules.isExpired(rec.expiresAtMs, nowMs) -> {
+                        clearSavedCode()
+                        trySend(
+                            ActivationAccessState.RequiresActivation(
+                                errorMessage = "This activation code has expired.",
+                                deviceId = deviceId
+                            )
+                        )
+                    }
+                    !ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, "apk") -> {
+                        clearSavedCode()
+                        trySend(
+                            ActivationAccessState.RequiresActivation(
+                                errorMessage = "Android APK access was disabled for this activation code.",
+                                deviceId = deviceId
+                            )
+                        )
+                    }
+                    deviceHash !in rec.deviceHashes -> {
+                        clearSavedCode()
+                        trySend(
+                            ActivationAccessState.RequiresActivation(
+                                errorMessage = "This device was removed from the activation code by Admin.",
+                                deviceId = deviceId
+                            )
+                        )
+                    }
+                    else -> trySend(null)
+                }
+            }
+        awaitClose { reg.remove() }
+    }
+
     suspend fun toggleActivationCode(codeId: String, active: Boolean): Result<Unit> {
         return try {
             val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
@@ -569,6 +868,26 @@ class ActivationRepository(private val context: Context) {
                 .update(
                     mapOf(
                         "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateActivationCodePlatforms(codeId: String, platforms: List<String>): Result<Unit> {
+        return try {
+            val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
+            val safePlatforms = ActivationCodeRules.normalizePlatforms(platforms)
+            db.collection(COLLECTION_CODES).document(codeId)
+                .update(
+                    mapOf(
+                        "allowedPlatforms" to safePlatforms,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -621,18 +940,6 @@ class ActivationRepository(private val context: Context) {
 
     suspend fun deleteActivationCode(codeId: String): Result<Unit> {
         return try {
-            val user = auth?.currentUser
-            val workerBase = com.example.config.EndpointsConfig.getActiveWorkerUrl(context)
-            if (workerBase.isNotBlank() && user != null) {
-                val idToken = user.getIdToken(false).await()?.token.orEmpty()
-                if (idToken.isNotBlank()) {
-                    return com.example.security.WorkerSecurityClient.deleteAdminCodeViaWorker(
-                        context = context,
-                        idToken = idToken,
-                        code = codeId
-                    )
-                }
-            }
             val db = requireNotNull(firestore) { "Firebase Firestore unavailable." }
             db.collection(COLLECTION_CODES).document(codeId).delete().await()
             Result.success(Unit)
@@ -692,6 +999,9 @@ class ActivationRepository(private val context: Context) {
         val hashes = (get("deviceHashes") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
         @Suppress("UNCHECKED_CAST")
         val summaries = (get("deviceSummaries") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val rawPlatforms = (get("allowedPlatforms") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        val allowedPlatforms = if (rawPlatforms.isEmpty()) listOf("apk", "web") else ActivationCodeRules.normalizePlatforms(rawPlatforms)
         val createdTs = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val updatedTs = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         return ActivationCodeRecord(
@@ -702,6 +1012,8 @@ class ActivationRepository(private val context: Context) {
             usedDeviceCount = (getLong("usedDeviceCount") ?: hashes.size.toLong()).toInt(),
             deviceHashes = hashes,
             deviceSummaries = summaries,
+            allowedPlatforms = allowedPlatforms,
+            lastPlatform = getString("lastPlatform").orEmpty(),
             durationDays = (getLong("durationDays") ?: 30L).toInt().coerceIn(1, 3650),
             expiresAtMs = getLong("expiresAtMs") ?: 0L,
             lastDeviceInfo = getString("lastDeviceInfo").orEmpty(),
@@ -719,9 +1031,14 @@ class ActivationRepository(private val context: Context) {
         private const val KEY_SAVED_NICKNAME = "saved_user_nickname"
         private const val KEY_EXPIRES_AT_MS = "saved_expires_at_ms"
         private const val KEY_LAST_VERIFIED_AT_MS = "saved_last_verified_at_ms"
+        private const val KEY_CACHE_SEAL = "saved_cache_seal_v1"
         private const val KEY_WRONG_ATTEMPTS = "activation_wrong_attempts"
         private const val KEY_PERM_LOCKED_LOCAL = "activation_perm_locked_local"
         private const val KEY_PERM_LOCK_REASON = "activation_perm_lock_reason"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "tricka4if_activation_vault_v1"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val VAULT_PREFIX = "enc_v1:"
         private const val OFFLINE_GRACE_MS = 24L * 60L * 60L * 1000L
         const val MAX_WRONG_ATTEMPTS = 2
         const val COLLECTION_CODES = "activationCodes"

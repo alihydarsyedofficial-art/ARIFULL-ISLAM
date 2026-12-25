@@ -95,6 +95,7 @@ fun AdminActivationSection(
     var maxDevicesInput by remember { mutableStateOf("1") }
     var durationDaysInput by remember { mutableStateOf("30") }
     var customCodeInput by remember { mutableStateOf("") }
+    var selectedPlatforms by remember { mutableStateOf(listOf("apk", "web")) }
     var startImmediately by remember { mutableStateOf(false) }
 
     fun refreshAll() {
@@ -115,7 +116,12 @@ fun AdminActivationSection(
     }
 
     LaunchedEffect(isMasterAdminSignedIn) {
-        if (isMasterAdminSignedIn) refreshAll()
+        if (isMasterAdminSignedIn) {
+            refreshAll()
+            launch { activationRepo.observeActivationCodes(80).collect { codes = it } }
+            launch { activationRepo.observeTamperAlerts(80).collect { alerts = it } }
+            launch { adminRepo.observeBannedClients(100).collect { bans = it } }
+        }
     }
 
     Column(
@@ -277,6 +283,34 @@ fun AdminActivationSection(
                         .testTag("admin_code_custom_input")
                 )
 
+                Text(
+                    text = "Allowed Platforms",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("apk" to "APK", "web" to "Web", "exe" to "EXE").forEach { (key, label) ->
+                        val isSelected = key in selectedPlatforms
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedPlatforms = if (isSelected && selectedPlatforms.size > 1) {
+                                    selectedPlatforms.filterNot { it == key }
+                                } else if (!isSelected) {
+                                    (selectedPlatforms + key).distinct()
+                                } else {
+                                    selectedPlatforms
+                                }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("admin_create_platform_$key")
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -305,12 +339,13 @@ fun AdminActivationSection(
                                 maxDevices = maxDev,
                                 durationDays = days,
                                 customCode = customCodeInput,
+                                allowedPlatforms = selectedPlatforms,
                                 startExpiryImmediately = startImmediately
                             )
                             isLoading = false
                             res.onSuccess { created ->
                                 clipboard.setText(AnnotatedString(created.code))
-                                onStatusMessage("Created & copied code: ${created.code} ($maxDev device(s), ${days}d)")
+                                onStatusMessage("Created & copied code: ${created.code} (${selectedPlatforms.joinToString("/").uppercase()}, $maxDev dev, ${days}d)")
                                 labelInput = ""
                                 customCodeInput = ""
                                 refreshAll()
@@ -457,11 +492,43 @@ fun AdminActivationSection(
 
                         if (rec.lastNickname.isNotBlank()) {
                             Text(
-                                text = "Last user nickname: ${rec.lastNickname}",
+                                text = "Last user nickname: ${rec.lastNickname}${if (rec.lastPlatform.isNotBlank()) " (${rec.lastPlatform.uppercase()})" else ""}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf("apk" to "APK", "web" to "Web", "exe" to "EXE").forEach { (key, label) ->
+                                val enabled = ActivationCodeRules.isPlatformAllowed(rec.allowedPlatforms, key)
+                                FilterChip(
+                                    selected = enabled,
+                                    onClick = {
+                                        val next = if (enabled) {
+                                            rec.allowedPlatforms.filterNot { it.equals(key, ignoreCase = true) }
+                                        } else {
+                                            (rec.allowedPlatforms + key).distinct()
+                                        }
+                                        if (next.isEmpty()) {
+                                            onStatusMessage("Keep at least one platform enabled on ${rec.code}.")
+                                            return@FilterChip
+                                        }
+                                        scope.launch {
+                                            activationRepo.updateActivationCodePlatforms(rec.code, next)
+                                                .onSuccess {
+                                                    onStatusMessage("Updated ${rec.code} platforms: ${next.joinToString(", ").uppercase()}")
+                                                }
+                                                .onFailure { onStatusMessage(it.message ?: "Could not update platforms.") }
+                                        }
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("admin_code_${rec.code}_platform_$key")
+                                )
+                            }
                         }
 
                         if (rec.deviceHashes.isNotEmpty()) {

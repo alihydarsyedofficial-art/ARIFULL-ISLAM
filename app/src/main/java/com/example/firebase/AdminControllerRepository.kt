@@ -975,6 +975,37 @@ class AdminControllerRepository(private val context: Context) {
         }
     }
 
+    fun observeBannedClients(limitCount: Long = 100): Flow<List<BannedClientRecord>> = callbackFlow {
+        val db = firestore ?: run {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("banList")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limitCount)
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.mapNotNull { doc ->
+                    val isActive = doc.getBoolean("active") ?: true
+                    if (!isActive) return@mapNotNull null
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    BannedClientRecord(
+                        banKey = doc.id,
+                        banType = doc.getString("banType").orEmpty().ifBlank { "IP" },
+                        targetValue = doc.getString("targetValue").orEmpty(),
+                        active = true,
+                        reason = doc.getString("reason").orEmpty(),
+                        email = doc.getString("email").orEmpty(),
+                        deviceInfo = doc.getString("deviceInfo").orEmpty(),
+                        bannedByUid = doc.getString("bannedByUid").orEmpty(),
+                        createdAtMs = ts?.toDate()?.time ?: 0L
+                    )
+                }.sortedByDescending { it.createdAtMs }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
     suspend fun banClient(
         banType: String,
         targetValue: String,

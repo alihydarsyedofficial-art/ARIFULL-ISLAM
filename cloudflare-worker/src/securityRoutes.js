@@ -271,12 +271,12 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
       }
     }
 
-    // 1c. Load device attempt counters (keyed by BOTH Device ID + IP)
+    // 1c. Load device attempt counters (keyed by Device ID + real IP only — never share an 'unknown' bucket)
     const devAttemptId = `dev_${deviceHash.slice(0, 32)}`;
-    const ipAttemptId = `ip_${ipHash.slice(0, 32)}`;
+    const ipAttemptId = ip && ip !== 'unknown' ? `ip_${ipHash.slice(0, 32)}` : '';
     const [devDoc, ipDoc] = await Promise.all([
       fsGetDoc(env, 'device_attempts', devAttemptId),
-      fsGetDoc(env, 'device_attempts', ipAttemptId),
+      ipAttemptId ? fsGetDoc(env, 'device_attempts', ipAttemptId) : Promise.resolve(null),
     ]);
     const now = Date.now();
     const prevDevWrong = Number(devDoc?.data?.wrongAttempts || 0);
@@ -284,7 +284,7 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
 
     // 1d. Validate code from server-only activation_codes collection
     const codeDoc =
-      codeRaw.length >= 6 ? await fsGetDoc(env, 'activation_codes', codeRaw) : null;
+      /^[A-Z0-9-]{6,40}$/.test(codeRaw) ? await fsGetDoc(env, 'activation_codes', codeRaw) : null;
     const codeData = codeDoc?.data || null;
     const isCodeExpired =
       Boolean(codeData?.expiresAtMs) && Number(codeData.expiresAtMs) > 0 && now > Number(codeData.expiresAtMs);
@@ -334,22 +334,24 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
           firstSeenAtMs: Number(devDoc?.data?.firstSeenAtMs || now),
           lastSeenAtMs: now,
         }),
-        fsSetDoc(env, 'device_attempts', ipAttemptId, {
-          ...(ipDoc?.data || {}),
-          id: ipAttemptId,
-          entityType: 'IP',
-          ipHash,
-          deviceHash,
-          ipAddress: ip,
-          deviceName,
-          platform,
-          wrongAttempts: nextIpWrong,
-          totalAttempts: Number(ipDoc?.data?.totalAttempts || 0) + 1,
-          status: shouldBlock ? 'BLOCKED' : 'TRYING',
-          lastFailReason: failReason,
-          firstSeenAtMs: Number(ipDoc?.data?.firstSeenAtMs || now),
-          lastSeenAtMs: now,
-        }),
+        ipAttemptId
+          ? fsSetDoc(env, 'device_attempts', ipAttemptId, {
+              ...(ipDoc?.data || {}),
+              id: ipAttemptId,
+              entityType: 'IP',
+              ipHash,
+              deviceHash,
+              ipAddress: ip,
+              deviceName,
+              platform,
+              wrongAttempts: nextIpWrong,
+              totalAttempts: Number(ipDoc?.data?.totalAttempts || 0) + 1,
+              status: shouldBlock ? 'BLOCKED' : 'TRYING',
+              lastFailReason: failReason,
+              firstSeenAtMs: Number(ipDoc?.data?.firstSeenAtMs || now),
+              lastSeenAtMs: now,
+            })
+          : Promise.resolve(),
       ]);
 
       if (shouldBlock) {

@@ -1,120 +1,39 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Activity,
   Ban,
   CheckCircle2,
+  Copy,
   KeyRound,
-  RefreshCw,
-  Settings,
+  Plus,
   ShieldAlert,
   Trash2,
-  Users,
 } from 'lucide-react';
-import { getAuth } from 'firebase/auth';
-import { resolveWorkerApiUrl, saveActiveWorkerUrlLocally } from '../config/endpoints';
+import {
+  banClientInFirebase,
+  unbanClientInFirebase,
+  type BannedClientRecord,
+} from '../utils/firebaseAdmin';
+import {
+  ALL_ACTIVATION_PLATFORMS,
+  createFirestoreActivationCode,
+  deleteFirestoreActivationCode,
+  deleteFirestoreTamperAlert,
+  isCodeExpired,
+  revokeDeviceFromFirestoreCode,
+  subscribeActivationCodes,
+  subscribeBannedClients,
+  subscribeTamperAlerts,
+  updateFirestoreActivationCodeActive,
+  updateFirestoreActivationCodePlatforms,
+  type ActivationCodeRecord,
+  type ActivationPlatform,
+  type TamperAlertRecord,
+} from '../utils/webActivation';
 
-type AdminTab = 'overview' | 'codes' | 'devices' | 'blocked' | 'health' | 'settings';
-
-interface CodeRow {
-  id: string;
-  code: string;
-  label: string;
-  status: string;
-  maxDevices: number;
-  usedCount: number;
-  durationDays: number;
-  allowedPlatforms?: string[];
-  lastDeviceName?: string;
-  lastNickname?: string;
-  lastIpAddress?: string;
-  createdAtMs?: number;
-}
-
-interface DeviceRow {
-  id: string;
-  entityType: string;
-  deviceName?: string;
-  nickname?: string;
-  ipAddress?: string;
-  platform?: string;
-  status?: string;
-  wrongAttempts?: number;
-  totalAttempts?: number;
-  installCount?: number;
-  openCount?: number;
-  lastTtffMs?: number;
-  rebufferEvents?: number;
-  lastFailReason?: string;
-  lastSeenAtMs?: number;
-}
-
-interface BlockedRow {
-  id: string;
-  entityKey: string;
-  entityType: string;
-  ipAddress?: string;
-  deviceName?: string;
-  platform?: string;
-  reason?: string;
-  source?: string;
-  blockedAtMs?: number;
-}
-
-interface LogRow {
-  id: string;
-  eventType: string;
-  ipAddress?: string;
-  deviceName?: string;
-  platform?: string;
-  reason?: string;
-  createdAtMs?: number;
-}
-
-interface HealthPayload {
-  worker?: { version: string; status: string; colo: string };
-  firestore?: { configured: boolean; reachable: boolean };
-  sessionSigning?: { configured: boolean };
-  vpn?: { provider: string; apiKeyConfigured: boolean; layer1Active: boolean; layer2Active: boolean; warning?: string };
-  translation?: { workersAiBound: boolean; myMemoryAvailable: boolean; libreTranslateConfigured: boolean; activePrimary: string };
-  recommendations?: { requests: number; cacheHits: number; cacheMisses: number };
-  qoe?: { avgTtffMs: number; totalRebuffers: number };
-}
-
-interface SettingsPayload {
-  activeWorkerUrl: string;
-  fallbackWorkerUrls: string[];
-  maxWrongAttempts: number;
-  vpnAutoBlock: boolean;
-  vpnFailPolicy: 'open' | 'closed';
-  allowlistedIps: string[];
-  translationProvider: string;
-  minApkVersion: string;
-  minExeVersion: string;
-  minWebVersion: string;
-  cutoverCompleted: boolean;
-}
-
-async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const user = getAuth().currentUser;
-  if (!user) throw new Error('Sign in with your verified Master Admin Google account first.');
-  const idToken = await user.getIdToken();
-  const res = await fetch(resolveWorkerApiUrl(path), {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-      ...(init.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(json?.error?.message || `Request failed (${res.status})`);
-  }
-  return json as T;
-}
+type AdminTab = 'codes' | 'blocked' | 'alerts';
 
 function fmtTime(ms?: number): string {
-  if (!ms) return '—';
+  if (!ms) return 'Starts on 1st use';
   try {
     return new Date(ms).toLocaleString();
   } catch {
@@ -122,354 +41,547 @@ function fmtTime(ms?: number): string {
   }
 }
 
-export const SecurityAdminDashboard: React.FC<{ onStatus?: (msg: string) => void }> = ({
-  onStatus,
-}) => {
-  const [tab, setTab] = useState<AdminTab>('overview');
-  const [loading, setLoading] = useState(false);
+export const SecurityAdminDashboard: React.FC<{
+  onStatus?: (msg: string) => void;
+  onBanListChanged?: () => void;
+}> = ({ onStatus, onBanListChanged }) => {
+  const [tab, setTab] = useState<AdminTab>('codes');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  const [stats, setStats] = useState({ installed: 0, active: 0, trying: 0, blocked: 0 });
-  const [codes, setCodes] = useState<CodeRow[]>([]);
-  const [devices, setDevices] = useState<DeviceRow[]>([]);
-  const [blocked, setBlocked] = useState<BlockedRow[]>([]);
-  const [logs, setLogs] = useState<LogRow[]>([]);
-  const [health, setHealth] = useState<HealthPayload | null>(null);
-  const [settings, setSettings] = useState<SettingsPayload>({
-    activeWorkerUrl: '',
-    fallbackWorkerUrls: [],
-    maxWrongAttempts: 2,
-    vpnAutoBlock: true,
-    vpnFailPolicy: 'open',
-    allowlistedIps: [],
-    translationProvider: 'auto',
-    minApkVersion: '2.6.0',
-    minExeVersion: '2.6.0',
-    minWebVersion: '2.6.0',
-    cutoverCompleted: false,
-  });
+  const [codes, setCodes] = useState<ActivationCodeRecord[]>([]);
+  const [bans, setBans] = useState<BannedClientRecord[]>([]);
+  const [alerts, setAlerts] = useState<TamperAlertRecord[]>([]);
 
-  // Code generator form
-  const [codeLabel, setCodeLabel] = useState('VIP Member');
-  const [codeCount, setCodeCount] = useState(1);
-  const [codeMaxDevices, setCodeMaxDevices] = useState(1);
-  const [codeDurationDays, setCodeDurationDays] = useState(30);
-  const [codePlatforms, setCodePlatforms] = useState<string[]>(['web', 'exe', 'apk']);
-  const [allowlistDraft, setAllowlistDraft] = useState('');
+  // Code generator state
+  const [label, setLabel] = useState('');
+  const [maxDevices, setMaxDevices] = useState(1);
+  const [durationDays, setDurationDays] = useState(30);
+  const [prefix, setPrefix] = useState('TA4');
+  const [platforms, setPlatforms] = useState<ActivationPlatform[]>(['apk', 'web']);
+  const [startImmediately, setStartImmediately] = useState(false);
 
   const notify = (msg: string) => onStatus?.(msg);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [devRes, codeRes, healthRes, setRes] = await Promise.all([
-        adminFetch<{ stats: typeof stats; devices: DeviceRow[]; blocked: BlockedRow[]; logs: LogRow[] }>('/api/admin/devices'),
-        adminFetch<{ codes: CodeRow[] }>('/api/admin/codes'),
-        adminFetch<HealthPayload>('/api/admin/health'),
-        adminFetch<{ settings: SettingsPayload }>('/api/admin/settings'),
-      ]);
-      setStats(devRes.stats);
-      setDevices(devRes.devices || []);
-      setBlocked(devRes.blocked || []);
-      setLogs(devRes.logs || []);
-      setCodes(codeRes.codes || []);
-      setHealth(healthRes);
-      if (setRes.settings) {
-        setSettings(setRes.settings);
-        setAllowlistDraft((setRes.settings.allowlistedIps || []).join(', '));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach Cloudflare Worker Admin API.');
-    } finally {
-      setLoading(false);
-    }
+  // Real-time bi-directional Firestore listeners shared with Android APK Admin Panel
+  useEffect(() => {
+    const unsubCodes = subscribeActivationCodes(
+      (rows) => setCodes(rows),
+      (err) => setError(err.message),
+    );
+    const unsubBans = subscribeBannedClients(
+      (rows) => setBans(rows),
+      (err) => setError(err.message),
+    );
+    const unsubAlerts = subscribeTamperAlerts(
+      (rows) => setAlerts(rows),
+      (err) => setError(err.message),
+    );
+    return () => {
+      unsubCodes();
+      unsubBans();
+      unsubAlerts();
+    };
   }, []);
 
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+  const toggleCreatePlatform = (p: ActivationPlatform) => {
+    setPlatforms((prev) => {
+      if (prev.includes(p)) {
+        return prev.length > 1 ? prev.filter((x) => x !== p) : prev;
+      }
+      return [...prev, p];
+    });
+  };
 
-  const handleGenerateCodes = async () => {
+  const handleCreateCode = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
     try {
-      const res = await adminFetch<{ created: CodeRow[]; count: number }>('/api/admin/codes', {
-        method: 'POST',
-        body: JSON.stringify({
-          label: codeLabel,
-          count: codeCount,
-          maxDevices: codeMaxDevices,
-          durationDays: codeDurationDays,
-          allowedPlatforms: codePlatforms,
-        }),
+      const created = await createFirestoreActivationCode({
+        label,
+        maxDevices,
+        durationDays,
+        customPrefixOrCode: prefix,
+        allowedPlatforms: platforms,
+        startExpiryImmediately: startImmediately,
       });
-      notify(`Generated ${res.count} activation code(s).`);
-      await loadAll();
+      await navigator.clipboard?.writeText(created.code).catch(() => undefined);
+      notify(
+        `Created & copied ${created.code} (${created.allowedPlatforms.join('/').toUpperCase()}, ${created.maxDevices} dev, ${created.durationDays}d)`,
+      );
+      setLabel('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Code generation failed.');
+      setError(err instanceof Error ? err.message : 'Failed to create code.');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleDeleteCode = async (code: string) => {
+  const handleToggleCodePlatform = async (
+    rec: ActivationCodeRecord,
+    platform: ActivationPlatform,
+  ) => {
+    const exists = rec.allowedPlatforms.includes(platform);
+    const next = exists
+      ? rec.allowedPlatforms.filter((p) => p !== platform)
+      : [...rec.allowedPlatforms, platform];
+    if (next.length === 0) {
+      notify(`Keep at least one platform enabled on ${rec.code}.`);
+      return;
+    }
     try {
-      await adminFetch(`/api/admin/codes?code=${encodeURIComponent(code)}`, { method: 'DELETE' });
-      notify(`Deleted ${code}.`);
-      await loadAll();
+      await updateFirestoreActivationCodePlatforms(rec.code, next);
+      notify(`Updated ${rec.code} platforms: ${next.join(', ').toUpperCase()}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed.');
+      setError(err instanceof Error ? err.message : 'Platform update failed.');
     }
   };
 
-  const handleBlockAction = async (action: 'block' | 'unblock', entityKey: string, extra?: Partial<BlockedRow>) => {
+  const handleBlockFromAlert = async (alert: TamperAlertRecord) => {
     try {
-      await adminFetch('/api/admin/devices', {
-        method: 'POST',
-        body: JSON.stringify({
-          action,
-          entityKey,
-          ipAddress: extra?.ipAddress || '',
-          deviceName: extra?.deviceName || '',
-          reason: extra?.reason || (action === 'block' ? 'ADMIN_MANUAL_BLOCK' : ''),
-        }),
-      });
-      notify(action === 'block' ? `Blocked ${entityKey}.` : `Unblocked ${entityKey}.`);
-      await loadAll();
+      let blockedAny = false;
+      if (alert.deviceId) {
+        await banClientInFirebase({
+          banType: 'DEVICE',
+          targetValue: alert.deviceId,
+          reason: `Permanent block: ${alert.reason}`,
+          deviceInfo: alert.deviceInfo,
+        });
+        blockedAny = true;
+      }
+      if (alert.ipAddress && alert.ipAddress.toLowerCase() !== 'unknown') {
+        await banClientInFirebase({
+          banType: 'IP',
+          targetValue: alert.ipAddress,
+          reason: `Permanent IP block: ${alert.reason}`,
+          deviceInfo: alert.deviceInfo,
+        });
+        blockedAny = true;
+      }
+      if (blockedAny) {
+        onBanListChanged?.();
+        notify(`Permanently blocked device & IP (${alert.ipAddress}).`);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
+      setError(err instanceof Error ? err.message : 'Could not block client.');
     }
   };
 
-  const handleSaveSettings = async () => {
-    try {
-      const payload = {
-        ...settings,
-        allowlistedIps: allowlistDraft
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      };
-      const res = await adminFetch<{ settings: SettingsPayload }>('/api/admin/settings', {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      });
-      setSettings(res.settings);
-      if (res.settings.activeWorkerUrl) saveActiveWorkerUrlLocally(res.settings.activeWorkerUrl);
-      notify('Settings saved & synced to public app_config/endpoints.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save settings.');
-    }
-  };
-
-  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'overview', label: 'Overview', icon: <Activity size={13} /> },
-    { id: 'codes', label: 'Codes', icon: <KeyRound size={13} /> },
-    { id: 'devices', label: 'Users & Devices', icon: <Users size={13} /> },
-    { id: 'blocked', label: 'Blocked', icon: <Ban size={13} /> },
-    { id: 'health', label: 'System Health', icon: <ShieldAlert size={13} /> },
-    { id: 'settings', label: 'Settings', icon: <Settings size={13} /> },
-  ];
+  const activeCodesCount = codes.filter(
+    (c) => c.active && !isCodeExpired(c.expiresAtMs),
+  ).length;
+  const wrongAttemptsCount = alerts.filter(
+    (a) =>
+      a.reason.toUpperCase().includes('WRONG_ATTEMPT') ||
+      a.reason.toUpperCase().includes('LOCKED_2_STRIKES'),
+  ).length;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, color: '#f2f4ff' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        <strong style={{ fontSize: 15 }}>Cloudflare Security & Control Studio</strong>
-        <button type="button" className="icon-btn" onClick={() => void loadAll()} disabled={loading}>
-          <RefreshCw size={13} /> {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}
+      >
+        <strong style={{ fontSize: 14 }}>
+          Unified Live Admin Studio (APK ⇄ Web Firestore Sync)
+        </strong>
+        <span className="pill" style={{ fontSize: 11, color: '#34d399' }}>
+          ● Live
+        </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`icon-btn ${tab === t.id ? 'primary' : ''}`}
-            onClick={() => setTab(t.id)}
-            style={{ fontSize: 12 }}
+      {/* Summary counters */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 8,
+        }}
+      >
+        {[
+          ['Active Codes', activeCodesCount, '#22d3ee'],
+          ['Total Codes', codes.length, '#a5b4fc'],
+          ['Bad Attempts', wrongAttemptsCount, '#fbbf24'],
+          ['Blocked', bans.length, '#fb7185'],
+        ].map(([title, count, color]) => (
+          <div
+            key={String(title)}
+            style={{
+              padding: '8px 10px',
+              borderRadius: 10,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.09)',
+              textAlign: 'center',
+            }}
           >
-            {t.icon} {t.label}
-          </button>
+            <div style={{ fontSize: 16, fontWeight: 800, color: String(color) }}>
+              {count}
+            </div>
+            <div style={{ fontSize: 10, color: '#9aa2bf' }}>{title}</div>
+          </div>
         ))}
       </div>
 
+      {/* Sub-tabs */}
+      <div className="chip-row">
+        <button
+          type="button"
+          className={`chip ${tab === 'codes' ? 'selected' : ''}`}
+          onClick={() => setTab('codes')}
+        >
+          <KeyRound size={12} /> Codes ({codes.length})
+        </button>
+        <button
+          type="button"
+          className={`chip ${tab === 'blocked' ? 'selected' : ''}`}
+          onClick={() => setTab('blocked')}
+        >
+          <Ban size={12} /> Blocked ({bans.length})
+        </button>
+        <button
+          type="button"
+          className={`chip ${tab === 'alerts' ? 'selected' : ''}`}
+          onClick={() => setTab('alerts')}
+        >
+          <ShieldAlert size={12} /> Alerts ({alerts.length})
+        </button>
+      </div>
+
       {error && (
-        <div style={{ padding: 10, borderRadius: 8, background: 'rgba(255,80,110,0.16)', border: '1px solid rgba(255,80,110,0.45)', fontSize: 12 }}>
+        <div
+          style={{
+            padding: '8px 12px',
+            borderRadius: 10,
+            background: 'rgba(251,113,133,0.14)',
+            border: '1px solid rgba(251,113,133,0.35)',
+            color: '#fecdd3',
+            fontSize: 12,
+          }}
+        >
           {error}
         </div>
       )}
 
-      {tab === 'overview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {!settings.activeWorkerUrl && (
-            <div style={{ padding: 10, borderRadius: 8, background: 'rgba(251,191,36,0.14)', border: '1px solid rgba(251,191,36,0.45)', fontSize: 12, color: '#fde68a' }}>
-              <strong>Cloudflare Worker URL Required:</strong> Paste your live <code>*.workers.dev</code> URL in the <strong>Settings</strong> tab and click <strong>Save &amp; Publish Endpoints</strong>.
-            </div>
-          )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
-            {[
-              { label: 'Installed', val: stats.installed, color: '#6ee7ff' },
-              { label: 'Active', val: stats.active, color: '#4ade80' },
-              { label: 'Trying', val: stats.trying, color: '#fbbf24' },
-              { label: 'Blocked', val: stats.blocked, color: '#ff5c77' },
-            ].map((s) => (
-              <div key={s.label} style={{ padding: 10, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-                <div style={{ fontSize: 11, color: 'var(--muted)' }}>{s.label}</div>
-                <div style={{ fontSize: 22, fontWeight: 700, color: s.color }}>{s.val}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: 12, color: '#9aa2bf', fontWeight: 600 }}>Recent Security Audit Events</div>
-          <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {logs.slice(0, 20).map((l) => (
-              <div key={l.id} style={{ padding: 8, borderRadius: 8, background: '#10131e', fontSize: 11 }}>
-                <strong>{l.eventType}</strong> • {l.platform || 'web'} • {l.ipAddress || '—'} • {fmtTime(l.createdAtMs)}
-                <div style={{ color: '#9aa2bf' }}>{l.deviceName || 'Device'} — {l.reason}</div>
-              </div>
-            ))}
-            {logs.length === 0 && <div style={{ fontSize: 12, color: '#8f96b2' }}>No security events yet.</div>}
-          </div>
-        </div>
-      )}
-
+      {/* --- TAB 1: ACTIVATION CODES --- */}
       {tab === 'codes' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, background: '#121521', padding: 10, borderRadius: 10 }}>
-            <input value={codeLabel} onChange={(e) => setCodeLabel(e.target.value)} placeholder="Label" style={{ padding: 6 }} />
-            <input type="number" min={1} max={25} value={codeCount} onChange={(e) => setCodeCount(Number(e.target.value))} placeholder="Qty" style={{ padding: 6 }} />
-            <input type="number" min={1} max={50} value={codeMaxDevices} onChange={(e) => setCodeMaxDevices(Number(e.target.value))} placeholder="Max Devices" style={{ padding: 6 }} />
-            <input type="number" min={1} max={3650} value={codeDurationDays} onChange={(e) => setCodeDurationDays(Number(e.target.value))} placeholder="Days" style={{ padding: 6 }} />
-            <button type="button" className="icon-btn primary" onClick={() => void handleGenerateCodes()}>Generate</button>
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 12,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 700 }}>Create Activation Code</div>
+            <input
+              type="text"
+              value={label}
+              onChange={(e) => setLabel(e.target.value.slice(0, 100))}
+              placeholder="Customer / License label"
+              className="search-input"
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={maxDevices}
+                onChange={(e) => setMaxDevices(Math.max(1, Number(e.target.value) || 1))}
+                placeholder="Max Dev"
+                aria-label="Max Devices"
+                className="search-input"
+              />
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={durationDays}
+                onChange={(e) => setDurationDays(Math.max(1, Number(e.target.value) || 30))}
+                placeholder="Days"
+                aria-label="Valid Days"
+                className="search-input"
+              />
+              <input
+                type="text"
+                value={prefix}
+                onChange={(e) => setPrefix(e.target.value.toUpperCase().slice(0, 18))}
+                placeholder="Prefix"
+                aria-label="Code Prefix"
+                className="search-input"
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="card-meta">Allowed Platforms:</span>
+              {ALL_ACTIVATION_PLATFORMS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`chip ${platforms.includes(p) ? 'selected' : ''}`}
+                  onClick={() => toggleCreatePlatform(p)}
+                >
+                  {p.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={startImmediately}
+                onChange={(e) => setStartImmediately(e.target.checked)}
+              />
+              Start expiry countdown immediately
+            </label>
+            <button
+              type="button"
+              disabled={busy}
+              className="mini-btn play"
+              onClick={handleCreateCode}
+              style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
+            >
+              <Plus size={14} /> {busy ? 'Saving…' : 'Generate & Sync Code'}
+            </button>
           </div>
-          <div style={{ display: 'flex', gap: 8, fontSize: 11 }}>
-            {['web', 'exe', 'apk'].map((p) => (
-              <label key={p} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                <input
-                  type="checkbox"
-                  checked={codePlatforms.includes(p)}
-                  onChange={(e) =>
-                    setCodePlatforms((prev) =>
-                      e.target.checked ? [...new Set([...prev, p])] : prev.filter((x) => x !== p),
-                    )
-                  }
-                />
-                {p.toUpperCase()}
-              </label>
-            ))}
-          </div>
-          <div style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {codes.map((c) => (
-              <div key={c.code} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, borderRadius: 8, background: '#10131e', fontSize: 12 }}>
-                <div>
-                  <strong style={{ letterSpacing: 0.6 }}>{c.code}</strong> ({c.usedCount}/{c.maxDevices}) • {c.durationDays}d
-                  <div style={{ fontSize: 11, color: '#9aa2bf' }}>{c.label} • {(c.allowedPlatforms || []).join(', ')} • {c.lastNickname || c.lastDeviceName || 'Unused'}</div>
+
+          {codes.length === 0 ? (
+            <div className="card-meta">No activation codes yet.</div>
+          ) : (
+            codes.map((rec) => {
+              const expired = isCodeExpired(rec.expiresAtMs);
+              return (
+                <div
+                  key={rec.code}
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid rgba(255,255,255,0.09)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: 'ui-monospace, monospace',
+                          fontWeight: 800,
+                          color: rec.active && !expired ? '#22d3ee' : '#fb7185',
+                        }}
+                      >
+                        {rec.code}
+                      </div>
+                      <div className="card-meta">
+                        {rec.label || 'License'} • Devices: {rec.usedDeviceCount}/{rec.maxDevices} •{' '}
+                        {rec.durationDays}d • Exp: {expired ? 'EXPIRED' : fmtTime(rec.expiresAtMs)}
+                      </div>
+                      {rec.lastNickname && (
+                        <div className="card-meta" style={{ color: '#a5b4fc' }}>
+                          Last user: <strong>{rec.lastNickname}</strong>
+                          {rec.lastPlatform ? ` (${rec.lastPlatform.toUpperCase()})` : ''}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Copy ${rec.code}`}
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(rec.code);
+                          notify(`Copied ${rec.code}`);
+                        }}
+                      >
+                        <Copy size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`mini-btn ${rec.active ? 'play' : ''}`}
+                        onClick={() => {
+                          void updateFirestoreActivationCodeActive(rec.code, !rec.active)
+                            .then(() =>
+                              notify(`${rec.code} ${!rec.active ? 'enabled' : 'disabled'}.`),
+                            )
+                            .catch((e) => setError(e.message));
+                        }}
+                      >
+                        {rec.active ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Delete ${rec.code}`}
+                        onClick={() => {
+                          void deleteFirestoreActivationCode(rec.code)
+                            .then(() => notify(`Deleted ${rec.code}.`))
+                            .catch((e) => setError(e.message));
+                        }}
+                      >
+                        <Trash2 size={14} style={{ color: '#fb7185' }} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="chip-row">
+                    {ALL_ACTIVATION_PLATFORMS.map((p) => {
+                      const enabled = rec.allowedPlatforms.includes(p);
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`chip ${enabled ? 'selected' : ''}`}
+                          onClick={() => void handleToggleCodePlatform(rec, p)}
+                        >
+                          {p.toUpperCase()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {rec.deviceHashes.length > 0 && (
+                    <div className="chip-row">
+                      {rec.deviceHashes.map((hash, idx) => {
+                        const labelText = rec.deviceSummaries[idx]?.split('|')[0]?.trim() || hash.slice(0, 8);
+                        return (
+                          <button
+                            key={hash}
+                            type="button"
+                            className="mini-btn"
+                            onClick={() => {
+                              void revokeDeviceFromFirestoreCode(rec.code, hash)
+                                .then(() => notify(`Revoked device from ${rec.code}.`))
+                                .catch((e) => setError(e.message));
+                            }}
+                          >
+                            Revoke: {labelText.slice(0, 18)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <button type="button" className="icon-btn" onClick={() => void handleDeleteCode(c.code)} aria-label={`Delete ${c.code}`}>
-                  <Trash2 size={13} />
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* --- TAB 2: BLOCKED DEVICES & IPS --- */}
+      {tab === 'blocked' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {bans.length === 0 ? (
+            <div className="card-meta">No permanently blocked devices or IPs.</div>
+          ) : (
+            bans.map((ban) => (
+              <div
+                key={ban.banKey}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: 'rgba(251,113,133,0.08)',
+                  border: '1px solid rgba(251,113,133,0.28)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, color: '#fda4af', fontSize: 12 }}>
+                    [{ban.banType}] {ban.targetValue}
+                  </div>
+                  <div className="card-meta">
+                    {ban.reason || 'Blocked'} • {fmtTime(ban.createdAtMs)}
+                  </div>
+                  {ban.deviceInfo && <div className="card-meta">{ban.deviceInfo}</div>}
+                </div>
+                <button
+                  type="button"
+                  className="mini-btn play"
+                  onClick={() => {
+                    void unbanClientInFirebase(ban.banKey)
+                      .then(() => {
+                        onBanListChanged?.();
+                        notify(`Unblocked ${ban.banType}: ${ban.targetValue}`);
+                      })
+                      .catch((e) => setError(e.message));
+                  }}
+                >
+                  <CheckCircle2 size={12} /> Unblock
                 </button>
               </div>
-            ))}
-          </div>
+            ))
+          )}
         </div>
       )}
 
-      {tab === 'devices' && (
-        <div style={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {devices.filter((d) => d.entityType === 'DEVICE').map((d) => (
-            <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, borderRadius: 8, background: '#10131e', fontSize: 11, gap: 8 }}>
-              <div>
-                <strong>{d.nickname || d.deviceName || 'Device'}</strong> ({d.platform}) • {d.status}
-                <div style={{ color: '#9aa2bf' }}>
-                  IP: {d.ipAddress || '—'} • Wrong: {d.wrongAttempts || 0} • TTFF: {d.lastTtffMs || 0}ms • Rebuffers: {d.rebufferEvents || 0}
-                </div>
-                <div style={{ color: '#7c84a3' }}>Last seen: {fmtTime(d.lastSeenAtMs)}</div>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => void handleBlockAction('block', d.id, { ipAddress: d.ipAddress, deviceName: d.deviceName })}
+      {/* --- TAB 3: TAMPER & WRONG-CODE ALERTS --- */}
+      {tab === 'alerts' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {alerts.length === 0 ? (
+            <div className="card-meta">No alerts reported across APK or Web.</div>
+          ) : (
+            alerts.map((alert) => (
+              <div
+                key={alert.alertId}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: 'rgba(251,113,133,0.08)',
+                  border: '1px solid rgba(251,113,133,0.28)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
               >
-                <Ban size={12} /> Block
-              </button>
-            </div>
-          ))}
-          {devices.length === 0 && <div style={{ fontSize: 12, color: '#8f96b2' }}>No tracked devices yet.</div>}
-        </div>
-      )}
-
-      {tab === 'blocked' && (
-        <div style={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {blocked.map((b) => (
-            <div key={b.entityKey} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, borderRadius: 8, background: 'rgba(255,80,110,0.09)', border: '1px solid rgba(255,80,110,0.35)', fontSize: 11, gap: 8 }}>
-              <div>
-                <strong>{b.entityType}</strong> • {b.ipAddress || b.entityKey} • {b.reason}
-                <div style={{ color: '#b4bad4' }}>{b.deviceName || '—'} • Source: {b.source} • {fmtTime(b.blockedAtMs)}</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ color: '#fda4af', fontSize: 12 }}>
+                    {alert.reason} ({alert.platform.toUpperCase()})
+                  </strong>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Dismiss alert"
+                    onClick={() => {
+                      void deleteFirestoreTamperAlert(alert.alertId).catch((e) =>
+                        setError(e.message),
+                      );
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+                <div className="card-meta">
+                  IP: {alert.ipAddress} • Device: {alert.deviceId.slice(0, 18)} •{' '}
+                  {fmtTime(alert.reportedAtMs)}
+                </div>
+                {alert.detail && <div style={{ fontSize: 12 }}>{alert.detail}</div>}
+                <button
+                  type="button"
+                  className="mini-btn"
+                  style={{ color: '#fda4af', borderColor: 'rgba(251,113,133,0.4)' }}
+                  onClick={() => void handleBlockFromAlert(alert)}
+                >
+                  <Ban size={12} /> Block Device + IP Permanently
+                </button>
               </div>
-              <button type="button" className="icon-btn primary" onClick={() => void handleBlockAction('unblock', b.entityKey)}>
-                <CheckCircle2 size={12} /> Unblock
-              </button>
-            </div>
-          ))}
-          {blocked.length === 0 && <div style={{ fontSize: 12, color: '#8f96b2' }}>No blocked devices or IPs.</div>}
-        </div>
-      )}
-
-      {tab === 'health' && health && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-          <div style={{ padding: 10, borderRadius: 8, background: '#10131e' }}>
-            <strong>Worker:</strong> {health.worker?.status} • v{health.worker?.version} • Colo: {health.worker?.colo}
-          </div>
-          <div style={{ padding: 10, borderRadius: 8, background: '#10131e' }}>
-            <strong>Firestore Service Account:</strong> {health.firestore?.configured ? (health.firestore?.reachable ? 'Connected' : 'Error reaching DB') : 'Not configured (set FIREBASE_SERVICE_ACCOUNT_JSON)'}
-          </div>
-          <div style={{ padding: 10, borderRadius: 8, background: '#10131e' }}>
-            <strong>Session Token Signing (HMAC):</strong> {health.sessionSigning?.configured ? 'Configured' : 'Missing SESSION_HMAC_SECRET'}
-          </div>
-          <div style={{ padding: 10, borderRadius: 8, background: health.vpn?.apiKeyConfigured ? '#10131e' : 'rgba(251,191,36,0.14)', border: health.vpn?.apiKeyConfigured ? 'none' : '1px solid rgba(251,191,36,0.45)' }}>
-            <strong>VPN Detection ({health.vpn?.provider}):</strong> Layer-1 Active • Layer-2 {health.vpn?.layer2Active ? 'Active' : 'Missing VPN_API_KEY'}
-            {health.vpn?.warning && <div style={{ color: '#fcd34d', marginTop: 4 }}>{health.vpn.warning}</div>}
-          </div>
-          <div style={{ padding: 10, borderRadius: 8, background: '#10131e' }}>
-            <strong>Subtitle Translation:</strong> Primary={health.translation?.activePrimary} • Workers AI={String(health.translation?.workersAiBound)} • MyMemory=Ready
-          </div>
-          <div style={{ padding: 10, borderRadius: 8, background: '#10131e' }}>
-            <strong>Rec Cache & QoE:</strong> Hits={health.recommendations?.cacheHits || 0} / Miss={health.recommendations?.cacheMisses || 0} • Avg TTFF={health.qoe?.avgTtffMs || 0}ms • Rebuffers={health.qoe?.totalRebuffers || 0}
-          </div>
-        </div>
-      )}
-
-      {tab === 'settings' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            Active Cloudflare Worker URL (synced to Web / EXE / APK)
-            <input value={settings.activeWorkerUrl} onChange={(e) => setSettings({ ...settings, activeWorkerUrl: e.target.value })} placeholder="Worker URL" style={{ padding: 7 }} />
-          </label>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              Max Wrong Codes Before Block
-              <input type="number" min={1} max={5} value={settings.maxWrongAttempts} onChange={(e) => setSettings({ ...settings, maxWrongAttempts: Number(e.target.value) })} style={{ padding: 7 }} />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              VPN API Fail Policy
-              <select value={settings.vpnFailPolicy} onChange={(e) => setSettings({ ...settings, vpnFailPolicy: e.target.value === 'closed' ? 'closed' : 'open' })} style={{ padding: 7 }}>
-                <option value="open">Fail Open (recommended)</option>
-                <option value="closed">Fail Closed (strict)</option>
-              </select>
-            </label>
-          </div>
-          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input type="checkbox" checked={settings.vpnAutoBlock} onChange={(e) => setSettings({ ...settings, vpnAutoBlock: e.target.checked })} />
-            Block access while VPN / Proxy / Tor is on and alert Admin (non-permanent)
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            Admin IP Allowlist (comma-separated, never blocked by VPN guard)
-            <input value={allowlistDraft} onChange={(e) => setAllowlistDraft(e.target.value)} placeholder="Comma-separated IPs" style={{ padding: 7 }} />
-          </label>
-          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input type="checkbox" checked={settings.cutoverCompleted} onChange={(e) => setSettings({ ...settings, cutoverCompleted: e.target.checked })} />
-            Cloudflare Workers Production Ready
-          </label>
-          <button type="button" className="icon-btn primary" onClick={() => void handleSaveSettings()}>
-            Save & Publish Endpoints
-          </button>
+            ))
+          )}
         </div>
       )}
     </div>

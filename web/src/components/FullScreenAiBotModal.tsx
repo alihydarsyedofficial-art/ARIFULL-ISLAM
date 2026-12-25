@@ -634,10 +634,22 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             </React.Fragment>
           );
         }
+        let safeHref = '';
+        try {
+          const parsed = new URL(cleanUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            safeHref = parsed.href;
+          }
+        } catch {
+          safeHref = '';
+        }
+        if (!safeHref) {
+          return <React.Fragment key={idx}>{part}</React.Fragment>;
+        }
         return (
           <React.Fragment key={idx}>
             <a
-              href={cleanUrl}
+              href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
               className="ai-inline-ext-link"

@@ -276,6 +276,13 @@ import {
   type MasterAdminSession,
   type WebClientBanStatus,
 } from './utils/firebaseAdmin';
+import { ActivationGateModal } from './components/ActivationGateModal';
+import {
+  checkWebStartupAccess,
+  observeWebActiveCodeStatus,
+  observeWebClientBanLive,
+  type ActivationAccessState,
+} from './utils/webActivation';
 import {
   DEFAULT_AI_CONFIG,
   DEFAULT_SAFETY,
@@ -2449,6 +2456,10 @@ export default function App() {
   ]);
   const [webBanStatus, setWebBanStatus] = useState<WebClientBanStatus | null>(null);
   const [banCheckVersion, setBanCheckVersion] = useState(0);
+  const [activationState, setActivationState] = useState<ActivationAccessState>({
+    status: 'checking',
+  });
+  const [activationCheckTick, setActivationCheckTick] = useState(0);
   const [showHiddenController, setShowHiddenController] = useState(false);
   const [controllerTab, setControllerTab] = useState<
     'health' | 'ai' | 'platforms' | 'backups' | 'brand' | 'features' | 'push' | 'access' | 'security'
@@ -5467,6 +5478,81 @@ export default function App() {
       setShowHiddenController(false);
     }
   }, [webBanStatus?.isBanned, stopBackgroundPlay]);
+
+  // Unified Firestore startup activation gate check (APK + Web parity)
+  useEffect(() => {
+    let active = true;
+    checkWebStartupAccess(apiBase)
+      .then((nextState) => {
+        if (!active) return;
+        setActivationState(nextState);
+        if (nextState.status === 'blocked') {
+          setWebBanStatus(nextState.ban);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setActivationState((prev) =>
+          prev.status === 'allowed'
+            ? prev
+            : {
+                status: 'requires_activation',
+                errorMessage: 'Could not verify activation right now. Please try again.',
+                deviceId: '',
+                ipAddress: 'unknown',
+                attemptsUsed: 0,
+                maxAttempts: 2,
+              },
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiBase, activationCheckTick]);
+
+  // Re-evaluate startup gate if verified Master Admin signs out
+  useEffect(() => {
+    if (
+      activationState.status === 'allowed' &&
+      activationState.reason === 'ADMIN_VERIFIED' &&
+      !adminSession?.emailVerified
+    ) {
+      setActivationCheckTick((v) => v + 1);
+    }
+  }, [activationState, adminSession?.emailVerified]);
+
+  // Real-time Firestore ban/unblock listener (mirrors Android observeCurrentClientBan)
+  useEffect(() => {
+    return observeWebClientBanLive(apiBase, (event) => {
+      if (event.isBanned && event.ban) {
+        stopBackgroundPlay();
+        setCurrentMedia(null);
+        setIsMiniPlayer(false);
+        setShowHiddenController(false);
+        setWebBanStatus(event.ban);
+        setActivationState({ status: 'blocked', ban: event.ban });
+      } else if (event.unblocked) {
+        setWebBanStatus(null);
+        setBanCheckVersion((v) => v + 1);
+        setActivationCheckTick((v) => v + 1);
+      }
+    });
+  }, [apiBase, stopBackgroundPlay]);
+
+  // Real-time Firestore active code listener (disabling/revoking/platform toggle in APK locks Web instantly)
+  const activeLicenseCode =
+    activationState.status === 'allowed' && activationState.reason !== 'ADMIN_VERIFIED'
+      ? activationState.code
+      : '';
+  useEffect(() => {
+    if (!activeLicenseCode) return;
+    return observeWebActiveCodeStatus(activeLicenseCode, (revokedState) => {
+      stopBackgroundPlay();
+      setCurrentMedia(null);
+      setIsMiniPlayer(false);
+      setActivationState(revokedState);
+    });
+  }, [activeLicenseCode, stopBackgroundPlay]);
 
   useEffect(() => {
     const audio = bgAudioRef.current;
@@ -8496,6 +8582,45 @@ export default function App() {
   }
 
   const activeLogoSrc = resolveActiveLogoSrc(adminConfig);
+
+  if (
+    activationState.status !== 'allowed' &&
+    !(showHiddenController && adminSession?.emailVerified)
+  ) {
+    return (
+      <ActivationGateModal
+        state={activationState}
+        adminConfig={adminConfig}
+        apiBase={apiBase}
+        onAccessGranted={(next) => {
+          setWebBanStatus(null);
+          setActivationState(next);
+          setStatusBanner(
+            next.reason === 'ADMIN_VERIFIED'
+              ? 'Master Admin verified.'
+              : `Activated with ${next.code}.`,
+          );
+        }}
+        onStateUpdate={(next) => {
+          setActivationState(next);
+          if (next.status === 'blocked') {
+            setWebBanStatus(next.ban);
+          }
+        }}
+        onRetryCheck={() => {
+          setActivationState({ status: 'checking' });
+          setActivationCheckTick((v) => v + 1);
+        }}
+        onAdminSignedIn={(session) => {
+          setAdminSession(session);
+          setControllerUnlocked(Boolean(session?.emailVerified));
+          setShowHiddenController(true);
+          setControllerTab('access');
+          setControllerStatus(`Verified Firebase Master Admin Google Sign-In (${session.email}).`);
+        }}
+      />
+    );
+  }
 
   if (webBanStatus?.isBanned && !showHiddenController) {
     return (

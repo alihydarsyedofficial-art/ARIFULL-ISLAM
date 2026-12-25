@@ -176,9 +176,26 @@ function isAllowedUpstreamMediaUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || '').trim());
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
-    if (/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      (host.includes(':') &&
+        (host.startsWith('::ffff:') ||
+          host.startsWith('fc') ||
+          host.startsWith('fd') ||
+          host.startsWith('fe80:')))
+    ) {
+      return false;
+    }
+    if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+      return false;
+    }
     return ALLOWED_MEDIA_HOST_SUFFIXES.some(
       (suffix) => host === suffix || host.endsWith(`.${suffix}`),
     );

@@ -761,6 +761,22 @@ private fun TrickA4ifTubeApp(
         }
     }
 
+    // Live instant code/platform/device sync: immediately locks APK if Admin disables, revokes, or removes APK access on Web.
+    val activeLicenseCode = (activationState as? ActivationAccessState.Allowed)
+        ?.takeIf { it.reason != "ADMIN_VERIFIED" }
+        ?.code
+        .orEmpty()
+    LaunchedEffect(activeLicenseCode, activationRepo, adminControllerRepo) {
+        if (activeLicenseCode.isBlank()) return@LaunchedEffect
+        activationRepo.observeActiveCodeStatus(activeLicenseCode, adminControllerRepo).collect { revokedState ->
+            if (revokedState != null) {
+                activationState = revokedState
+                viewModel.stopBackgroundPlay()
+                viewModel.closePlayer()
+            }
+        }
+    }
+
     LaunchedEffect(adminControllerRepo) {
         adminControllerRepo.observeControllerConfig().collect { remoteConfig ->
             controllerConfig = remoteConfig

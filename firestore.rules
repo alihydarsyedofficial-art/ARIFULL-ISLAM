@@ -109,8 +109,12 @@ service cloud.firestore {
              (!('updateChecker' in f) || f.updateChecker is bool);
     }
 
+    function isValidSha256Hex(val) {
+      return val is string && val.matches('^[0-9a-f]{64}$');
+    }
+
     function isValidOptionalUrl(val) {
-      return val is string && val.size() <= 512 && (val == '' || val.matches('^https://.*$'));
+      return val is string && val.size() <= 512 && (val == '' || val.matches('^https://[^\\s]+$'));
     }
 
     function isValidBackupWorkerUrls(urls) {
@@ -249,6 +253,20 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidAutoStrikeBanRecord(data, banKey) {
+      return data.banType is string && (
+               (data.banType == 'DEVICE' && banKey.matches('^dev_[0-9a-f]{48}$')) ||
+               (data.banType == 'IP' && banKey.matches('^ip_[0-9a-f]{48}$'))
+             ) &&
+             data.targetValue is string && data.targetValue.size() >= 1 && data.targetValue.size() <= 128 &&
+             data.active == true &&
+             data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 240 &&
+             data.reason.matches('^Permanent block after [0-9]+ wrong activation codes.*$') &&
+             (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 200)) &&
+             data.bannedByUid == 'AUTO_2_STRIKE' &&
+             data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
     match /users/{userId} {
       allow read, write: if false;
 
@@ -318,7 +336,8 @@ service cloud.firestore {
                           'accentColorHex', 'defaultPlaybackMode',
                           'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                         ]) &&
-                        isValidAppControllerConfig(incoming());
+                        isValidAppControllerConfig(incoming()) &&
+                        incoming().updatedAt == request.time;
       allow update: if isMasterAdmin() &&
                        configId == 'config' &&
                        incoming().keys().hasAll([
@@ -338,7 +357,8 @@ service cloud.firestore {
                          'accentColorHex', 'defaultPlaybackMode',
                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
                        ]) &&
-                       isValidAppControllerConfig(incoming());
+                       isValidAppControllerConfig(incoming()) &&
+                       incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
@@ -399,17 +419,28 @@ service cloud.firestore {
     match /banList/{banKey} {
       // Point-get ONLY by deterministic hash key (ip_<hash> / dev_<hash>) so clients check their own startup ban status.
       allow get: if isValidId(banKey);
-      // Only verified Master Admin can list, create, update, or lift bans.
+      // Only verified Master Admin can list, update, or lift bans.
       allow list: if isMasterAdmin();
-      allow create, update: if isMasterAdmin() &&
-                               isValidId(banKey) &&
-                               incoming().keys().hasAll([
-                                 'banType', 'targetValue', 'active', 'reason', 'bannedByUid', 'createdAt'
-                               ]) &&
-                               incoming().keys().hasOnly([
-                                 'banType', 'targetValue', 'active', 'reason', 'email', 'deviceInfo', 'bannedByUid', 'createdAt'
-                               ]) &&
-                               isValidBanRecord(incoming());
+      allow create: if isValidId(banKey) &&
+                       incoming().keys().hasAll([
+                         'banType', 'targetValue', 'active', 'reason', 'bannedByUid', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'banType', 'targetValue', 'active', 'reason', 'email', 'deviceInfo', 'bannedByUid', 'createdAt'
+                       ]) &&
+                       (
+                         (isMasterAdmin() && isValidBanRecord(incoming())) ||
+                         (!exists(/databases/$(database)/documents/banList/$(banKey)) && isValidAutoStrikeBanRecord(incoming(), banKey))
+                       );
+      allow update: if isMasterAdmin() &&
+                       isValidId(banKey) &&
+                       incoming().keys().hasAll([
+                         'banType', 'targetValue', 'active', 'reason', 'bannedByUid', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'banType', 'targetValue', 'active', 'reason', 'email', 'deviceInfo', 'bannedByUid', 'createdAt'
+                       ]) &&
+                       isValidBanRecord(incoming());
       allow delete: if isMasterAdmin() && isValidId(banKey);
     }
 
@@ -527,11 +558,12 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['communityFakeReports', 'communityFlagged', 'updatedAt']) &&
                            existsAfter(/databases/$(database)/documents/communityFakeReports/$(videoId + '_' + request.auth.uid))
                          ) ||
-                         // Action 3: Fresh forensic audit update (preserves community counters)
+                         // Action 3: Fresh forensic audit update (preserves community counters and prevents unflagging fake/flagged verdicts)
                          (
                            incoming().submittedByUid == request.auth.uid &&
                            incoming().communityFakeReports == existing().communityFakeReports &&
                            incoming().communityFlagged == existing().communityFlagged &&
+                           ((existing().verdict != 'NON_VERIFIED_FAKE' && !existing().communityFlagged) || incoming().verdict == 'NON_VERIFIED_FAKE') &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'uploadedTitle', 'channelName', 'channelKey',
                              'verdict', 'confidence', 'suggestedRealTitle', 'fakeTitleDetected',
@@ -570,22 +602,30 @@ service cloud.firestore {
                        (
                          // Action 1: Master Admin moderation override
                          isMasterAdmin() ||
-                         // Action 2: Community report escalation (+1 report)
+                         // Action 2: Community report escalation (+1 report, monotonic status escalation only)
                          (
                            incoming().updatedByUid == request.auth.uid &&
                            incoming().communityReportCount == existing().communityReportCount + 1 &&
                            incoming().fakeVideoCount == existing().fakeVideoCount &&
                            incoming().verifiedVideoCount == existing().verifiedVideoCount &&
+                           (
+                             incoming().status == existing().status ||
+                             (incoming().communityReportCount >= 3 && incoming().status == 'SUSPICIOUS' && existing().status != 'FAKE_UPLOADER_CHANNEL') ||
+                             (incoming().communityReportCount >= 6 && incoming().status == 'FAKE_UPLOADER_CHANNEL')
+                           ) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'communityReportCount', 'status', 'reason', 'updatedByUid', 'updatedAt'
                            ])
                          ) ||
-                         // Action 3: Forensic audit count merge (monotonic counters)
+                         // Action 3: Forensic audit count merge (bounded monotonic counters; cannot clear FAKE_UPLOADER_CHANNEL)
                          (
                            incoming().updatedByUid == request.auth.uid &&
                            incoming().fakeVideoCount >= existing().fakeVideoCount &&
+                           incoming().fakeVideoCount <= existing().fakeVideoCount + 1 &&
                            incoming().verifiedVideoCount >= existing().verifiedVideoCount &&
+                           incoming().verifiedVideoCount <= existing().verifiedVideoCount + 1 &&
                            incoming().communityReportCount == existing().communityReportCount &&
+                           (existing().status != 'FAKE_UPLOADER_CHANNEL' || incoming().status == 'FAKE_UPLOADER_CHANNEL') &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'channelName', 'channelId', 'status',
                              'fakeVideoCount', 'verifiedVideoCount',
@@ -627,6 +667,13 @@ service cloud.firestore {
       return id is string && id.size() >= 6 && id.size() <= 40 && id.matches('^[A-Z0-9\\-]+$');
     }
 
+    function isValidAllowedPlatforms(platforms) {
+      return platforms is list &&
+             platforms.size() >= 1 &&
+             platforms.size() <= 3 &&
+             platforms.hasOnly(['apk', 'web', 'exe']);
+    }
+
     function isValidActivationCode(data) {
       return isValidActivationCodeId(data.code) &&
              data.label is string && data.label.size() <= 120 &&
@@ -635,6 +682,8 @@ service cloud.firestore {
              data.usedDeviceCount is int && data.usedDeviceCount >= 0 && data.usedDeviceCount <= data.maxDevices &&
              data.deviceHashes is list && data.deviceHashes.size() <= data.maxDevices &&
              data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650 &&
+             (!('allowedPlatforms' in data) || isValidAllowedPlatforms(data.allowedPlatforms)) &&
+             (!('lastPlatform' in data) || (data.lastPlatform is string && data.lastPlatform in ['apk', 'web', 'exe'])) &&
              (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
              (!('lastDeviceInfo' in data) || (data.lastDeviceInfo is string && data.lastDeviceInfo.size() <= 200)) &&
              (!('lastIpHash' in data) || (data.lastIpHash is string && data.lastIpHash.size() <= 64)) &&
@@ -646,20 +695,33 @@ service cloud.firestore {
 
     function isValidTamperAlert(data) {
       return data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
-             data.deviceHash is string && data.deviceHash.size() >= 16 && data.deviceHash.size() <= 64 &&
+             isValidSha256Hex(data.deviceHash) &&
              data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 64 &&
-             data.ipHash is string && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+             isValidSha256Hex(data.ipHash) &&
              data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240 &&
              data.deviceInfo is string && data.deviceInfo.size() <= 200 &&
              data.platform is string && (data.platform == 'android' || data.platform == 'web') &&
              data.appVersion is string && data.appVersion.size() <= 32 &&
-             data.reportedAt is timestamp && data.reportedAt <= request.time;
+             data.reportedAt is timestamp && data.reportedAt == request.time;
+    }
+
+    function isValidClientExpiryUpdate(existingData, incomingData) {
+      return (
+               existingData.get('expiresAtMs', 0) > 0 &&
+               incomingData.expiresAtMs == existingData.expiresAtMs
+             ) || (
+               existingData.get('expiresAtMs', 0) == 0 &&
+               incomingData.expiresAtMs is int &&
+               incomingData.expiresAtMs >= request.time.toMillis() + existingData.durationDays * 86400000 - 300000 &&
+               incomingData.expiresAtMs <= request.time.toMillis() + existingData.durationDays * 86400000 + 300000
+             );
     }
 
     match /activationCodes/{codeId} {
-      // Strictly Master Admin only — regular/unauthenticated clients cannot read, probe, list, modify, or delete codes directly.
-      // All user activation requests must go through the rate-limited Cloudflare Worker POST /api/auth/activate endpoint.
-      allow get, list, delete: if isMasterAdmin() && (codeId.size() >= 1);
+      // Zero listing/scraping: only verified Master Admin can list, create, delete, or change permissions.
+      // Clients can point-get ONLY the exact normalized code they enter and atomically bind their own device slot.
+      allow get: if isMasterAdmin() || isValidActivationCodeId(codeId);
+      allow list, delete: if isMasterAdmin();
       allow create: if isMasterAdmin() &&
                        isValidActivationCodeId(codeId) &&
                        incoming().code == codeId &&
@@ -670,16 +732,48 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'code', 'label', 'active', 'maxDevices', 'usedDeviceCount',
-                         'deviceHashes', 'deviceSummaries', 'durationDays', 'expiresAtMs',
-                         'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'createdByUid', 'createdAt', 'updatedAt'
+                         'deviceHashes', 'deviceSummaries', 'allowedPlatforms', 'lastPlatform',
+                         'durationDays', 'expiresAtMs', 'lastDeviceInfo', 'lastIpHash',
+                         'lastNickname', 'createdByUid', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidActivationCode(incoming());
-      allow update: if isMasterAdmin() &&
-                       isValidActivationCodeId(codeId) &&
+      allow update: if isValidActivationCodeId(codeId) &&
                        isValidActivationCode(incoming()) &&
                        incoming().code == existing().code &&
                        incoming().createdByUid == existing().createdByUid &&
-                       incoming().createdAt == existing().createdAt;
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isMasterAdmin() ||
+                         (
+                           existing().active == true &&
+                           (!('expiresAtMs' in existing()) || existing().expiresAtMs == 0 || request.time.toMillis() <= existing().expiresAtMs) &&
+                           incoming().label == existing().label &&
+                           incoming().active == existing().active &&
+                           incoming().maxDevices == existing().maxDevices &&
+                           incoming().durationDays == existing().durationDays &&
+                           incoming().get('allowedPlatforms', []) == existing().get('allowedPlatforms', []) &&
+                           incoming().updatedAt == request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'deviceHashes', 'deviceSummaries', 'usedDeviceCount', 'expiresAtMs',
+                             'lastDeviceInfo', 'lastIpHash', 'lastNickname', 'lastPlatform', 'updatedAt'
+                           ]) &&
+                           (
+                             !('allowedPlatforms' in existing()) ||
+                             existing().allowedPlatforms.size() == 0 ||
+                             (('lastPlatform' in incoming()) && incoming().lastPlatform in existing().allowedPlatforms)
+                           ) &&
+                           isValidClientExpiryUpdate(existing(), incoming()) &&
+                           (!('lastIpHash' in incoming()) || incoming().lastIpHash == '' || isValidSha256Hex(incoming().lastIpHash)) &&
+                           (!('deviceSummaries' in incoming()) || (incoming().deviceSummaries is list && incoming().deviceSummaries.size() <= incoming().maxDevices)) &&
+                           (incoming().usedDeviceCount != existing().usedDeviceCount || incoming().get('deviceSummaries', []) == existing().get('deviceSummaries', [])) &&
+                           incoming().deviceHashes.size() == incoming().usedDeviceCount &&
+                           incoming().deviceHashes.size() >= existing().deviceHashes.size() &&
+                           (incoming().usedDeviceCount == existing().usedDeviceCount || incoming().usedDeviceCount == existing().usedDeviceCount + 1) &&
+                           incoming().deviceHashes.hasAll(existing().deviceHashes) &&
+                           (incoming().deviceHashes.size() == 0 || isValidSha256Hex(incoming().deviceHashes[incoming().deviceHashes.size() - 1])) &&
+                           (incoming().usedDeviceCount == existing().usedDeviceCount || !(incoming().deviceHashes[incoming().deviceHashes.size() - 1] in existing().deviceHashes))
+                         )
+                       );
     }
 
     match /tamperAlerts/{alertId} {
@@ -718,8 +812,11 @@ service cloud.firestore {
       allow get: if isValidId(feedbackId);
       allow list: if isMasterAdmin();
       allow create: if isValidId(feedbackId) &&
+                       feedbackId.size() >= 16 &&
                        incoming().status == 'OPEN' &&
                        incoming().adminReply == '' &&
+                       isValidSha256Hex(incoming().deviceHash) &&
+                       incoming().createdAt == request.time &&
                        incoming().keys().hasAll([
                          'deviceId', 'deviceHash', 'nickname', 'message',
                          'platform', 'appVersion', 'status', 'adminReply', 'createdAt'

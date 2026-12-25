@@ -6224,10 +6224,11 @@ private fun YouTubeWebPlayer(
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
-                settings.allowContentAccess = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
                 settings.setSupportMultipleWindows(false)
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.userAgentString = settings.userAgentString.replace("; wv", "")
                 runCatching {
                     val cm = CookieManager.getInstance()
@@ -6453,7 +6454,7 @@ private fun YouTubeWebPlayer(
                                 if (isWebViewDestroyed.get()) return@post
                                 val wv = webViewHolder.value
                                 // Stage C: Automatic Clean Mobile Watch Fallback (bypasses owner embed Error 101/150/152/153 with zero login!)
-                                if (wv != null && safeVideoId.isNotEmpty() && isWatchFallbackMode.compareAndSet(false, true)) {
+                                if (wv != null && Regex("^[a-zA-Z0-9_-]{11}$").matches(safeVideoId) && isWatchFallbackMode.compareAndSet(false, true)) {
                                     val tParam = if (startPositionSec > 0) "&t=${startPositionSec}s" else ""
                                     runCatching {
                                         wv.loadUrl("https://m.youtube.com/watch?v=$safeVideoId&app=m$tParam")
@@ -6780,7 +6781,7 @@ private fun buildAdShieldedYouTubeHtml(
     startPositionSec: Int = 0,
     videoFillCrop: Boolean = false
 ): String {
-    val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+    val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(11)
     val startParam = if (startPositionSec > 0) "&start=$startPositionSec" else ""
     val encodedOrigin = "https%3A%2F%2Fwww.youtube.com"
     val bodyClassAttr = if (videoFillCrop) " class=\"fill-crop\"" else ""
@@ -7025,7 +7026,14 @@ private fun buildAdShieldedYouTubeHtml(
                         } catch (err) {}
                         var hostDiv = document.getElementById('tricka4if-yt-iframe-host');
                         if (hostDiv) {
-                          hostDiv.innerHTML = '<iframe id="yt-embed-frame" src="https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+                          var fallbackFrame = document.createElement('iframe');
+                          fallbackFrame.id = 'yt-embed-frame';
+                          fallbackFrame.setAttribute('src', 'https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3$startParam&origin=$encodedOrigin&widget_referrer=$encodedOrigin');
+                          fallbackFrame.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share');
+                          fallbackFrame.setAttribute('allowfullscreen', '');
+                          fallbackFrame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+                          hostDiv.textContent = '';
+                          hostDiv.appendChild(fallbackFrame);
                           bindPlayer('yt-embed-frame', 'https://www.youtube-nocookie.com');
                           return;
                         }

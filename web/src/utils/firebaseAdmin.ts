@@ -1186,8 +1186,26 @@ export async function banClientInFirebase(params: {
 }
 
 export async function unbanClientInFirebase(banKey: string): Promise<void> {
-  const { db } = getFirebaseClients();
-  await deleteDoc(doc(db, 'banList', banKey));
+  const { auth, db } = getFirebaseClients();
+  const uid = auth.currentUser?.uid || '';
+  const primaryRef = doc(db, 'banList', banKey);
+  const existing = await getDoc(primaryRef).catch(() => null);
+  if (existing && existing.exists() && uid) {
+    const d = existing.data() || {};
+    const payload: Record<string, unknown> = {
+      banType: d.banType === 'DEVICE' || d.banType === 'IP' ? d.banType : 'DEVICE',
+      targetValue: typeof d.targetValue === 'string' && d.targetValue.trim() ? d.targetValue.trim().slice(0, 128) : banKey,
+      active: false,
+      reason: 'Unblocked by Admin',
+      bannedByUid: uid,
+      createdAt: serverTimestamp(),
+    };
+    if (typeof d.email === 'string' && d.email.trim()) payload.email = d.email.trim().slice(0, 160);
+    if (typeof d.deviceInfo === 'string' && d.deviceInfo.trim()) payload.deviceInfo = d.deviceInfo.trim().slice(0, 200);
+    await setDoc(primaryRef, payload);
+  } else {
+    await deleteDoc(primaryRef);
+  }
   await deleteDoc(doc(db, 'bannedClients', banKey)).catch(() => undefined);
 }
 

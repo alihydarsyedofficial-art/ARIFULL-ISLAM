@@ -6,8 +6,12 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="trick_activation_prefs.xml" />
+    <exclude domain="sharedpref" path="tricka4if_admin_prefs.xml" />
+    <exclude domain="sharedpref" path="tricka4if_admin_ctrl_cache.xml" />
+    <exclude domain="sharedpref" path="trick_feedback_prefs.xml" />
+    <exclude domain="sharedpref" path="tricka4if_community_fake_reports_v1.xml" />
+    <exclude domain="sharedpref" path="trick_a4if_user_ai_memory_v2.xml" />
+    <exclude domain="file" path="offline_media" />
+    <exclude domain="database" path="trick_a4if_tube_offline.db" />
 </full-backup-content>
