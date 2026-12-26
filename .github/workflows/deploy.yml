@@ -331,3 +331,41 @@ jobs:
               done
             fi
           fi
+  deploy-firestore-rules:
+    name: Deploy Firestore RLS Rules
+    needs: detect-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate firestore.rules syntax & RLS invariants
+        run: |
+          node -e "
+            const fs = require('fs');
+            const rules = fs.readFileSync('firestore.rules', 'utf8');
+            for (const token of ['allow read, write: if false;', 'function isOwner(userId)', 'function hasNoPrivilegeEscalationFields(data)', 'match /watchEvents/{eventId}', 'match /userSettings/{settingId}']) {
+              if (!rules.includes(token)) {
+                console.error('Missing required RLS guard:', token);
+                process.exit(1);
+              }
+            }
+            console.log('firestore.rules RLS invariants verified');
+          "
+
+      - name: Deploy Firestore Rules to Firebase
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "$FIREBASE_SERVICE_ACCOUNT" > /tmp/firebase-sa.json
+            export GOOGLE_APPLICATION_CREDENTIALS=/tmp/firebase-sa.json
+            npx --yes firebase-tools deploy --only firestore:rules --project ai-studio-applet-webapp-a0b41 --non-interactive
+            rm -f /tmp/firebase-sa.json
+          elif [ -n "$FIREBASE_TOKEN" ]; then
+            npx --yes firebase-tools deploy --only firestore:rules --project ai-studio-applet-webapp-a0b41 --token "$FIREBASE_TOKEN" --non-interactive
+          else
+            echo "Skipping remote Firestore rules deploy: neither FIREBASE_SERVICE_ACCOUNT nor FIREBASE_TOKEN secret is configured."
+          fi

@@ -45,7 +45,7 @@ data class ShieldFilterResult(
  */
 object ContentShieldFilter {
     private val trailerRegex = Regex(
-        "(?i)\\b(official\\s*trailer|final\\s*trailer|movie\\s*trailer|trailer|official\\s*teaser|teaser|concept\\s*trailer|fan\\s*made\\s*trailer|promo|sneak\\s*peek|first\\s*look|glimpse|curtain\\s*raiser|theatrical\\s*trailer|trailer\\s*reaction|teaser\\s*review|upcoming\\s*movie\\s*trailer|motion\\s*poster)\\b|ট্রেলার|টিজার|প্রোমো|ফার্স্ট\\s*লুক|অফিশিয়াল\\s*ট্রেলার|ট্রেইলার|ट्रेलर|टीज़र|टीजर|प्रोमो|फ़र्स्ट\\s*लुक|ٹریلر|ٹیزر"
+        "(?i)\\b(official\\s*trailer|final\\s*trailer|movie\\s*trailer|trailer|official\\s*teaser|teaser|concept\\s*trailer|fan\\s*made\\s*trailer|sneak\\s*peek|official\\s*promo|curtain\\s*raiser|theatrical\\s*trailer|trailer\\s*reaction|teaser\\s*review|upcoming\\s*movie\\s*trailer|motion\\s*poster)\\b|ট্রেলার|টিজার|প্রোমো|ফার্স্ট\\s*লুক|অফিশিয়াল\\s*ট্রেলার|ট্রেইলার|ट्रेलर|टीज़र|टीजर|प्रोमो|फ़र्स्ट\\s*लुक|ٹریلر|ٹیزر"
     )
 
     private val roastRegex = Regex(
@@ -167,6 +167,29 @@ object ContentShieldFilter {
                 ShieldBlockCategory.TRAILER -> trailer++
                 ShieldBlockCategory.ROAST -> roast++
                 ShieldBlockCategory.EXPLAIN_RECAP, ShieldBlockCategory.CLICKBAIT_HOOK -> explain++
+            }
+        }
+
+        if (allowed.isEmpty() && items.isNotEmpty()) {
+            val nonFakeOnly = safety.copy(
+                blockTrailers = false,
+                blockRoasting = false,
+                blockExplainClickbait = false
+            )
+            val nonFakeFallback = items.filter { item ->
+                evaluateItem(item, nonFakeOnly, verdictLookup(item.id), activeZoneId) == ShieldBlockCategory.SAFE
+            }
+            if (nonFakeFallback.isNotEmpty()) {
+                return ShieldFilterResult(
+                    allowed = nonFakeFallback,
+                    stats = ShieldFilterStats(
+                        totalBlocked = items.size - nonFakeFallback.size,
+                        fakeBlocked = fake,
+                        trailerBlocked = 0,
+                        roastBlocked = 0,
+                        explainBlocked = 0
+                    )
+                )
             }
         }
 

@@ -225,6 +225,7 @@ type YtInstance = {
   setPlaybackRate?: (rate: number) => void;
   setPlaybackQuality?: (suggestedQuality: string) => void;
   setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
+  getVolume?: () => number;
   setVolume?: (vol: number) => void;
   mute?: () => void;
   unMute?: () => void;

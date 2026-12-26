@@ -3,7 +3,7 @@ import type { AppUpdateManifest } from '../types';
 export const CURRENT_APP_VERSION = '2.6.0';
 export const CURRENT_VERSION_CODE = 26;
 
-export const DEFAULT_PUBLIC_API_BASE = '';
+export const DEFAULT_PUBLIC_API_BASE: string = '';
 export const DEFAULT_GITHUB_MANIFEST_URL =
   'https://raw.githubusercontent.com/alihydarsyedofficial-art/TRICK-A4IF/main/version-manifest.json';
 export const DEFAULT_GITHUB_RELEASES_API_URL =

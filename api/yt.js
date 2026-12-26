@@ -9106,19 +9106,42 @@ function isGenuineShortApiItem(item) {
 
 function filterFeedItemsWithExclude(items, excludeSet, options = {}) {
   const seen = new Set();
+  const seenFallback = new Set();
   const out = [];
+  const relaxedFallback = [];
   const list = Array.isArray(items) ? items : [];
+  const allowLive = Boolean(options.allowLive);
+  let liveCount = 0;
   for (const item of list) {
     const id = String(item?.id || '').trim();
-    if (!id || seen.has(id)) continue;
-    if (excludeSet && excludeSet.has(id)) continue;
+    if (!id) continue;
     if (isSpamOrGibberishTitle(item?.title)) continue;
-    seen.add(id);
-    if (options.enforceGenuineShorts && item.isShort && !isGenuineShortApiItem(item)) {
-      out.push({ ...item, isShort: false });
-    } else {
-      out.push(item);
+    const durationSec = Math.max(0, Number(item?.durationSec) || 0);
+    const durText = String(item?.durationText || '').trim().toUpperCase();
+    const isLiveStream = !item?.isShort && (durationSec === 0 || durText === 'LIVE');
+    if (!allowLive && isLiveStream) {
+      const isTrustedLive = Boolean(item?.isVerifiedChannel) && liveCount < 2;
+      if (!isTrustedLive) continue;
+      liveCount += 1;
     }
+    const baseItem = /^[A-Za-z0-9_-]{11}$/.test(id)
+      ? { ...item, thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` }
+      : item;
+    const normalized =
+      options.enforceGenuineShorts && baseItem.isShort && !isGenuineShortApiItem(baseItem)
+        ? { ...baseItem, isShort: false }
+        : baseItem;
+    if (!seenFallback.has(id)) {
+      seenFallback.add(id);
+      relaxedFallback.push(normalized);
+    }
+    if (seen.has(id)) continue;
+    if (excludeSet && excludeSet.has(id)) continue;
+    seen.add(id);
+    out.push(normalized);
+  }
+  if (out.length === 0 && relaxedFallback.length > 0 && options.allowZeroResultRelax !== false) {
+    return relaxedFallback;
   }
   return out;
 }

@@ -34,6 +34,9 @@ service cloud.firestore {
     }
 
     // Strict single-owner Master Admin authorization enforced 100% server-side.
+    // Client binaries (APK/Web/EXE) carry NO hardcoded admin email. Access requires:
+    //   1. Verified Firebase Auth email matching the server-only owner rule OR a console-managed /appAdmins/{uid} record (active == true).
+    //   2. Once /appController/config pins adminUid, the caller's Firebase UID must match exactly.
     function isServerApprovedAdminIdentity() {
       return hasVerifiedEmail() && (
         request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' ||
@@ -454,20 +457,20 @@ service cloud.firestore {
                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict', 'updatedAt'
                        ]) &&
-                       incoming().keys().hasOnly([
-                         'adminUid', 'adminEmail', 'allowedAdminEmails',
-                         'logoChangeLocked',
-                         'activeLogoId', 'welcomeMessage', 'promoTeamName',
-                         'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
-                         'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
-                         'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
-                         'customAnnouncementBody', 'customAnnouncementUrl',
-                         'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
-                         'accentColorHex', 'defaultPlaybackMode',
-                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
-                       ]) &&
-                       isValidAppControllerConfig(incoming()) &&
-                       incoming().updatedAt == request.time;
+                        incoming().keys().hasOnly([
+                          'adminUid', 'adminEmail', 'allowedAdminEmails',
+                          'logoChangeLocked',
+                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
+                          'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
+                          'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
+                          'customAnnouncementBody', 'customAnnouncementUrl',
+                          'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
+                          'accentColorHex', 'defaultPlaybackMode',
+                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
+                        ]) &&
+                        isValidAppControllerConfig(incoming()) &&
+                        incoming().updatedAt == request.time;
       allow update: if isMasterAdmin() &&
                        configId == 'config' &&
                        (incoming().adminUid == existing().adminUid || incoming().adminUid == request.auth.uid) &&

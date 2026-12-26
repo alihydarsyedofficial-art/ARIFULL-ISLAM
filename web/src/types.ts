@@ -90,6 +90,7 @@ export interface MediaItem {
   authorityScore?: number;
   authenticityScore?: number;
   possibleFakeMismatch?: boolean;
+  category?: string;
 }
 
 export interface OfflineMediaRecord {

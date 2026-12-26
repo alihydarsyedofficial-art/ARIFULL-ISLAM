@@ -98,6 +98,9 @@ export interface FirebaseAdminConfig {
   appDisplayName: string;
   promoTeamName: string;
   welcomeMessage: string;
+  supportEmail?: string;
+  supportWhatsapp?: string;
+  supportPhone?: string;
   showWelcomeBanner: boolean;
   apkDownloadUrl: string;
   exeDownloadUrl: string;

@@ -35,7 +35,7 @@ export const SHIELD_VERDICT_TTL_MS = 72 * 60 * 60 * 1000;
 const SHIELD_CACHE_KEY = 'tricka4if_content_shield_cache_v1';
 
 const TRAILER_RE =
-  /\b(official\s*trailer|final\s*trailer|movie\s*trailer|trailer|official\s*teaser|teaser|concept\s*trailer|fan\s*made\s*trailer|promo|sneak\s*peek|first\s*look|glimpse|curtain\s*raiser|theatrical\s*trailer|trailer\s*reaction|teaser\s*review|upcoming\s*movie\s*trailer|motion\s*poster)\b|ট্রেলার|টিজার|প্রোমো|ফার্স্ট\s*লুক|অফিশিয়াল\s*ট্রেলার|ট্রেইলার|ट्रेलर|टीज़र|टीजर|प्रोमो|फ़र्स्ट\s*लुक|ٹریلر|ٹیزر/i;
+  /\b(official\s*trailer|final\s*trailer|movie\s*trailer|trailer|official\s*teaser|teaser|concept\s*trailer|fan\s*made\s*trailer|sneak\s*peek|official\s*promo|curtain\s*raiser|theatrical\s*trailer|trailer\s*reaction|teaser\s*review|upcoming\s*movie\s*trailer|motion\s*poster)\b|ট্রেলার|টিজার|প্রোমো|ফার্স্ট\s*লুক|অফিশিয়াল\s*ট্রেলার|ট্রেইলার|ट्रेलर|टीज़र|टीजर|प्रोमो|फ़र्स्ट\s*लुक|ٹریلر|ٹیزر/i;
 
 const ROAST_RE =
   /\b(roast|roasting|roasted|savage\s*roast|roast\s*video|roaster|diss\s*track|troll\s*video|cringe\s*roast|funny\s*roast|exposed\s*roast|carryminati\s*style|reaction\s*roast|comedy\s*roast|tiktok\s*roast|reels\s*roast)\b|রোস্ট|রোস্টিং|রোস্ট\s*ভিডিও|রোস্টার|ট্রল\s*ভিডিও|কটাক্ষ|ফানি\s*রোস্ট|रोस्ट|रोस्टिंग|रोस्ट\s*वीडियो|रोस्टर|ट्रोल\s*वीडियो|روسٹ|روسٹنگ/i;
@@ -196,6 +196,29 @@ export function filterItemsWithContentShield(
       roastBlocked += 1;
     } else {
       explainBlocked += 1;
+    }
+  }
+
+  if (allowed.length === 0 && items.length > 0) {
+    const nonFakeFallback = items.filter((item) => {
+      const cat = evaluateContentShield(
+        item,
+        { ...safety, blockTrailers: false, blockRoasting: false, blockExplainClickbait: false },
+        activeZoneId,
+      );
+      return cat === 'SAFE';
+    });
+    if (nonFakeFallback.length > 0) {
+      return {
+        allowed: nonFakeFallback,
+        stats: {
+          totalBlocked: items.length - nonFakeFallback.length,
+          fakeBlocked,
+          trailerBlocked: 0,
+          roastBlocked: 0,
+          explainBlocked: 0,
+        },
+      };
     }
   }
 

@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
-  Zap,
   CheckCircle2,
   CheckSquare,
   Clock,
@@ -247,6 +246,7 @@ import type {
   SponsorSegment,
   StreamCandidate,
   WatchHistoryEntry,
+  DownloadQuality,
 } from './types';
 import {
   ACCENT_COLOR_PRESETS,
@@ -3308,13 +3308,29 @@ export default function App() {
       const res = await fetchApiWithEdgeFallback(`/api/yt?${params.toString()}`, {
         signal: controller.signal,
       });
-      const data = await res.json();
+      let data = await res.json();
       if (sessionId !== feedPaginationRef.current.sessionId) return;
-      const incoming = Array.isArray(data.items)
-        ? (data.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it))
+      let incoming = Array.isArray(data.items)
+        ? (data.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it?.id && (!it.thumbnailUrl || /proxy\.piped|invidious/i.test(it.thumbnailUrl)) ? { ...it, thumbnailUrl: `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg` } : it))
         : [];
+      if (incoming.length === 0 && params.has('exclude')) {
+        const retryParams = new URLSearchParams(params.toString());
+        retryParams.delete('exclude');
+        retryParams.set('seed', String(((refreshSeedVal + 7919) % 999983) || 1));
+        const retryRes = await fetchApiWithEdgeFallback(`/api/yt?${retryParams.toString()}`, {
+          signal: controller.signal,
+        });
+        if (retryRes.ok) {
+          const retryData = await retryRes.json();
+          if (sessionId !== feedPaginationRef.current.sessionId) return;
+          if (Array.isArray(retryData.items) && retryData.items.length > 0) {
+            data = retryData;
+            incoming = (retryData.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it));
+          }
+        }
+      }
       const seen = new Set<string>();
-      const strictlyScoped = incoming.filter((it) => {
+      let strictlyScoped = incoming.filter((it) => {
         if (!it?.id || seen.has(it.id)) return false;
         if (!matchesZoneCategory(it, effectiveZone.id, trimmedTopicLock, effectiveFilterSafety)) {
           return false;
@@ -3322,6 +3338,21 @@ export default function App() {
         seen.add(it.id);
         return true;
       });
+      if (
+        strictlyScoped.length === 0 &&
+        incoming.length > 0 &&
+        !isIslamicFlag &&
+        !isKidsSafeFlag &&
+        !trimmedTopicLock &&
+        (effectiveZone.id === 'explore' || effectiveZone.id === 'latest')
+      ) {
+        const relaxedSeen = new Set<string>();
+        strictlyScoped = incoming.filter((it) => {
+          if (!it?.id || relaxedSeen.has(it.id)) return false;
+          relaxedSeen.add(it.id);
+          return true;
+        });
+      }
 
       // Partition candidates into strictly unseen, cross-zone overlaps, and same-zone repeats so
       // switching zones or refreshing strongly favors genuinely unseen videos.

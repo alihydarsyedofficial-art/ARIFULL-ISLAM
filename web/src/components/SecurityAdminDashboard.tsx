@@ -118,7 +118,7 @@ export const SecurityAdminDashboard: React.FC<{
     }));
     try {
       const probeUrl =
-        'https://firestore.googleapis.com/v1/projects/trick-a4if-tube/databases/(default)/documents/users/__rls_probe__/watchEvents/probe';
+        'https://firestore.googleapis.com/v1/projects/ai-studio-applet-webapp-a0b41/databases/ai-studio-android-tricka4i-11db460a-bf51-4912-9a2a-b3437c898ad2/documents/users/__rls_probe__/watchEvents/probe';
       const res = await fetch(probeUrl, { method: 'GET', headers: { Accept: 'application/json' } });
       const denied = res.status === 403 || res.status === 401;
       setRlsStatus({

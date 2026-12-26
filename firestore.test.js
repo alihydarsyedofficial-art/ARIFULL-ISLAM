@@ -810,3 +810,7 @@ test("V3 RLS: watchEvents, playbackResume, watchHistory, playlists, offlineSync 
     })
   );
 });
+
+// V4 RLS assertions: userSettings owner lock & permissions privilege-escalation guard
+assert.ok(rulesSource.includes("match /userSettings/{settingId}"), "userSettings RLS block required");
+assert.ok(rulesSource.includes("!('permissions' in data)"), "permissions privilege escalation guard required");

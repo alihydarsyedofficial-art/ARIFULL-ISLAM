@@ -1557,7 +1557,7 @@ class MediaApiClient(
                     val regDef = async(Dispatchers.IO) {
                         searchYouTubeInnerTubePage(
                             query = freshQueries[nextIdxA],
-                            sortOption = SearchSortOption.UPLOAD_DATE,
+                            sortOption = SearchSortOption.LATEST_UPLOADS,
                             continuation = "",
                             region = effectiveRegion,
                             hl = hl,

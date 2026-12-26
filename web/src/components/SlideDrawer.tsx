@@ -137,6 +137,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   activeLicenseExpiresAtMs = 0,
   shieldBlockedCount = 0,
   onLogoutLicense,
+  batch5Slot,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('ZONES');
   const [pinDraft, setPinDraft] = useState('');

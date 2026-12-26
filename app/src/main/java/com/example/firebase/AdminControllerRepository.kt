@@ -766,7 +766,12 @@ class AdminControllerRepository(private val context: Context) {
     suspend fun signInAdmin(activity: Activity): Result<String> {
         return try {
             val webClientId = runCatching {
-                context.getString(R.string.default_web_client_id).trim()
+                val resId = context.resources.getIdentifier(
+                    "default_web_client_id",
+                    "string",
+                    context.packageName
+                )
+                if (resId != 0) context.getString(resId).trim() else ""
             }.getOrDefault("")
             require(webClientId.isNotBlank()) {
                 "Firebase Google Sign-In client ID is missing. Rebuild with valid google-services.json."

@@ -3669,3 +3669,53 @@ test('V3: CSS dense grid, 16:9 uniform thumbs, Shorts flex rail, and Admin live 
   assert.ok(dash.includes('data-testid="rls-live-status-card"'));
   assert.ok(dash.includes('runLiveRlsProbe'));
 });
+
+test('V4: Worker native InnerTube extractor parses videoRenderer & shortsLockupViewModel cleanly', async () => {
+  const { extractEdgeInnerTubeItems, filterEdgeFeedItems } = await import('../../cloudflare-worker/worker.js');
+  const mockPayload = {
+    contents: [
+      {
+        videoRenderer: {
+          videoId: 'dQw4w9WgXcQ',
+          title: { runs: [{ text: 'Bangla New Natok 2026 Full HD' }] },
+          ownerText: { runs: [{ text: 'Official Drama Channel' }] },
+          lengthText: { simpleText: '42:15' },
+          shortViewCountText: { simpleText: '1.2M views' },
+        },
+      },
+      {
+        shortsLockupViewModel: {
+          onTap: { innertubeCommand: { reelWatchEndpoint: { videoId: 'abcDEF12345' } } },
+          overlayMetadata: {
+            primaryText: { content: 'Viral Cricket Short #shorts' },
+            secondaryText: { content: '450K views' },
+          },
+        },
+      },
+    ],
+  };
+  const extracted = extractEdgeInnerTubeItems(mockPayload);
+  assert.equal(extracted.length, 2);
+  assert.equal(extracted[0].id, 'dQw4w9WgXcQ');
+  assert.equal(extracted[0].channel, 'Official Drama Channel');
+  assert.equal(extracted[0].durationSec, 2535);
+  assert.equal(extracted[1].id, 'abcDEF12345');
+  assert.equal(extracted[1].isShort, true);
+
+  // Zero-result exclude relaxation guardrail: if exclude covers all valid items, relax instead of returning []
+  const relaxed = filterEdgeFeedItems(extracted, 'dQw4w9WgXcQ,abcDEF12345', 42);
+  assert.equal(relaxed.length, 2, 'filterEdgeFeedItems must relax exclude when all valid items would be wiped');
+});
+
+test('V4: api/yt.js filterFeedItemsWithExclude relaxes exclude instead of emptying feed', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const { filterFeedItemsWithExclude } = req('../../api/yt.js');
+  const sample = [
+    { id: 'vid12345678', title: 'Clean Music Video Official', isShort: false, durationSec: 210 },
+    { id: 'vid87654321', title: 'Clean Tech Review 2026', isShort: false, durationSec: 600 },
+  ];
+  const allExcluded = new Set(['vid12345678', 'vid87654321']);
+  const res = filterFeedItemsWithExclude(sample, allExcluded);
+  assert.equal(res.length, 2, 'filterFeedItemsWithExclude must relax exclude when all clean items are excluded');
+});
