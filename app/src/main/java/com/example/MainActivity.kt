@@ -280,25 +280,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 0: Initialize dynamic endpoint resolver + Anti-Tamper Runtime Shield
-        com.example.config.EndpointsConfig.init(this)
-        AntiTamperGuard.enforceIntegrity(this)
+        // STEP 0: Initialize dynamic endpoint resolver + Anti-Tamper Runtime Shield (non-blocking)
+        runCatching { com.example.config.EndpointsConfig.init(this) }
+        runCatching { AntiTamperGuard.enforceIntegrity(this) }
         val integrityBase = BuildConfig.CLOUDFLARE_WORKER_URL.trim()
-            .ifBlank { com.example.config.EndpointsConfig.getActiveWorkerUrl(this) }
+            .ifBlank { runCatching { com.example.config.EndpointsConfig.getActiveWorkerUrl(this) }.getOrDefault("") }
         if (integrityBase.isNotBlank()) {
-            AntiTamperGuard.verifyIntegrityWithBackendAsync(this, integrityBase)
+            runCatching { AntiTamperGuard.verifyIntegrityWithBackendAsync(this, integrityBase) }
         }
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
-        configureAppCheck(this, intent)
-        consumeExternalIntent(intent)
+        runCatching { configureAppCheck(this, intent) }
+        runCatching { consumeExternalIntent(intent) }
 
         registerLifecycleReceivers()
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            )
+        }
         setContent {
             val tubeViewModel: TubeViewModel = viewModel()
             val cloudAiViewModel: CloudAiViewModel = viewModel()
@@ -400,7 +402,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AntiTamperGuard.enforceIntegrity(this)
+        runCatching { AntiTamperGuard.enforceIntegrity(this) }
     }
 
     override fun onDestroy() {

@@ -61,28 +61,44 @@ object AntiTamperGuard {
         "com.elderdrivers.riru.edxp.core.Main"
     )
 
+    @Volatile
+    private var cachedApkArtifactResult: Pair<String, Boolean>? = null
+
     private val SUSPICIOUS_MAP_TOKENS = arrayOf(
-        "frida",
         "frida-gadget",
         "frida-agent",
         "libfrida",
         "gum-js-loop",
-        "linjector",
-        "xposed",
-        "lsposed",
-        "edxposed",
+        "linjector.so",
         "libxposed",
+        "xposedbridge",
+        "liblsposed",
+        "libedxposed",
         "libsubstrate",
         "libsandhook",
         "libwhale",
         "libpine",
         "libepic",
-        "riru",
-        "zygisk",
         "libmtmanager",
         "mt_hook",
         "npmanager",
-        "apksignaturekiller"
+        "apksignaturekiller",
+        "libsignaturekiller"
+    )
+
+    private val HOOK_CLASS_INDICATORS = arrayOf(
+        "bin.mt",
+        "binmt",
+        "np.manager",
+        "npmanager",
+        "xposed",
+        "lsposed",
+        "edxposed",
+        "sandhook",
+        "signaturekiller",
+        "pmshook",
+        "luckypatch",
+        "chelpus"
     )
 
     private val FRIDA_DEFAULT_HEX_PORTS = arrayOf(":69A2", ":69A3") // 27042, 27043
@@ -124,43 +140,90 @@ object AntiTamperGuard {
         strictMode: Boolean = false,
         expectedCertSha256: String? = null
     ): IntegrityReport {
-        val certSha = readSigningCertSha256(context)
-        val hookInjected = hasInjectedHookClasses() ||
-            hasHookApplicationClass(context) ||
-            isPackageManagerHooked(context) ||
-            hasSignatureKillerApkArtifact(context)
-        val procAnomaly = hasSuspiciousProcMaps() || isFridaPortOpen()
-        val debugger = Debug.isDebuggerConnected() || Debug.waitingForDebugger() || isTracedByPtrace()
+        val certSha = runCatching { readSigningCertSha256(context) }.getOrDefault("")
+        val injectedClass = runCatching { hasInjectedHookClasses() }.getOrDefault(false)
+        val hookAppClass = runCatching { hasHookApplicationClass(context) }.getOrDefault(false)
+        val pmHooked = runCatching { isPackageManagerHooked(context) }.getOrDefault(false)
+        val sigKillerArtifact = runCatching { hasSignatureKillerApkArtifact(context) }.getOrDefault(false)
+        val hookInjected = injectedClass || hookAppClass || pmHooked || sigKillerArtifact
+        val mapInjection = runCatching { hasSuspiciousProcMaps() }.getOrDefault(false)
+        val fridaListening = runCatching { isFridaPortOpen() }.getOrDefault(false)
+        val procAnomaly = mapInjection || fridaListening
+        val debugger = runCatching {
+            Debug.isDebuggerConnected() || Debug.waitingForDebugger() || isTracedByPtrace()
+        }.getOrDefault(false)
+        val moddingEnvDetected = runCatching { hasInstalledModdingTools(context) }.getOrDefault(false)
 
         if (context.packageName != BuildConfig.APPLICATION_ID) {
             return IntegrityReport(
                 isCompromised = true,
                 reason = "PKG_CLONE_DETECTED",
                 certSha256 = certSha,
+                moddingDetected = moddingEnvDetected,
                 hookDetected = hookInjected,
                 procMapAnomaly = procAnomaly,
                 debuggerAttached = debugger
             )
         }
 
-        if (hasInjectedHookClasses() || hasHookApplicationClass(context)) {
-            return IntegrityReport(true, "HOOK_CLASS_INJECTED", certSha, hookDetected = true, procMapAnomaly = procAnomaly, debuggerAttached = debugger)
+        if (injectedClass || hookAppClass) {
+            return IntegrityReport(
+                true,
+                "HOOK_CLASS_INJECTED",
+                certSha,
+                moddingDetected = moddingEnvDetected,
+                hookDetected = true,
+                procMapAnomaly = procAnomaly,
+                debuggerAttached = debugger
+            )
         }
 
-        if (hasSignatureKillerApkArtifact(context)) {
-            return IntegrityReport(true, "SIGNATURE_KILLER_ARTIFACT", certSha, hookDetected = true, procMapAnomaly = procAnomaly, debuggerAttached = debugger)
+        if (sigKillerArtifact) {
+            return IntegrityReport(
+                true,
+                "SIGNATURE_KILLER_ARTIFACT",
+                certSha,
+                moddingDetected = moddingEnvDetected,
+                hookDetected = true,
+                procMapAnomaly = procAnomaly,
+                debuggerAttached = debugger
+            )
         }
 
-        if (isPackageManagerHooked(context)) {
-            return IntegrityReport(true, "PMS_PROXY_HOOKED", certSha, hookDetected = true, procMapAnomaly = procAnomaly, debuggerAttached = debugger)
+        if (pmHooked) {
+            return IntegrityReport(
+                true,
+                "PMS_PROXY_HOOKED",
+                certSha,
+                moddingDetected = moddingEnvDetected,
+                hookDetected = true,
+                procMapAnomaly = procAnomaly,
+                debuggerAttached = debugger
+            )
         }
 
-        if (hasSuspiciousProcMaps()) {
-            return IntegrityReport(true, "PROC_MAP_INJECTION", certSha, hookDetected = hookInjected, procMapAnomaly = true, debuggerAttached = debugger)
+        if (mapInjection) {
+            return IntegrityReport(
+                true,
+                "PROC_MAP_INJECTION",
+                certSha,
+                moddingDetected = moddingEnvDetected,
+                hookDetected = hookInjected,
+                procMapAnomaly = true,
+                debuggerAttached = debugger
+            )
         }
 
-        if (isFridaPortOpen()) {
-            return IntegrityReport(true, "FRIDA_PORT_DETECTED", certSha, hookDetected = hookInjected, procMapAnomaly = true, debuggerAttached = debugger)
+        if (fridaListening) {
+            return IntegrityReport(
+                true,
+                "FRIDA_PORT_DETECTED",
+                certSha,
+                moddingDetected = moddingEnvDetected,
+                hookDetected = hookInjected,
+                procMapAnomaly = true,
+                debuggerAttached = debugger
+            )
         }
 
         val enforceHardChecks = !BuildConfig.DEBUG || strictMode
@@ -168,27 +231,30 @@ object AntiTamperGuard {
             val isDebuggableFlag =
                 (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             if (!BuildConfig.DEBUG && isDebuggableFlag) {
-                return IntegrityReport(true, "RELEASE_DEBUGGABLE_TAMPER", certSha, debuggerAttached = true)
+                return IntegrityReport(true, "RELEASE_DEBUGGABLE_TAMPER", certSha, moddingDetected = moddingEnvDetected, debuggerAttached = true)
             }
 
             if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {
-                return IntegrityReport(true, "DEBUGGER_ATTACHED", certSha, debuggerAttached = true)
+                return IntegrityReport(true, "DEBUGGER_ATTACHED", certSha, moddingDetected = moddingEnvDetected, debuggerAttached = true)
             }
 
-            if (isTracedByPtrace()) {
-                return IntegrityReport(true, "PTRACE_TRACER_DETECTED", certSha, debuggerAttached = true)
-            }
-
-            if (certSha.isBlank()) {
-                return IntegrityReport(true, "MISSING_APK_SIGNATURE", certSha)
+            if (strictMode && isTracedByPtrace()) {
+                return IntegrityReport(true, "PTRACE_TRACER_DETECTED", certSha, moddingDetected = moddingEnvDetected, debuggerAttached = true)
             }
 
             val pinned = expectedCertSha256?.trim()?.lowercase().orEmpty()
-            if (pinned.length == 64 && certSha.lowercase() != pinned) {
-                return IntegrityReport(true, "SIGNATURE_MISMATCH", certSha)
+            if (pinned.length == 64) {
+                if (certSha.isBlank()) {
+                    return IntegrityReport(true, "MISSING_APK_SIGNATURE", certSha, moddingDetected = moddingEnvDetected)
+                }
+                if (certSha.lowercase() != pinned) {
+                    return IntegrityReport(true, "SIGNATURE_MISMATCH", certSha, moddingDetected = moddingEnvDetected)
+                }
             }
 
-            if (hasInstalledModdingTools(context)) {
+            // Only hard-stop for merely having utility/analysis apps installed when Admin explicitly enables strictMode.
+            // On regular devices, record moddingDetected for telemetry so clean phones never get silently closed.
+            if (strictMode && moddingEnvDetected) {
                 return IntegrityReport(true, "MODDING_TOOL_ENVIRONMENT", certSha, moddingDetected = true)
             }
         }
@@ -197,7 +263,7 @@ object AntiTamperGuard {
             isCompromised = false,
             reason = null,
             certSha256 = certSha,
-            moddingDetected = false,
+            moddingDetected = moddingEnvDetected,
             hookDetected = false,
             debuggerAttached = debugger,
             procMapAnomaly = false
@@ -209,17 +275,25 @@ object AntiTamperGuard {
         strictMode: Boolean = false,
         expectedCertSha256: String? = null
     ) {
-        val report =
-            inspect(activity, strictMode = strictMode, expectedCertSha256 = expectedCertSha256)
-        if (report.isCompromised) {
-            terminateTamperedProcess(activity, report.reason ?: "INTEGRITY_VIOLATION")
-        }
+        val appContext = activity.applicationContext ?: return
+        Thread {
+            val report = runCatching {
+                inspect(appContext, strictMode = strictMode, expectedCertSha256 = expectedCertSha256)
+            }.getOrNull() ?: return@Thread
+            if (report.isCompromised && (!BuildConfig.DEBUG || strictMode)) {
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        terminateTamperedProcess(activity, report.reason ?: "INTEGRITY_VIOLATION")
+                    }
+                }
+            }
+        }.start()
     }
 
     /**
-     * Sends non-blocking integrity telemetry to the backend AI-assisted verification endpoint
-     * (`/api/yt?action=integrity_verify`). Never blocks UI startup; if the backend returns
-     * `action == "CRASH_LOCK"` (only enforced for release or strict mode), terminates the session.
+     * Sends non-blocking integrity telemetry to the backend verification endpoint
+     * (`/api/yt?action=integrity_verify`). Runs inspection off the UI thread so cold
+     * startup never stalls or triggers ANR on budget phones.
      */
     fun verifyIntegrityWithBackendAsync(
         activity: Activity,
@@ -229,13 +303,18 @@ object AntiTamperGuard {
     ) {
         val cleanBase = apiBaseUrl.trim().trimEnd('/')
         if (!cleanBase.startsWith("https://")) return
-        val appContext = activity.applicationContext
-        val report = inspect(appContext, strictMode = strictMode, expectedCertSha256 = expectedCertSha256)
-        if (report.isCompromised && (!BuildConfig.DEBUG || strictMode)) {
-            terminateTamperedProcess(activity, report.reason ?: "INTEGRITY_VIOLATION")
-        }
+        val appContext = activity.applicationContext ?: return
         Thread {
             runCatching {
+                val report = inspect(appContext, strictMode = strictMode, expectedCertSha256 = expectedCertSha256)
+                if (report.isCompromised && (!BuildConfig.DEBUG || strictMode)) {
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            terminateTamperedProcess(activity, report.reason ?: "INTEGRITY_VIOLATION")
+                        }
+                    }
+                    return@runCatching
+                }
                 val payload = JSONObject().apply {
                     put("pkg", appContext.packageName)
                     put("certSha256", report.certSha256)
@@ -263,7 +342,9 @@ object AntiTamperGuard {
                     if (action == "CRASH_LOCK" && (!BuildConfig.DEBUG || strictMode)) {
                         val reason = json.optString("verdict", "BACKEND_INTEGRITY_BLOCK")
                         activity.runOnUiThread {
-                            terminateTamperedProcess(activity, reason)
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                terminateTamperedProcess(activity, reason)
+                            }
                         }
                     }
                 }
@@ -310,13 +391,13 @@ object AntiTamperGuard {
         for (frame in stack) {
             val cls = frame.className.lowercase()
             if (
-                cls.contains("xposed") ||
-                cls.contains("lsposed") ||
-                cls.contains("substrate") ||
-                cls.contains("binmt") ||
-                cls.contains("bin.mt") ||
-                cls.contains("np.manager") ||
-                cls.contains("sandhook")
+                cls.startsWith("de.robv.android.xposed.") ||
+                cls.startsWith("org.lsposed.") ||
+                cls.startsWith("com.saurik.substrate.") ||
+                cls.startsWith("cc.binmt.") ||
+                cls.startsWith("bin.mt.") ||
+                cls.startsWith("np.manager.") ||
+                cls.startsWith("com.swift.sandhook.")
             ) {
                 return true
             }
@@ -340,7 +421,11 @@ object AntiTamperGuard {
             val apkPath = context.applicationInfo.sourceDir ?: return false
             val file = File(apkPath)
             if (!file.exists() || !file.canRead()) return false
-            ZipFile(file).use { zip ->
+            val cacheKey = "$apkPath|${file.length()}|${file.lastModified()}"
+            cachedApkArtifactResult?.let { (key, value) ->
+                if (key == cacheKey) return value
+            }
+            val found = ZipFile(file).use { zip ->
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val name = entries.nextElement().name
@@ -350,26 +435,44 @@ object AntiTamperGuard {
                 }
                 false
             }
+            cachedApkArtifactResult = cacheKey to found
+            found
         }.getOrDefault(false)
     }
 
     private fun isPackageManagerHooked(context: Context): Boolean {
         return runCatching {
             val pm = context.packageManager
-            if (Proxy.isProxyClass(pm.javaClass)) return true
-            val pmClassName = pm.javaClass.name
-            if (
-                pmClassName.contains("Hook", ignoreCase = true) ||
-                pmClassName.contains("Proxy", ignoreCase = true)
-            ) {
+            val pmClassName = pm.javaClass.name.lowercase()
+            // Avoid false-positives on OEM ROM / Dual-App / Work-Profile wrappers whose class name merely includes "Proxy".
+            if (HOOK_CLASS_INDICATORS.any { token -> pmClassName.contains(token) }) {
                 return true
             }
-            val mPmField = runCatching { pm.javaClass.getDeclaredField("mPM") }.getOrNull()
-            if (mPmField != null) {
-                mPmField.isAccessible = true
-                val mPm = mPmField.get(pm)
-                if (mPm != null && Proxy.isProxyClass(mPm.javaClass)) {
+            if (Proxy.isProxyClass(pm.javaClass)) {
+                val handler = runCatching { Proxy.getInvocationHandler(pm) }.getOrNull()
+                val handlerName = handler?.javaClass?.name.orEmpty().lowercase()
+                if (HOOK_CLASS_INDICATORS.any { token -> handlerName.contains(token) }) {
                     return true
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                val mPmField = runCatching { pm.javaClass.getDeclaredField("mPM") }.getOrNull()
+                if (mPmField != null) {
+                    mPmField.isAccessible = true
+                    val mPm = mPmField.get(pm)
+                    if (mPm != null) {
+                        val innerName = mPm.javaClass.name.lowercase()
+                        if (HOOK_CLASS_INDICATORS.any { token -> innerName.contains(token) }) {
+                            return true
+                        }
+                        if (Proxy.isProxyClass(mPm.javaClass)) {
+                            val handler = runCatching { Proxy.getInvocationHandler(mPm) }.getOrNull()
+                            val handlerName = handler?.javaClass?.name.orEmpty().lowercase()
+                            if (HOOK_CLASS_INDICATORS.any { token -> handlerName.contains(token) }) {
+                                return true
+                            }
+                        }
+                    }
                 }
             }
             false
@@ -382,8 +485,10 @@ object AntiTamperGuard {
             if (!mapsFile.canRead()) return false
             mapsFile.useLines { lines ->
                 lines.any { rawLine ->
-                    val lower = rawLine.lowercase()
-                    SUSPICIOUS_MAP_TOKENS.any { token -> lower.contains(token) }
+                    val pathPart = rawLine.trim().substringAfterLast(' ', "").lowercase()
+                    if (pathPart.isEmpty() || !pathPart.contains('/')) return@any false
+                    val fileName = pathPart.substringAfterLast('/')
+                    SUSPICIOUS_MAP_TOKENS.any { token -> fileName.contains(token) }
                 }
             }
         }.getOrDefault(false)
@@ -396,9 +501,13 @@ object AntiTamperGuard {
                 val f = File(path)
                 if (!f.canRead()) return@runCatching false
                 f.useLines { lines ->
-                    lines.any { line ->
-                        val upper = line.uppercase()
-                        FRIDA_DEFAULT_HEX_PORTS.any { portHex -> upper.contains(portHex) }
+                    lines.drop(1).any { line ->
+                        val parts = line.trim().split(Regex("\\s+"))
+                        if (parts.size < 4) return@any false
+                        val localAddr = parts[1].uppercase()
+                        val state = parts[3].uppercase()
+                        // Check only LISTENING (0A) sockets bound to Frida default ports
+                        state == "0A" && FRIDA_DEFAULT_HEX_PORTS.any { portHex -> localAddr.endsWith(portHex) }
                     }
                 }
             }.getOrDefault(false)
@@ -451,20 +560,22 @@ object AntiTamperGuard {
         }
     }
 
-    private fun terminateTamperedProcess(activity: Activity, reason: String): Nothing {
-        runCatching {
-            com.example.firebase.ActivationRepository.reportTamperAlertSync(
-                context = activity.applicationContext,
-                reason = reason,
-                detail = "AntiTamperGuard halted compromised execution on ${Build.MODEL.orEmpty()}",
-                maxWaitMs = 1500L
-            )
-        }
-        runCatching { wipeSensitiveRuntimeState(activity.applicationContext) }
+    private fun terminateTamperedProcess(activity: Activity, reason: String) {
+        val appContext = activity.applicationContext
+        Thread {
+            runCatching {
+                com.example.firebase.ActivationRepository.reportTamperAlertSync(
+                    context = appContext,
+                    reason = reason,
+                    detail = "AntiTamperGuard halted compromised execution on ${Build.MODEL.orEmpty()}",
+                    maxWaitMs = 900L
+                )
+            }
+        }.start()
+        runCatching { wipeSensitiveRuntimeState(appContext) }
         runCatching { activity.finishAffinity() }
         runCatching { Process.killProcess(Process.myPid()) }
         runCatching { Runtime.getRuntime().halt(1) }
-        throw SecurityException("Integrity guard terminated session: $reason")
     }
 }
 

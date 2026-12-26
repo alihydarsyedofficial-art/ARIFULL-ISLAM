@@ -68,6 +68,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "trick_a4if_tube_offline.db"
                 )
                     .addMigrations(MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

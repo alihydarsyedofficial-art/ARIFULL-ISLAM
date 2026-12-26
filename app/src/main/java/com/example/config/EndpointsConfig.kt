@@ -21,15 +21,19 @@ object EndpointsConfig {
     private var cachedWorkerUrl: String = ""
 
     fun init(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        cachedWorkerUrl = sanitizeHttpsBase(prefs.getString(KEY_ACTIVE_WORKER_URL, "").orEmpty())
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            cachedWorkerUrl = sanitizeHttpsBase(prefs.getString(KEY_ACTIVE_WORKER_URL, "").orEmpty())
+        }
     }
 
     fun getActiveWorkerUrl(context: Context? = null): String {
         if (cachedWorkerUrl.isNotBlank()) return cachedWorkerUrl
         if (context != null) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            cachedWorkerUrl = sanitizeHttpsBase(prefs.getString(KEY_ACTIVE_WORKER_URL, "").orEmpty())
+            runCatching {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                cachedWorkerUrl = sanitizeHttpsBase(prefs.getString(KEY_ACTIVE_WORKER_URL, "").orEmpty())
+            }
         }
         return cachedWorkerUrl
     }
@@ -38,10 +42,12 @@ object EndpointsConfig {
         val safe = sanitizeHttpsBase(url)
         if (safe.isBlank()) return
         cachedWorkerUrl = safe
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_ACTIVE_WORKER_URL, safe)
-            .apply()
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ACTIVE_WORKER_URL, safe)
+                .apply()
+        }
     }
 
     fun resolveApiUrl(path: String, context: Context? = null): String {

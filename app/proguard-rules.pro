@@ -4,9 +4,8 @@
 
 -allowaccessmodification
 -repackageclasses 'a'
--overloadaggressively
 -renamesourcefileattribute SourceFile
--keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
 
 # Strip debug/info/verbose/warn/error android.util.Log calls in release builds
 -assumenosideeffects class android.util.Log {
@@ -18,10 +17,15 @@
     public static int e(...);
 }
 
-# Preserve Android entry points, services & viewmodels
+# Preserve Android entry points, services, widgets & viewmodels
 -keep public class com.example.MainActivity { *; }
 -keep public class com.example.service.BackgroundAudioService { *; }
+-keep public class com.example.widget.TubeQuickWidgetProvider { *; }
 -keep class com.example.viewmodel.** { *; }
+-keep class com.example.data.** { *; }
+-keep class com.example.config.** { *; }
+-keep class com.example.security.** { *; }
+-keep class com.example.util.** { *; }
 
 # Preserve Face Blur & Gender Detection Engine, enums, and tracked regions
 -keep class com.example.util.FaceGenderBlurEngine** { *; }
@@ -47,6 +51,15 @@
     public <init>(...);
 }
 
+# Preserve AndroidX Media3, DataStore, and Credential Manager / Google Sign-In
+-keep class androidx.media3.** { *; }
+-keep class androidx.datastore.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn androidx.media3.**
+-dontwarn androidx.datastore.**
+-dontwarn androidx.credentials.**
+
 # Preserve Kotlin Coroutines & reflection metadata used by Moshi / Retrofit / ML Kit
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
@@ -67,6 +80,8 @@
 -dontwarn com.google.mediapipe.**
 -dontwarn com.google.protobuf.**
 
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
