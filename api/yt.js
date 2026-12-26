@@ -7761,7 +7761,7 @@ async function handler(req, res) {
 
       return sendJson(res, 502, {
         ok: false,
-        error: `All free AI kernel routes are temporarily busy (${errors.slice(0, 3).join('; ')}). Retry in a few seconds or supply a free Gemini/Groq/OpenRouter key.`,
+        error: `All free AI kernel routes are temporarily busy (${errors.slice(0, 3).join('; ')}). Retry in a few seconds or supply a free AI API key.`,
         kernel: {
           mode: 'auto_rotating_kernel',
           rotationIndex: schedule.rotationIndex,
