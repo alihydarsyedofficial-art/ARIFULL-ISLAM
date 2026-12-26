@@ -82,6 +82,26 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
           "
 
+      - name: Ensure GitHub Releases exist before parallel builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+          RELEASE_TAG: ${{ steps.manifest.outputs.release_tag }}
+          RELEASE_TITLE: ${{ steps.manifest.outputs.release_title }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest \
+              --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
+              --notes "Automated production Android APK and Windows EXE builds (v${VERSION})." \
+              --target "$GITHUB_SHA" || true
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes "Production release ${RELEASE_TAG} - Android APK & Windows EXE installers." \
+              --target "$GITHUB_SHA" || true
+          fi
+
   build-and-release-apk:
     name: Build & Release Production Android APK
     needs: detect-version
@@ -180,17 +200,26 @@ jobs:
           cp "$APK_FILE" TRICK-A4IF-TUBE-Android.apk
           cp "$APK_FILE" "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
 
-          gh release view latest >/dev/null 2>&1 || gh release create latest \
-            --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
-            --notes "Automated production Android APK and Windows EXE builds (v${VERSION})." \
-            --target "$GITHUB_SHA" || true
-          gh release upload latest TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk" --clobber
+          upload_with_retry() {
+            local tag="$1"
+            shift
+            for attempt in 1 2 3 4; do
+              if gh release upload "$tag" "$@" --clobber; then
+                return 0
+              fi
+              echo "Upload failed for tag $tag (attempt $attempt/4), retrying in 5s..."
+              sleep 5
+              gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+                --title "$RELEASE_TITLE" \
+                --notes "Production release ${tag} - Android APK & Windows EXE installers." \
+                --target "$GITHUB_SHA" || true
+              sleep 2
+            done
+            return 1
+          }
 
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
-            --title "$RELEASE_TITLE" \
-            --notes "Production release ${RELEASE_TAG} — Android APK & Windows EXE installers." \
-            --target "$GITHUB_SHA" || true
-          gh release upload "$RELEASE_TAG" TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk" --clobber
+          upload_with_retry latest TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
+          upload_with_retry "$RELEASE_TAG" TRICK-A4IF-TUBE-Android.apk "TRICK-A4IF-TUBE-v${VERSION}-Android.apk"
 
   build-and-release-exe:
     name: Build & Release Windows EXE
@@ -242,32 +271,41 @@ jobs:
             exit 1
           fi
 
-          gh release view latest >/dev/null 2>&1 || gh release create latest \
-            --title "TRICK A4IF TUBE Latest Builds (APK & EXE)" \
-            --notes "Automated production Android APK and Windows EXE builds (v${VERSION})." \
-            --target "$GITHUB_SHA" || true
-
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
-            --title "$RELEASE_TITLE" \
-            --notes "Production release ${RELEASE_TAG} — Android APK & Windows EXE installers." \
-            --target "$GITHUB_SHA" || true
-
           UPLOAD_FILES=()
           for f in "${EXE_FILES[@]}"; do
-            UPLOAD_FILES+=("$f")
             base=$(basename "$f")
             if [[ "$base" == *"Setup"* ]]; then
               cp "$f" "web/release/TRICK-A4IF-TUBE-Setup.exe"
-              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Setup.exe")
+              cp "$f" "web/release/TRICK-A4IF-TUBE-v${VERSION}-Setup.exe"
+              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Setup.exe" "web/release/TRICK-A4IF-TUBE-v${VERSION}-Setup.exe")
             else
               cp "$f" "web/release/TRICK-A4IF-TUBE-Portable.exe"
-              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Portable.exe")
+              cp "$f" "web/release/TRICK-A4IF-TUBE-v${VERSION}-Portable.exe"
+              UPLOAD_FILES+=("web/release/TRICK-A4IF-TUBE-Portable.exe" "web/release/TRICK-A4IF-TUBE-v${VERSION}-Portable.exe")
             fi
           done
 
+          upload_with_retry() {
+            local tag="$1"
+            local asset="$2"
+            for attempt in 1 2 3 4; do
+              if gh release upload "$tag" "$asset" --clobber; then
+                return 0
+              fi
+              echo "Upload failed for $asset -> $tag (attempt $attempt/4), retrying in 5s..."
+              sleep 5
+              gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+                --title "$RELEASE_TITLE" \
+                --notes "Production release ${tag} - Android APK & Windows EXE installers." \
+                --target "$GITHUB_SHA" || true
+              sleep 2
+            done
+            return 1
+          }
+
           for asset in "${UPLOAD_FILES[@]}"; do
-            gh release upload latest "$asset" --clobber
-            gh release upload "$RELEASE_TAG" "$asset" --clobber
+            upload_with_retry latest "$asset"
+            upload_with_retry "$RELEASE_TAG" "$asset"
           done
 
   update-version-manifest:
@@ -331,6 +369,7 @@ jobs:
               done
             fi
           fi
+
   deploy-firestore-rules:
     name: Deploy Firestore RLS Rules
     needs: detect-version
