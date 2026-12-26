@@ -201,9 +201,10 @@ export function filterItemsWithContentShield(
 
   if (allowed.length === 0 && items.length > 0) {
     const nonFakeFallback = items.filter((item) => {
-      const cat = evaluateContentShield(
+      const cat = evaluateShieldItem(
         item,
         { ...safety, blockTrailers: false, blockRoasting: false, blockExplainClickbait: false },
+        cache[item.id] || null,
         activeZoneId,
       );
       return cat === 'SAFE';
