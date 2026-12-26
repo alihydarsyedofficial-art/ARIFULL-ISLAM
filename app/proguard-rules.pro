@@ -72,3 +72,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
+
+# Ignore compile-time annotation processor references (auto-value / javapoet) absent on Android runtime
+-dontwarn javax.lang.model.**
+-dontwarn com.google.auto.value.processor.**
+-dontwarn autovalue.shaded.**
