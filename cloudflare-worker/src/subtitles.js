@@ -7,7 +7,7 @@
  * Caches results in Cloudflare Cache API (24h TTL) to stay well within free tiers.
  */
 
-import { errorResponse, jsonResponse, isPrivateOrMetadataHost } from './config.js';
+import { errorResponse, jsonResponse, isPrivateOrMetadataHost, readSafeJsonBody } from './config.js';
 
 const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const LANG_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?$/;
@@ -215,6 +215,7 @@ async function translateViaLibre(text, sourceLang, targetLang, env) {
     const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(`${parsed.origin}/translate`, {
       method: 'POST',
+      redirect: 'manual',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -236,12 +237,14 @@ async function translateViaLibre(text, sourceLang, targetLang, env) {
 }
 
 export async function handleSubtitleTranslate(request, env, allowedOrigin) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
+  const parsedBody = await readSafeJsonBody(request, 65536);
+  if (parsedBody.tooLarge) {
+    return errorResponse('PAYLOAD_TOO_LARGE', 'Request body exceeds allowed size.', 413, allowedOrigin);
+  }
+  if (!parsedBody.ok || !parsedBody.data) {
     return errorResponse('INVALID_JSON', 'Expected JSON body.', 400, allowedOrigin);
   }
+  const body = parsedBody.data;
   const sourceLang = String(body?.sourceLang || 'en').trim().toLowerCase();
   const targetLang = String(body?.targetLang || '').trim().toLowerCase();
   const rawCues = Array.isArray(body?.cues) ? body.cues : [];

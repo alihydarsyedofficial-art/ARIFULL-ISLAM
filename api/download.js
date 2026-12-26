@@ -77,12 +77,91 @@ function normalizeAssetType(rawType) {
   return 'apk';
 }
 
+function isBlockedIpv4Int(num) {
+  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) return true;
+  const a = (num >>> 24) & 255;
+  const b = (num >>> 16) & 255;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv4Part(part) {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return null;
+}
+
+function parseAlternateIpv4ToInt(host) {
+  const parts = host.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums = parts.map(parseIpv4Part);
+  if (nums.some((n) => n === null || !Number.isFinite(n) || n < 0)) return null;
+  if (nums.length === 1) return nums[0] <= 0xffffffff ? nums[0] : null;
+  if (nums.length === 2) {
+    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
+    return ((nums[0] << 24) >>> 0) + nums[1];
+  }
+  if (nums.length === 3) {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
+    return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + nums[2]) >>> 0;
+  }
+  if (nums.some((n) => n > 255)) return null;
+  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
+}
+
 function isPrivateOrBlockedHost(hostname) {
-  const h = (hostname || '').toLowerCase().trim();
-  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.startsWith('[')) return true;
-  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  const h = (hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    !h ||
+    h === 'localhost' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '::' ||
+    h === 'metadata' ||
+    h === 'metadata.google.internal' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (h.includes(':')) {
+    const mappedDotted = h.match(/(?:^|:)ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mappedDotted) {
+      const ipInt = parseAlternateIpv4ToInt(mappedDotted[1]);
+      return ipInt === null ? true : isBlockedIpv4Int(ipInt);
+    }
+    const mappedHex = h.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedIpv4Int((((hi << 16) >>> 0) + lo) >>> 0);
+    }
+    if (
+      /^0*:0*:0*:0*:0*:0*:0*:(?:0|1)$/.test(h) ||
+      h.startsWith('::ffff:') ||
+      h.startsWith('fc') ||
+      h.startsWith('fd') ||
+      /^fe[89ab]/.test(h) ||
+      h.startsWith('ff')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const ipv4Int = parseAlternateIpv4ToInt(h);
+  if (ipv4Int !== null) return isBlockedIpv4Int(ipv4Int);
+  if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+    return true;
+  }
   return false;
 }
 
@@ -200,11 +279,14 @@ function buildUpstreamHeaders(targetUrl, accept = 'application/octet-stream, app
  * Without stripping Authorization on redirect, private repo release asset downloads fail with 400/403.
  */
 async function fetchAssetFollowingRedirects(targetUrl, options = {}, timeoutMs = 20000, signal = null) {
+  if (!isSafeReleaseHttpsUrl(targetUrl)) {
+    throw new Error('Blocked untrusted release asset URL.');
+  }
   let currentUrl = targetUrl;
   let currentHeaders = { ...(options.headers || {}) };
   const method = options.method || 'GET';
 
-  for (let hop = 0; hop < 5; hop++) {
+  for (let hop = 0; hop <= 3; hop++) {
     const res = await fetchWithTimeout(
       currentUrl,
       {
@@ -648,7 +730,15 @@ function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (typeof res.removeHeader === 'function') res.removeHeader('X-Powered-By');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.end(JSON.stringify(payload));
 }
 
@@ -862,6 +952,8 @@ handler._internal = {
   signProxyRef,
   verifyProxyRef,
   hasExpectedBinaryMagic,
+  isPrivateOrBlockedHost,
+  isSafeReleaseHttpsUrl,
   clearCache: () => resolvedAssetCache.clear(),
 };
 

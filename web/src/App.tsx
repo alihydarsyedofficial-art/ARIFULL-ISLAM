@@ -5,7 +5,7 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
-  Bot,
+  Zap,
   CheckCircle2,
   CheckSquare,
   Clock,
@@ -480,7 +480,7 @@ const ADMIN_FEATURE_LABELS: Array<{ key: keyof AdminFeatureFlags; label: string 
   { key: 'mp3Mode', label: 'MP3 Audio-Only Mode' },
   { key: 'backgroundAudio', label: 'Background Audio Playback' },
   { key: 'downloads', label: 'MP4 / MP3 Downloads' },
-  { key: 'aiAssistant', label: 'AI Assistant' },
+  { key: 'aiAssistant', label: 'TRICK A4IF Assistant' },
   { key: 'autoDub', label: 'Auto Dub / Bilingual CC' },
   { key: 'faceBlur', label: 'Privacy Face Blur' },
   { key: 'playlists', label: 'Playlists' },
@@ -696,7 +696,7 @@ const VideoActionMenu = React.memo(function VideoActionMenu({
             onAskAi(item);
           }}
         >
-          <Bot size={14} /> Ask AI About This Video
+          <Zap size={14} /> Ask TRICK A4IF About This Video
         </button>
       )}
       {onShare && (
@@ -9100,10 +9100,10 @@ export default function App() {
               onClick={() => {
                 setFullScreenAiOpen(true);
               }}
-              title="Full-Screen AI Bot Studio (Photo • Video • Unlimited)"
-              aria-label="Open Full-Screen AI Bot Studio"
+              title="TRICK A4IF Smart Studio"
+              aria-label="Open TRICK A4IF Smart Studio"
             >
-              <Bot size={17} />
+              <Zap size={17} />
             </button>
           )}
         </div>
@@ -11373,7 +11373,7 @@ export default function App() {
                   {(
                     [
                       ['health', 'Health & Mirrors', <Activity key="ic" size={15} />],
-                      ['ai', 'AI Support (Free)', <Bot key="ic" size={15} />],
+                      ['ai', 'TRICK A4IF Assistant', <Zap key="ic" size={15} />],
                       ['platforms', 'Platforms (Web/APK/EXE)', <Layers key="ic" size={15} />],
                       ['backups', 'Backups & Restore', <CloudUpload key="ic" size={15} />],
                       ['brand', 'Brand & Look', <Palette key="ic" size={15} />],

@@ -39,8 +39,7 @@ export function getClientIp(request) {
 
 export function resolveStrictCorsOrigin(request, env) {
   const rawOrigin = String(request.headers.get('Origin') || '').trim();
-  if (!rawOrigin) return '';
-  // Native Electron / Capacitor / Android WebView origins
+  if (!rawOrigin || rawOrigin === 'null') return '';
   if (
     rawOrigin.startsWith('file://') ||
     rawOrigin.startsWith('capacitor://') ||
@@ -76,7 +75,12 @@ export function resolveStrictCorsOrigin(request, env) {
 
 export function buildSecurityHeaders(allowedOrigin = '', extra = {}) {
   const headers = {
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "frame-ancestors 'none'",
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Cross-Origin-Resource-Policy': 'same-site',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
@@ -165,12 +169,151 @@ export function checkRateLimit(bucketKey, maxRequests = 30, windowMs = 60_000) {
   return { allowed: true, remaining: maxRequests - existing.count, resetAt: existing.resetAt };
 }
 
-export function isPrivateOrMetadataHost(hostname) {
-  const h = String(hostname || '').trim().toLowerCase();
-  if (!h) return true;
-  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local')) return true;
-  if (/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+function isBlockedIpv4Int(num) {
+  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) return true;
+  const a = (num >>> 24) & 255;
+  const b = (num >>> 16) & 255;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
   return false;
+}
+
+function parseIpv4Part(part) {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return null;
+}
+
+function parseAlternateIpv4ToInt(host) {
+  const parts = host.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums = parts.map(parseIpv4Part);
+  if (nums.some((n) => n === null || !Number.isFinite(n) || n < 0)) return null;
+  if (nums.length === 1) {
+    return nums[0] <= 0xffffffff ? nums[0] : null;
+  }
+  if (nums.length === 2) {
+    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
+    return ((nums[0] << 24) >>> 0) + nums[1];
+  }
+  if (nums.length === 3) {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
+    return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + nums[2]) >>> 0;
+  }
+  if (nums.some((n) => n > 255)) return null;
+  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
+}
+
+export function isPrivateOrMetadataHost(hostname) {
+  const h = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!h) return true;
+  if (
+    h === 'localhost' ||
+    h === '::1' ||
+    h === '::' ||
+    h === '0.0.0.0' ||
+    h === 'metadata' ||
+    h === 'metadata.google.internal' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (h.includes(':')) {
+    const mappedDotted = h.match(/(?:^|:)ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mappedDotted) {
+      const ipInt = parseAlternateIpv4ToInt(mappedDotted[1]);
+      return ipInt === null ? true : isBlockedIpv4Int(ipInt);
+    }
+    const mappedHex = h.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedIpv4Int((((hi << 16) >>> 0) + lo) >>> 0);
+    }
+    if (
+      h === '::1' ||
+      h === '::' ||
+      /^0*:0*:0*:0*:0*:0*:0*:(?:0|1)$/.test(h) ||
+      h.startsWith('::ffff:') ||
+      h.startsWith('fc') ||
+      h.startsWith('fd') ||
+      /^fe[89ab]/.test(h) ||
+      h.startsWith('ff')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const ipv4Int = parseAlternateIpv4ToInt(h);
+  if (ipv4Int !== null) {
+    return isBlockedIpv4Int(ipv4Int);
+  }
+  if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeJsonObject(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 200).map((item) => sanitizeJsonObject(item, depth + 1));
+  }
+  const clean = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (
+      k === '__proto__' ||
+      k === 'constructor' ||
+      k === 'prototype' ||
+      k.startsWith('$') ||
+      k.includes('.')
+    ) {
+      continue;
+    }
+    clean[k] = sanitizeJsonObject(v, depth + 1);
+  }
+  return clean;
+}
+
+export async function readSafeJsonBody(request, maxBytes = 65536) {
+  const lenHeader = Number(request.headers.get('content-length') || 0);
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+    return { ok: false, tooLarge: true, data: null };
+  }
+  let raw = '';
+  try {
+    raw = await request.text();
+  } catch {
+    return { ok: false, tooLarge: false, data: null };
+  }
+  if (raw.length > maxBytes) {
+    return { ok: false, tooLarge: true, data: null };
+  }
+  if (!raw.trim()) {
+    return { ok: true, tooLarge: false, data: Object.create(null) };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, tooLarge: false, data: null };
+    }
+    return { ok: true, tooLarge: false, data: sanitizeJsonObject(parsed) };
+  } catch {
+    return { ok: false, tooLarge: false, data: null };
+  }
 }
 
 export function base64UrlEncode(bytes) {

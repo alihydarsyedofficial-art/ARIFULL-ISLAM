@@ -37,7 +37,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -150,7 +150,7 @@ fun GeminiStudioPane(
         ) {
             StudioTabPill(
                 label = "Chat",
-                icon = Icons.Filled.SmartToy,
+                icon = Icons.Filled.Bolt,
                 selected = studioState.activeSection == StudioSection.CHAT,
                 onClick = { onSelectSection(StudioSection.CHAT) },
                 modifier = Modifier
@@ -983,7 +983,7 @@ private fun AudioTranscribeSection(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    Icons.Filled.SmartToy,
+                                    Icons.Filled.Bolt,
                                     contentDescription = null,
                                     modifier = Modifier.size(15.dp)
                                 )

@@ -86,9 +86,8 @@ const STATIC_ALLOWED_CORS_HOSTS = new Set([
 
 function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
   const origin = String(rawOrigin || '').trim();
-  if (!origin) return '';
+  if (!origin || origin === 'null') return '';
   if (
-    origin === 'null' ||
     origin.startsWith('file://') ||
     origin.startsWith('capacitor://') ||
     origin.startsWith('app://')
@@ -108,9 +107,12 @@ function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
     const hostWithPort = parsed.host.toLowerCase();
     if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
     if (STATIC_ALLOWED_CORS_HOSTS.has(host)) return origin;
-    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return origin;
-    if (host.endsWith('.run.app')) return origin;
-    if (extraSet.has(host)) return origin;
+    if (parsed.protocol === 'https:') {
+      if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.run.app')) {
+        return origin;
+      }
+      if (extraSet.has(host)) return origin;
+    }
   } catch {
     return '';
   }
@@ -625,11 +627,30 @@ async function checkBuildAvailabilityDetailed(type = 'apk', signal = null) {
   }
 
   try {
-    const headRes = await fetchWithTimeout(
-      targetUrl,
-      { method: 'HEAD', redirect: 'follow', headers, ...(signal ? { signal } : {}) },
-      8500,
-    );
+    let probeUrl = targetUrl;
+    let headRes = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      const parsedProbe = new URL(probeUrl);
+      if (parsedProbe.protocol !== 'https:' || isPrivateOrBlockedHost(parsedProbe.hostname)) {
+        throw new Error('Blocked unsafe redirect target');
+      }
+      headRes = await fetchWithTimeout(
+        probeUrl,
+        { method: 'HEAD', redirect: 'manual', headers, ...(signal ? { signal } : {}) },
+        8500,
+      );
+      if (headRes.status >= 300 && headRes.status < 400) {
+        const loc = headRes.headers.get('location');
+        if (!loc || hop === 3) break;
+        const nextProbe = new URL(loc, probeUrl);
+        if (nextProbe.protocol !== 'https:' || isPrivateOrBlockedHost(nextProbe.hostname)) {
+          throw new Error('Blocked unsafe redirect target');
+        }
+        probeUrl = nextProbe.toString();
+        continue;
+      }
+      break;
+    }
     const ct = String(headRes.headers.get('content-type') || '').toLowerCase();
     const isBinary =
       !ct.includes('text/html') && !ct.includes('application/json') && !ct.includes('text/plain');
@@ -859,13 +880,88 @@ async function fetchVersionManifest() {
   return null;
 }
 
+function isBlockedIpv4Int(num) {
+  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) return true;
+  const a = (num >>> 24) & 255;
+  const b = (num >>> 16) & 255;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv4Part(part) {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return null;
+}
+
+function parseAlternateIpv4ToInt(host) {
+  const parts = host.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums = parts.map(parseIpv4Part);
+  if (nums.some((n) => n === null || !Number.isFinite(n) || n < 0)) return null;
+  if (nums.length === 1) return nums[0] <= 0xffffffff ? nums[0] : null;
+  if (nums.length === 2) {
+    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
+    return ((nums[0] << 24) >>> 0) + nums[1];
+  }
+  if (nums.length === 3) {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
+    return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + nums[2]) >>> 0;
+  }
+  if (nums.some((n) => n > 255)) return null;
+  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
+}
+
 function isPrivateOrBlockedHost(hostname) {
-  const h = (hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '');
-  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1') return true;
-  if (h.includes(':') && (h.startsWith('::ffff:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:'))) {
+  const h = (hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    !h ||
+    h === 'localhost' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '::' ||
+    h === 'metadata' ||
+    h === 'metadata.google.internal' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.localhost')
+  ) {
     return true;
   }
-  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h.includes(':')) {
+    const mappedDotted = h.match(/(?:^|:)ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mappedDotted) {
+      const ipInt = parseAlternateIpv4ToInt(mappedDotted[1]);
+      return ipInt === null ? true : isBlockedIpv4Int(ipInt);
+    }
+    const mappedHex = h.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedIpv4Int((((hi << 16) >>> 0) + lo) >>> 0);
+    }
+    if (
+      /^0*:0*:0*:0*:0*:0*:0*:(?:0|1)$/.test(h) ||
+      h.startsWith('::ffff:') ||
+      h.startsWith('fc') ||
+      h.startsWith('fd') ||
+      /^fe[89ab]/.test(h) ||
+      h.startsWith('ff')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const ipv4Int = parseAlternateIpv4ToInt(h);
+  if (ipv4Int !== null) return isBlockedIpv4Int(ipv4Int);
   if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
     return true;
   }
@@ -3711,8 +3807,12 @@ function sendJson(res, status, data, cacheControl = 'no-store') {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (typeof res.removeHeader === 'function') res.removeHeader('X-Powered-By');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Cache-Control', cacheControl);
@@ -3730,7 +3830,15 @@ function stripDangerousObjectKeys(value, depth = 0) {
   }
   const clean = Object.create(null);
   for (const [k, v] of Object.entries(value)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (
+      k === '__proto__' ||
+      k === 'constructor' ||
+      k === 'prototype' ||
+      k.startsWith('$') ||
+      k.includes('.')
+    ) {
+      continue;
+    }
     clean[k] = stripDangerousObjectKeys(v, depth + 1);
   }
   return clean;
@@ -8864,3 +8972,7 @@ module.exports.buildSapisidHashAuthHeader = buildSapisidHashAuthHeader;
 module.exports.extractYouTubeSigOpsFromJs = extractYouTubeSigOpsFromJs;
 module.exports.applyYouTubeSigOps = applyYouTubeSigOps;
 module.exports.decipherYouTubeCipherUrl = decipherYouTubeCipherUrl;
+module.exports.isPrivateOrBlockedHost = isPrivateOrBlockedHost;
+module.exports.isAllowedMediaProxyUrl = isAllowedMediaProxyUrl;
+module.exports.resolveAllowedCorsOrigin = resolveAllowedCorsOrigin;
+module.exports.stripDangerousObjectKeys = stripDangerousObjectKeys;

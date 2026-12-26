@@ -4719,6 +4719,73 @@ input[type='range']::-moz-range-thumb {
   border-color: rgba(255, 255, 255, 0.32);
 }
 
+/* TRICK A4IF Smooth Theme Polish & 60fps GPU-Accelerated Interactions */
+:root {
+  --surface-elevated: color-mix(in srgb, var(--surface-2) 88%, #ffffff 12%);
+  --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+}
 
+[data-theme='AMOLED'] {
+  --surface-elevated: #1e1e1e;
+  --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
 
+[data-theme='Cinema'] {
+  --surface-elevated: #2c2c2c;
+  --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
 
+.icon-btn,
+.mini-btn,
+.video-card,
+.yt-card,
+.chip-btn {
+  transition:
+    transform 160ms var(--ease-smooth),
+    background-color 160ms var(--ease-smooth),
+    border-color 160ms var(--ease-smooth),
+    opacity 160ms var(--ease-smooth);
+}
+
+.icon-btn:active,
+.mini-btn:active {
+  transform: scale(0.97);
+}
+
+.video-card:hover,
+.yt-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card);
+}
+
+.topbar {
+  box-shadow: 0 1px 0 var(--border), 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.brand-pill {
+  letter-spacing: 0.55px;
+  text-rendering: optimizeLegibility;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

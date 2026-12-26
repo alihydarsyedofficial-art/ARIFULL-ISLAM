@@ -22,14 +22,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Verify Cloudflare Worker syntax & config
         run: |
           node --check cloudflare-worker/worker.js
+          for f in cloudflare-worker/src/*.js; do
+            node --check "$f"
+          done
           node -e "JSON.parse(require('fs').readFileSync('cloudflare-worker/package.json','utf8')); console.log('package.json valid')"
           test -f wrangler.toml && test -f cloudflare-worker/wrangler.toml
 

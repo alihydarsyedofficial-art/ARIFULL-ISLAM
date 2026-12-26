@@ -16,8 +16,10 @@ import {
   errorResponse,
   generateActivationCode,
   getClientIp,
+  isPrivateOrMetadataHost,
   jsonResponse,
   normalizePlatform,
+  readSafeJsonBody,
   sha256Hex,
 } from './config.js';
 import {
@@ -145,10 +147,19 @@ function sanitizeDeviceId(raw) {
 }
 
 async function readJsonBody(request) {
+  const res = await readSafeJsonBody(request, 65536);
+  if (!res.ok) return res.tooLarge ? { __tooLarge: true } : null;
+  return res.data;
+}
+
+function isSafePublicHttpsOriginUrl(rawUrl) {
   try {
-    return await request.json();
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+    if (isPrivateOrMetadataHost(parsed.hostname)) return false;
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -176,6 +187,7 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
       );
     }
     const body = await readJsonBody(request);
+    if (body?.__tooLarge) return errorResponse('PAYLOAD_TOO_LARGE', 'Request body exceeds allowed size.', 413, allowedOrigin);
     if (!body) return errorResponse('INVALID_JSON', 'Request body must be valid JSON.', 400, allowedOrigin);
 
     const codeRaw = String(body.code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
@@ -631,6 +643,10 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
 
   // ---- Admin routes: strictly authenticated via Firebase ID Token + Admin UID/Email ----
   if (path.startsWith('/api/admin/')) {
+    const adminRl = checkRateLimit(`adm:${ip}:${path}`, 60, 60_000);
+    if (!adminRl.allowed) {
+      return errorResponse('RATE_LIMITED', 'Too many admin requests. Please wait a moment.', 429, allowedOrigin);
+    }
     const auth = await requireAdminAuth(request, env);
     if (!auth.ok) {
       return errorResponse(auth.code, auth.message, auth.status, allowedOrigin);
@@ -818,12 +834,12 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
         const body = (await readJsonBody(request)) || {};
         const current = await loadAdminSettings(env);
         const nextUrl = String(body.activeWorkerUrl ?? current.activeWorkerUrl).trim();
-        const safeUrl = nextUrl && /^https:\/\/[a-zA-Z0-9.-]+/.test(nextUrl) ? nextUrl.replace(/\/+$/, '') : current.activeWorkerUrl;
+        const safeUrl = nextUrl && isSafePublicHttpsOriginUrl(nextUrl) ? nextUrl.replace(/\/+$/, '') : current.activeWorkerUrl;
         const next = {
           ...current,
           activeWorkerUrl: safeUrl,
           fallbackWorkerUrls: Array.isArray(body.fallbackWorkerUrls)
-            ? body.fallbackWorkerUrls.filter((u) => typeof u === 'string' && u.startsWith('https://')).slice(0, 5)
+            ? body.fallbackWorkerUrls.filter((u) => typeof u === 'string' && isSafePublicHttpsOriginUrl(u)).slice(0, 5)
             : current.fallbackWorkerUrls,
           maxWrongAttempts: Math.max(1, Math.min(5, Number(body.maxWrongAttempts ?? current.maxWrongAttempts) || 2)),
           vpnAutoBlock: typeof body.vpnAutoBlock === 'boolean' ? body.vpnAutoBlock : current.vpnAutoBlock,

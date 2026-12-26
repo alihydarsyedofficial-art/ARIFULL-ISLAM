@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bot,
+  Zap,
   Brain,
   Check,
   CheckCircle2,
@@ -637,7 +637,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
         let safeHref = '';
         try {
           const parsed = new URL(cleanUrl);
-          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          if (parsed.protocol === 'https:') {
             safeHref = parsed.href;
           }
         } catch {
@@ -695,7 +695,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
       className="fullscreen-ai-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Full-Screen AI Bot Studio"
+      aria-label="TRICK A4IF Smart Studio"
     >
       <header className="fullscreen-ai-header">
         <div className="fullscreen-ai-title-wrap">
@@ -709,7 +709,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
             <ArrowLeft size={18} />
           </button>
           <div className="fullscreen-ai-avatar" aria-hidden="true">
-            <Bot size={18} />
+            <Zap size={18} />
           </div>
           <div style={{ minWidth: 0 }}>
             <div className="fullscreen-ai-heading">
@@ -851,7 +851,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
           <div className="ai-settings-grid">
             <input
               className="field"
-              placeholder="Bot Name"
+              placeholder="TRICK A4IF Assistant Name"
               value={aiConfig.name}
               onChange={(e) => onUpdateAiConfig({ ...aiConfig, name: e.target.value })}
             />
@@ -869,7 +869,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
                 onUpdateAiConfig({ ...aiConfig, provider, model: defaultModel });
               }}
             >
-              <option value="GEMINI">TRICK A4IF Cloud AI (Free Pool)</option>
+              <option value="GEMINI">TRICK A4IF Smart Engine (Default)</option>
               <option value="CLAUDE">Anthropic Claude</option>
               <option value="OPENAI">OpenAI</option>
               <option value="CUSTOM">Custom HTTPS API</option>
@@ -913,7 +913,7 @@ export const FullScreenAiBotModal: React.FC<FullScreenAiBotModalProps> = ({
         {messages.length === 0 && (
           <div className="fullscreen-ai-empty">
             <div className="fullscreen-ai-hero-icon">
-              <Bot size={34} />
+              <Zap size={34} />
             </div>
             <h2>{aiConfig.name || 'TRICK A4IF AI Assistant'}</h2>
             <p>

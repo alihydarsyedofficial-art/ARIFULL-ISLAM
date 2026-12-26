@@ -102,7 +102,7 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -3172,7 +3172,7 @@ private fun TubeTopBar(
                     }
                 }
 
-                // Dedicated Full-Screen AI Bot Studio launcher button (ONE single Gemini entry point)
+                // Dedicated TRICK A4IF Smart Studio launcher button
                 if (aiEnabled) {
                     IconButton(
                         onClick = {
@@ -3192,8 +3192,8 @@ private fun TubeTopBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.SmartToy,
-                                contentDescription = "Open Full-Screen AI Bot Studio",
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = "Open TRICK A4IF Smart Studio",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
                             )

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.config.EndpointsConfig
+import com.example.util.UrlSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -273,8 +274,13 @@ object WorkerSecurityClient {
         deviceId: String,
         bearerToken: String = "",
     ): Pair<Int, String> {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        val validation = UrlSecurity.validateStrictHttpsUrl(urlStr)
+        if (!validation.valid || validation.normalizedUrl.isNullOrBlank()) {
+            throw IllegalArgumentException(validation.reason ?: "Blocked unsafe API endpoint.")
+        }
+        val conn = (URL(validation.normalizedUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = 5000
             readTimeout = 6000
             doOutput = body != null

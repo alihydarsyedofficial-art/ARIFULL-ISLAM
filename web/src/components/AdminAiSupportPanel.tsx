@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
-  Bot,
   CheckCircle2,
   Cpu,
   KeyRound,
   Send,
   ShieldAlert,
   Sliders,
-  Wand2,
+  Zap,
   Filter,
 } from 'lucide-react';
 import type {
@@ -430,7 +429,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <strong style={{ fontSize: 13, color: '#D8B4FE', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Sliders size={15} /> Daily Free AI Chat Limit (Per User)
+            <Sliders size={15} /> Daily TRICK A4IF Assistant Limit (Per User)
           </strong>
           <span
             className="card-meta"
@@ -492,7 +491,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <strong style={{ fontSize: 13, color: '#67E8F9', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Bot size={15} /> Train TRICK A4IF AI (Custom Knowledge &amp; Behavior)
+            <Cpu size={15} /> Train TRICK A4IF Engine (Custom Knowledge &amp; Behavior)
           </strong>
           <span className="card-meta">{trainingDraft.length} / 3000</span>
         </div>
@@ -611,7 +610,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
-              <Wand2 size={14} color="#F59E0B" /> AI Banner &amp; Notice Writer
+              <Zap size={14} color="#F59E0B" /> TRICK A4IF Banner &amp; Notice Writer
             </span>
             <select
               className="input-dark"
@@ -771,7 +770,7 @@ export const AdminAiSupportPanel: React.FC<AdminAiSupportPanelProps> = ({
                   fontWeight: 600,
                 }}
               >
-                <Bot size={11} /> {m.provider}
+                <Cpu size={11} /> {m.provider}
                 {m.model ? ` (${m.model})` : ''}
                 {typeof m.rotationIndex === 'number' ? ` • Cycle #${m.rotationIndex + 1}` : ''}
                 {m.attemptsTried && m.attemptsTried > 1 ? ` • ${m.attemptsTried} tries` : ''}

@@ -108,7 +108,7 @@ enum class DubVoiceGender(val code: String, val label: String) {
 }
 
 enum class AiProvider(val label: String, val defaultModel: String) {
-    GEMINI("TRICK A4IF AI (Your Key)", "gemini-4-hydrogen"),
+    GEMINI("TRICK A4IF Engine (Custom Key)", "gemini-4-hydrogen"),
     CLAUDE("Anthropic Claude", "claude-3-5-sonnet-latest"),
     OPENAI("OpenAI", "gpt-4o-mini"),
     CUSTOM("Universal Custom API", "gpt-4o-mini")

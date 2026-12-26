@@ -40,7 +40,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Download
@@ -2011,7 +2010,7 @@ private fun VideoActionDropdownMenu(
                 text = { Text("Ask AI About This Video") },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Filled.SmartToy,
+                        imageVector = Icons.Filled.Bolt,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )

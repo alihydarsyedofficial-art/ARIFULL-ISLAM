@@ -424,7 +424,7 @@ object DeviceHealthSecurityAuditor {
                 when {
                     readyCount == 0 -> AdminFeatureDiagnosticItem(
                         id = "ai_pool",
-                        featureName = "Zero-Key & Gemini AI Pool",
+                        featureName = "TRICK A4IF Smart Engine Pool",
                         sourceModule = "AiAssistantClient.kt",
                         status = AdminFeatureProbeStatus.ERROR,
                         summary = "No active AI providers available",
@@ -434,7 +434,7 @@ object DeviceHealthSecurityAuditor {
                     )
                     coolingProviders.isNotEmpty() || (polCode !in 200..299) -> AdminFeatureDiagnosticItem(
                         id = "ai_pool",
-                        featureName = "Zero-Key & Gemini AI Pool",
+                        featureName = "TRICK A4IF Smart Engine Pool",
                         sourceModule = "AiAssistantClient.kt",
                         status = AdminFeatureProbeStatus.WARN,
                         summary = "$readyCount ready • ${coolingProviders.size} cooling (Discovery HTTP $polCode)",
@@ -451,7 +451,7 @@ object DeviceHealthSecurityAuditor {
                     )
                     else -> AdminFeatureDiagnosticItem(
                         id = "ai_pool",
-                        featureName = "Zero-Key & Gemini AI Pool",
+                        featureName = "TRICK A4IF Smart Engine Pool",
                         sourceModule = "AiAssistantClient.kt",
                         status = AdminFeatureProbeStatus.PASS,
                         summary = "$readyCount AI providers active • Discovery OK (${ms}ms)",

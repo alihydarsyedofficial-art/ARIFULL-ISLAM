@@ -357,6 +357,7 @@ service cloud.firestore {
                         incoming().updatedAt == request.time;
       allow update: if isMasterAdmin() &&
                        configId == 'config' &&
+                       (incoming().adminUid == existing().adminUid || incoming().adminUid == request.auth.uid) &&
                        incoming().keys().hasAll([
                          'adminUid', 'logoChangeLocked',
                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
@@ -403,6 +404,7 @@ service cloud.firestore {
       // Append-only audit creation bound strictly to the authenticated caller's own uid & email.
       allow create: if isSignedIn() &&
                        isValidId(logId) &&
+                       (incoming().status != 'SUCCESS' || isMasterAdmin()) &&
                        incoming().keys().hasAll([
                          'uid', 'email', 'ipAddress', 'ipHash', 'deviceFingerprint',
                          'deviceId', 'deviceHash', 'deviceInfo', 'platform',
@@ -422,6 +424,7 @@ service cloud.firestore {
       allow update: if false;
       allow create: if isSignedIn() &&
                        isValidId(attemptId) &&
+                       (incoming().status != 'SUCCESS' || isMasterAdmin()) &&
                        incoming().keys().hasAll([
                          'uid', 'email', 'ipAddress', 'ipHash', 'deviceId', 'deviceHash',
                          'deviceInfo', 'platform', 'status', 'reason', 'attemptedAt'

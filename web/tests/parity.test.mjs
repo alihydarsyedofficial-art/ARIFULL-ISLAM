@@ -3427,4 +3427,160 @@ test('Content Shield (Fake/Trailers/Roasting/AI Explain) and Smart Resolution au
   assert.ok(apiJs.includes('blockFake'));
 });
 
+test('Negative security assertions block SSRF alternate IPs, prototype pollution, invalid CORS, unauthorized admin access, and unsafe URLs', async () => {
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+  const worker = workerMod.default;
+  const workerInternal = worker._internal;
+
+  const ssrfHosts = [
+    '127.0.0.1',
+    '2130706433',
+    '0177.0.0.1',
+    '0x7f000001',
+    '127.1',
+    '::1',
+    '[::ffff:127.0.0.1]',
+    '::ffff:7f00:1',
+    '169.254.169.254',
+    '10.0.0.1',
+    '172.16.0.1',
+    '192.168.1.1',
+    '100.64.0.1',
+    'metadata.google.internal',
+    'localhost',
+  ];
+  for (const host of ssrfHosts) {
+    assert.equal(ytHandler.isPrivateOrBlockedHost(host), true, `api/yt.js must block ${host}`);
+    assert.equal(downloadHandler._internal.isPrivateOrBlockedHost(host), true, `api/download.js must block ${host}`);
+    assert.equal(workerInternal.isPrivateOrMetadataHost(host), true, `worker must block ${host}`);
+  }
+
+  const ssrfUrls = [
+    'http://rr1---sn-abc.googlevideo.com/videoplayback',
+    'https://user:pass@rr1---sn-abc.googlevideo.com/videoplayback',
+    'https://127.0.0.1/videoplayback',
+    'https://2130706433/videoplayback',
+    'https://0177.0.0.1/videoplayback',
+    'https://0x7f000001/videoplayback',
+    'https://[::ffff:127.0.0.1]/videoplayback',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://evil.example/videoplayback',
+  ];
+  for (const badUrl of ssrfUrls) {
+    assert.equal(ytHandler.isAllowedMediaProxyUrl(badUrl), false, `api/yt.js proxy must block ${badUrl}`);
+    assert.equal(workerInternal.isAllowedUpstreamMediaUrl(badUrl), false, `worker proxy must block ${badUrl}`);
+  }
+  assert.equal(ytHandler.isAllowedMediaProxyUrl('https://rr1---sn-abc.googlevideo.com/videoplayback'), true);
+  assert.equal(workerInternal.isAllowedUpstreamMediaUrl('https://rr1---sn-abc.googlevideo.com/videoplayback'), true);
+
+  const polluted = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"x":1},"$gt":1,"a.b":"drop","safe":"ok"}');
+  const cleanApi = ytHandler.stripDangerousObjectKeys(polluted);
+  const cleanWorker = workerInternal.sanitizeJsonObject(polluted);
+  assert.equal(cleanApi.safe, 'ok');
+  assert.equal(cleanWorker.safe, 'ok');
+  assert.equal('polluted' in {}, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanApi, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanApi, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanApi, 'prototype'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanApi, '$gt'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanApi, 'a.b'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanWorker, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanWorker, '$gt'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanWorker, 'a.b'), false);
+
+  const invalidOrigins = ['https://evil.example', 'http://evil.workers.dev', 'http://attacker.pages.dev', 'null'];
+  for (const origin of invalidOrigins) {
+    assert.equal(ytHandler.resolveAllowedCorsOrigin(origin, 'app.example.com'), '', `api/yt.js must reject CORS origin ${origin}`);
+    assert.equal(workerInternal.resolveAllowedCorsOrigin(origin, '', 'edge.example.com'), '', `worker must reject CORS origin ${origin}`);
+  }
+
+  const unauthAdminRes = await worker.fetch(
+    new Request('https://edge.example.workers.dev/api/admin/codes', { method: 'GET' }),
+    {},
+  );
+  assert.equal(unauthAdminRes.status, 401);
+
+  const algNoneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT', kid: 'k1' })).toString('base64url');
+  const algNonePayload = Buffer.from(JSON.stringify({ sub: 'attacker', email: 'admin@example.com', email_verified: true, exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) })).toString('base64url');
+  const algNoneToken = `${algNoneHeader}.${algNonePayload}.sig`;
+  const algNoneRes = await worker.fetch(
+    new Request('https://edge.example.workers.dev/api/admin/codes', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${algNoneToken}` },
+    }),
+    { ADMIN_UIDS: 'attacker' },
+  );
+  assert.equal(algNoneRes.status, 401);
+
+  const badCorsRes = await worker.fetch(
+    new Request('https://edge.example.workers.dev/health', {
+      method: 'GET',
+      headers: { Origin: 'https://evil.example' },
+    }),
+    {},
+  );
+  assert.equal(badCorsRes.status, 403);
+
+  const indexHtml = fs.readFileSync(path.join(repoRoot, 'web', 'index.html'), 'utf8');
+  assert.equal(/script-src[^;]*'unsafe-inline'/.test(indexHtml), false, 'CSP script-src must not allow unsafe-inline');
+  assert.equal(/script-src[^;]*'unsafe-eval'/.test(indexHtml), false, 'CSP script-src must not allow unsafe-eval');
+  assert.equal(/script-src[^;]*'wasm-unsafe-eval'/.test(indexHtml), true, 'CSP script-src must allow wasm-unsafe-eval for MediaPipe WASM');
+  assert.ok(indexHtml.includes("worker-src 'self' blob:;"));
+  assert.ok(indexHtml.includes('frame-src https://www.youtube.com https://www.youtube-nocookie.com;'));
+
+  const electronMain = fs.readFileSync(path.join(repoRoot, 'web', 'electron', 'main.js'), 'utf8');
+  assert.ok(electronMain.includes('contextIsolation: true'));
+  assert.ok(electronMain.includes('nodeIntegration: false'));
+  assert.ok(electronMain.includes('sandbox: true'));
+  assert.ok(electronMain.includes('webSecurity: true'));
+  assert.ok(electronMain.includes('isTrustedIpcEvent'));
+
+  const playerStageKt = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  assert.ok(playerStageKt.includes('if (scheme != "https")'));
+  assert.ok(playerStageKt.includes('settings.allowFileAccess = false'));
+  assert.ok(playerStageKt.includes('settings.allowContentAccess = false'));
+  assert.ok(playerStageKt.includes('settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW'));
+
+  const urlSecurityKt = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'UrlSecurity.kt'),
+    'utf8',
+  );
+  assert.ok(urlSecurityKt.includes('metadata.google.internal'));
+  assert.ok(urlSecurityKt.includes('parseAlternateIpv4'));
+  assert.ok(urlSecurityKt.includes('rawUserInfo'));
+
+  const workerClientKt = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'security', 'WorkerSecurityClient.kt'),
+    'utf8',
+  );
+  assert.ok(workerClientKt.includes('UrlSecurity.validateStrictHttpsUrl'));
+  assert.ok(workerClientKt.includes('instanceFollowRedirects = false'));
+
+  const manifestXml = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'AndroidManifest.xml'),
+    'utf8',
+  );
+  assert.ok(manifestXml.includes('android:usesCleartextTraffic="false"'));
+  assert.ok(manifestXml.includes('android:allowBackup="false"'));
+
+  const workerConfigJs = fs.readFileSync(path.join(repoRoot, 'cloudflare-worker', 'src', 'config.js'), 'utf8');
+  assert.ok(workerConfigJs.includes("frame-ancestors 'none'"));
+  assert.ok(workerConfigJs.includes('Cross-Origin-Opener-Policy'));
+  assert.ok(workerConfigJs.includes('Cross-Origin-Resource-Policy'));
+
+  const appTsx = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'App.tsx'), 'utf8');
+  const modalTsx = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'FullScreenAiBotModal.tsx'), 'utf8');
+  const adminAiTsx = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'AdminAiSupportPanel.tsx'), 'utf8');
+  assert.equal(/\bSparkles\b/.test(appTsx), false);
+  assert.equal(/\bBot\b/.test(modalTsx), false);
+  assert.equal(/\bWand2\b/.test(adminAiTsx), false);
+  assert.ok(indexHtml.includes('TRICK A4IF'));
+  assert.equal(/gemini/i.test(indexHtml), false);
+
+  const mainActivityKt = fs.readFileSync(path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'), 'utf8');
+  assert.equal(mainActivityKt.includes('Icons.Filled.SmartToy'), false);
+});
 

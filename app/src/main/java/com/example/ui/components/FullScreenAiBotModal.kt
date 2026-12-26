@@ -55,7 +55,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
@@ -266,7 +266,7 @@ fun FullScreenAiBotModal(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Close Full-Screen AI Assistant",
+                            contentDescription = "Close TRICK A4IF Smart Studio",
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -286,7 +286,7 @@ fun FullScreenAiBotModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.SmartToy,
+                            imageVector = Icons.Filled.Bolt,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(20.dp)
@@ -299,7 +299,7 @@ fun FullScreenAiBotModal(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = config.name.ifBlank { "A4IF AI Assistant" },
+                                text = config.name.ifBlank { "TRICK A4IF Assistant" },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -421,7 +421,7 @@ fun FullScreenAiBotModal(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
                     AiEmptyStudioWelcome(
-                        botName = config.name.ifBlank { "A4IF AI Assistant" },
+                        botName = config.name.ifBlank { "TRICK A4IF Assistant" },
                         memoryProfile = memoryProfile,
                         countryFilter = countryFilter,
                         onQuickPrompt = { suggestion ->
@@ -790,7 +790,7 @@ internal fun AiEmptyStudioWelcome(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Filled.SmartToy,
+                    imageVector = Icons.Filled.Bolt,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(34.dp)

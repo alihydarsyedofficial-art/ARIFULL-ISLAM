@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,11 +88,13 @@ class AudioWavRecorder {
         recordingJob = null
         try {
             audioRecord?.stop()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AudioWavRecorder", "AudioRecord cleanup failed: ${e.message}")
         }
         try {
             audioRecord?.release()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AudioWavRecorder", "AudioRecord cleanup failed: ${e.message}")
         }
         audioRecord = null
 
@@ -107,7 +110,8 @@ class AudioWavRecorder {
         recordingJob = null
         try {
             audioRecord?.release()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AudioWavRecorder", "AudioRecord cleanup failed: ${e.message}")
         }
         audioRecord = null
     }

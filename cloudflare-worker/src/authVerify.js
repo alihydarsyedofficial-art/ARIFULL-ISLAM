@@ -44,8 +44,9 @@ async function getGoogleJwks() {
 
 export async function verifyFirebaseIdToken(token, env) {
   const raw = String(token || '').trim();
+  if (!raw || raw.length > 16384) return null;
   const parts = raw.split('.');
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3 || !parts[2]) return null;
 
   let header;
   let payload;
@@ -55,7 +56,10 @@ export async function verifyFirebaseIdToken(token, env) {
   } catch {
     return null;
   }
-  if (header?.alg !== 'RS256' || !header?.kid) return null;
+  const alg = String(header?.alg || '').trim();
+  if (!alg || alg.toLowerCase() === 'none' || alg !== 'RS256') return null;
+  if (typeof header?.kid !== 'string' || !header.kid.trim()) return null;
+  if (header?.typ !== undefined && String(header.typ).toUpperCase() !== 'JWT') return null;
 
   const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIRESTORE_PROJECT_ID).trim();
   const nowSec = Math.floor(Date.now() / 1000);

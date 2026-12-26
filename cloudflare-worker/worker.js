@@ -21,7 +21,7 @@
 import { handleSecurityAndAdminRoute } from './src/securityRoutes.js';
 import { handleSubtitleTracks, handleSubtitleTranslate } from './src/subtitles.js';
 import { handleRecommendations } from './src/recommendations.js';
-import { WORKER_VERSION } from './src/config.js';
+import { WORKER_VERSION, isPrivateOrMetadataHost, readSafeJsonBody, sanitizeJsonObject } from './src/config.js';
 
 const DEFAULT_ORIGIN_API = '';
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
@@ -113,7 +113,7 @@ const STATIC_ALLOWED_ORIGIN_HOSTS = new Set([
 
 function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost = '') {
   const origin = String(rawOrigin || '').trim();
-  if (!origin) return '';
+  if (!origin || origin === 'null') return '';
   if (origin.startsWith('file://') || origin.startsWith('capacitor://') || origin.startsWith('app://')) {
     return origin;
   }
@@ -130,9 +130,12 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
     const hostWithPort = parsed.host.toLowerCase();
     if (requestHost && hostWithPort === String(requestHost).toLowerCase()) return origin;
     if (STATIC_ALLOWED_ORIGIN_HOSTS.has(host)) return origin;
-    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return origin;
-    if (host.endsWith('.run.app')) return origin;
-    if (extraSet.has(host)) return origin;
+    if (parsed.protocol === 'https:') {
+      if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.run.app')) {
+        return origin;
+      }
+      if (extraSet.has(host)) return origin;
+    }
   } catch {
     return '';
   }
@@ -182,21 +185,7 @@ function isAllowedUpstreamMediaUrl(rawUrl) {
     if (parsed.username || parsed.password) return false;
     if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      !host ||
-      host === 'localhost' ||
-      host === '0.0.0.0' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      (host.includes(':') &&
-        (host.startsWith('::ffff:') ||
-          host.startsWith('fc') ||
-          host.startsWith('fd') ||
-          host.startsWith('fe80:')))
-    ) {
-      return false;
-    }
-    if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+    if (!host || isPrivateOrMetadataHost(host)) {
       return false;
     }
     return ALLOWED_MEDIA_HOST_SUFFIXES.some(
@@ -990,7 +979,7 @@ async function handleDirectEdgeProxy(request, reqUrl, colo) {
     return h;
   };
 
-  const fetchWithSafeRedirects = async (initialUrl, method, headers, maxHops = 5) => {
+  const fetchWithSafeRedirects = async (initialUrl, method, headers, maxHops = 3) => {
     let current = initialUrl;
     for (let hop = 0; hop <= maxHops; hop++) {
       const res = await fetch(current, {
@@ -1886,16 +1875,40 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
 
   let upstreamRes = null;
   try {
-    upstreamRes = await fetchWithTimeout(
-      upstreamUrl,
-      {
-        method: request.method,
-        headers: forwardHeaders,
-        body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-        redirect: 'follow',
-      },
-      12000,
-    );
+    let currentRelayUrl = upstreamUrl;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      const parsedHop = new URL(currentRelayUrl);
+      if (parsedHop.protocol !== 'https:' || isPrivateOrMetadataHost(parsedHop.hostname)) {
+        upstreamRes = null;
+        break;
+      }
+      const res = await fetchWithTimeout(
+        currentRelayUrl,
+        {
+          method: hop === 0 ? request.method : 'GET',
+          headers: forwardHeaders,
+          body: hop === 0 && request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
+          redirect: 'manual',
+        },
+        12000,
+      );
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === 3) {
+          upstreamRes = res;
+          break;
+        }
+        const nextUrl = new URL(loc, currentRelayUrl);
+        if (nextUrl.protocol !== 'https:' || isPrivateOrMetadataHost(nextUrl.hostname)) {
+          upstreamRes = null;
+          break;
+        }
+        currentRelayUrl = nextUrl.toString();
+        continue;
+      }
+      upstreamRes = res;
+      break;
+    }
   } catch {
     upstreamRes = null;
   }
@@ -2029,13 +2042,16 @@ const worker = {
       reqUrl.searchParams.get('health') === '1';
 
     if (reqUrl.pathname === '/api/yt' && reqUrl.searchParams.get('action') === 'integrity_verify') {
-      let body = {};
+      let body = Object.create(null);
       if (request.method === 'POST') {
-        try {
-          body = await request.json();
-        } catch {
-          body = {};
+        const parsedBody = await readSafeJsonBody(request, 32768);
+        if (parsedBody.tooLarge) {
+          return new Response(JSON.stringify({ ok: false, error: 'Payload too large' }), {
+            status: 413,
+            headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
+          });
         }
+        body = parsedBody.ok && parsedBody.data ? parsedBody.data : Object.create(null);
       }
       const platform = String(body.platform || 'android').trim().toLowerCase().slice(0, 24);
       const pkg = String(body.pkg || '').trim().slice(0, 140);
@@ -2220,6 +2236,8 @@ const worker = {
   // Exported helpers for automated Node parity tests
   _internal: {
     isAllowedUpstreamMediaUrl,
+    isPrivateOrMetadataHost,
+    sanitizeJsonObject,
     inferNormalizedAudioMime,
     resolveAllowedCorsOrigin,
     parseYouTubeCookieInput,
@@ -2339,6 +2357,8 @@ async function fetchCachedEdgeSigOps(videoId) {
 export default worker;
 export {
   isAllowedUpstreamMediaUrl,
+  isPrivateOrMetadataHost,
+  sanitizeJsonObject,
   inferNormalizedAudioMime,
   resolveAllowedCorsOrigin,
   parseYouTubeCookieInput,

@@ -126,7 +126,7 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     zonesTab: 'Zones',
     playlistsTab: 'Playlists',
     safetyTab: 'Safety',
-    aiBotTab: 'AI Bot',
+    aiBotTab: 'TRICK A4IF',
     safe18Plus: 'Safe 18+ Filter',
     kidsZone: 'Kids Safe Zone',
     islamicMode: 'Islamic Mode',

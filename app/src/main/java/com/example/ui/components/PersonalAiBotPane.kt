@@ -213,7 +213,7 @@ fun PersonalAiBotPane(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = config.name.ifBlank { "A4IF AI Assistant" },
+                            text = config.name.ifBlank { "TRICK A4IF Assistant" },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -237,7 +237,7 @@ fun PersonalAiBotPane(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.OpenInFull,
-                                contentDescription = "Open Full Screen AI Bot",
+                                contentDescription = "Open TRICK A4IF Smart Studio",
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -279,7 +279,7 @@ fun PersonalAiBotPane(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.DeleteSweep,
-                                contentDescription = "Clear AI Chat",
+                                contentDescription = "Clear TRICK A4IF Chat",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -324,7 +324,7 @@ fun PersonalAiBotPane(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 AiEmptyStudioWelcome(
-                    botName = config.name.ifBlank { "A4IF AI Assistant" },
+                    botName = config.name.ifBlank { "TRICK A4IF Assistant" },
                     memoryProfile = memoryProfile,
                     countryFilter = countryFilter,
                     onQuickPrompt = { promptText = it },

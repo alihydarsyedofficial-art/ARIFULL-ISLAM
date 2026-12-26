@@ -33,7 +33,7 @@ object AppStrings {
     }
 
     fun aiBotTab(lang: AppLanguage): String = when (lang) {
-        AppLanguage.EN -> "AI Bot"
+        AppLanguage.EN -> "TRICK A4IF"
         AppLanguage.BN -> "এআই বট"
         AppLanguage.HI -> "एआई बॉट"
         AppLanguage.UR -> "اے آئی بوٹ"
@@ -152,7 +152,7 @@ object AppStrings {
     }
 
     fun aiGreeting(lang: AppLanguage): String = when (lang) {
-        AppLanguage.EN -> "Hi! I'm your TRICK A4IF AI Assistant. Ask me anything about YouTube, Google, tech, or verify whether a movie/video is real or fake."
+        AppLanguage.EN -> "Hi! I'm your TRICK A4IF Assistant. Ask me anything about YouTube, Google, tech, or verify whether a movie/video is real or fake."
         AppLanguage.BN -> "হাই! আমি TRICK A4IF এআই অ্যাসিস্ট্যান্ট। ইউটিউব, গুগল বা যেকোনো প্রশ্ন করুন, অথবা কোনো মুভি/ভিডিও আসল না ফেক তা যাচাই করুন।"
         AppLanguage.HI -> "नमस्ते! मैं TRICK A4IF एआई असिस्टेंट हूं। YouTube, Google या किसी भी विषय पर पूछें, या जांचें कि कोई मूवी/वीडियो असली है या नकली।"
         AppLanguage.UR -> "سلام! میں TRICK A4IF اے آئی اسسٹنٹ ہوں۔ YouTube، Google یا کسی بھی سوال کے لیے پوچھیں یا ویڈیو کی تصدیق کریں۔"

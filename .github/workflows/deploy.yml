@@ -202,10 +202,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
@@ -216,6 +216,10 @@ jobs:
       - name: Type-check web UI
         working-directory: web
         run: npx tsc --noEmit
+
+      - name: Run web & security tests
+        working-directory: web
+        run: npm test
 
       - name: Build Production Windows Installer & Portable EXE
         working-directory: web
@@ -315,6 +319,15 @@ jobs:
             if ! git diff --quiet version-manifest.json; then
               git add version-manifest.json
               git commit -m "chore(release): update version-manifest.json for ${RELEASE_TAG} [skip ci]"
-              git push origin "HEAD:${BRANCH}"
+              for attempt in 1 2 3; do
+                git pull --rebase --autostash origin "${BRANCH}"
+                if git push origin "HEAD:${BRANCH}"; then
+                  break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                  exit 1
+                fi
+                sleep 2
+              done
             fi
           fi

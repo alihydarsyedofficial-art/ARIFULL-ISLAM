@@ -74,7 +74,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install dependencies
         working-directory: web
@@ -83,6 +83,10 @@ jobs:
       - name: Type check
         working-directory: web
         run: npx tsc --noEmit
+
+      - name: Run web & security tests
+        working-directory: web
+        run: npm test
 
       - name: Build Web and EXE
         working-directory: web
