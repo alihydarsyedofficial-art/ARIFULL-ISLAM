@@ -168,11 +168,22 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
   const method = request.method.toUpperCase();
   const ip = getClientIp(request);
 
-  // Strict per-IP rate limit on public security endpoints
+  // Strict per-IP sliding-window rate limit on auth (5 attempts / 15 min) and public security endpoints
   if (path.startsWith('/api/auth/') || path.startsWith('/api/security/') || path.startsWith('/api/telemetry/')) {
-    const rl = checkRateLimit(`pub:${ip}:${path}`, path === '/api/auth/activate' ? 12 : 60, 60_000);
+    const isAuthAttempt = path === '/api/auth/activate' || path === '/api/auth/login';
+    const rl = checkRateLimit(
+      `pub:${ip}:${path}`,
+      isAuthAttempt ? 5 : 60,
+      isAuthAttempt ? 15 * 60_000 : 60_000,
+    );
     if (!rl.allowed) {
-      return errorResponse('RATE_LIMITED', 'Too many requests. Please wait a moment.', 429, allowedOrigin);
+      return errorResponse(
+        'RATE_LIMITED',
+        'Too many requests. Please wait before retrying.',
+        429,
+        allowedOrigin,
+        { 'Retry-After': String(rl.retryAfterSec || 60) },
+      );
     }
   }
 
@@ -645,11 +656,51 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
   if (path.startsWith('/api/admin/')) {
     const adminRl = checkRateLimit(`adm:${ip}:${path}`, 60, 60_000);
     if (!adminRl.allowed) {
-      return errorResponse('RATE_LIMITED', 'Too many admin requests. Please wait a moment.', 429, allowedOrigin);
+      return errorResponse(
+        'RATE_LIMITED',
+        'Too many admin requests. Please wait a moment.',
+        429,
+        allowedOrigin,
+        { 'Retry-After': String(adminRl.retryAfterSec || 60) },
+      );
     }
     const auth = await requireAdminAuth(request, env);
     if (!auth.ok) {
       return errorResponse(auth.code, auth.message, auth.status, allowedOrigin);
+    }
+
+    // ---- 3b. GET /api/admin/security-status ----
+    if (path === '/api/admin/security-status' && method === 'GET') {
+      const configured = isFirestoreConfigured(env);
+      const [codesDocs, blockedDocs, logsDocs] = configured
+        ? await Promise.all([
+            fsListCollection(env, 'activation_codes', 200).catch(() => []),
+            fsListCollection(env, 'blocked_entities', 200).catch(() => []),
+            fsListCollection(env, 'security_logs', 100).catch(() => []),
+          ])
+        : [[], [], []];
+      return jsonResponse(
+        {
+          ok: true,
+          firestoreConfigured: configured,
+          counts: {
+            activationCodes: codesDocs.length,
+            blockedEntities: blockedDocs.length,
+            recentSecurityLogs: logsDocs.length,
+          },
+          shields: {
+            sqliNoSqliBlocker: true,
+            xssScriptBlocker: true,
+            ssrfRedirectBlocker: true,
+            bruteForceRateLimitBlocker: true,
+            spamFeedBlocker: true,
+            roastingTrailerPolicy: true,
+          },
+          ts: Date.now(),
+        },
+        200,
+        allowedOrigin,
+      );
     }
 
     // ---- 4. /api/admin/codes ----

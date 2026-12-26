@@ -3582,5 +3582,46 @@ test('Negative security assertions block SSRF alternate IPs, prototype pollution
 
   const mainActivityKt = fs.readFileSync(path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'MainActivity.kt'), 'utf8');
   assert.equal(mainActivityKt.includes('Icons.Filled.SmartToy'), false);
+
+  // V2 assertions: server-side ownership 403, spam/bepaly blocker, login rate limit 429 + Retry-After, fmtFilter, channel name, Logout, RLS
+  assert.equal(ytHandler.isSpamOrGibberishTitle('bepaly live sports promo'), true);
+  assert.equal(ytHandler.isSpamOrGibberishTitle('Official Bangla Natok 2026'), false);
+  assert.equal(ytHandler.assertResourceOwnership({ ok: true, uid: 'user_a', isAdmin: false }, 'user_b').status, 403);
+  assert.equal(ytHandler.assertResourceOwnership({ ok: true, uid: 'user_a', isAdmin: false }, 'user_a').ok, true);
+  assert.equal(workerMod.assertResourceOwnership({ ok: true, uid: 'user_a', isAdmin: false }, 'user_b').status, 403);
+  assert.equal(workerMod.isSpamOrGibberishTitle('bepaly casino live'), true);
+
+  let got429 = false;
+  let gotRetryAfter = '';
+  for (let i = 0; i < 6; i += 1) {
+    const r = await worker.fetch(
+      new Request('https://edge.example.workers.dev/api/auth/activate', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '198.51.100.77', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'INVALID', deviceId: 'dev_test_001' }),
+      }),
+      {},
+    );
+    if (r.status === 429) {
+      got429 = true;
+      gotRetryAfter = String(r.headers.get('Retry-After') || '');
+      break;
+    }
+  }
+  assert.equal(got429, true, 'Auth endpoint must return 429 after 5 attempts');
+  assert.ok(Number(gotRetryAfter) >= 1, '429 response must include Retry-After header');
+
+  const dlQueueTsx = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'DownloadQueuePanel.tsx'), 'utf8');
+  assert.ok(dlQueueTsx.includes('const [fmtFilter, setFmtFilter]'));
+
+  const playerHostTsx = fs.readFileSync(path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'), 'utf8');
+  assert.ok(playerHostTsx.includes('data-testid="player-channel-name"'));
+
+  assert.ok(appTsx.includes('data-testid="admin-topbar-logout-btn"'));
+  assert.ok(appTsx.includes('data-testid="admin-sidebar-logout-btn"'));
+
+  const rulesTxt = fs.readFileSync(path.join(repoRoot, 'firestore.rules'), 'utf8');
+  assert.ok(rulesTxt.includes('match /watchEvents/{eventId}'));
+  assert.ok(rulesTxt.includes('match /playbackResume/{videoId}'));
 });
 

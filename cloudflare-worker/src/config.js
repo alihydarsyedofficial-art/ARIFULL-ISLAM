@@ -163,10 +163,33 @@ export function checkRateLimit(bucketKey, maxRequests = 30, windowMs = 60_000) {
     return { allowed: true, remaining: maxRequests - 1, resetAt: now + windowMs };
   }
   if (existing.count >= maxRequests) {
-    return { allowed: false, remaining: 0, resetAt: existing.resetAt };
+    const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    return { allowed: false, remaining: 0, resetAt: existing.resetAt, retryAfterSec };
   }
   existing.count += 1;
-  return { allowed: true, remaining: maxRequests - existing.count, resetAt: existing.resetAt };
+  return { allowed: true, remaining: maxRequests - existing.count, resetAt: existing.resetAt, retryAfterSec: 0 };
+}
+
+export function assertResourceOwnership(auth, resourceOwnerId) {
+  if (!auth || !auth.ok) {
+    return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'Authentication required.' };
+  }
+  if (auth.isAdmin === true) {
+    return { ok: true, status: 200 };
+  }
+  const callerUid = String(auth.uid || '').trim();
+  const ownerUid = String(resourceOwnerId || '').trim();
+  if (!callerUid || !ownerUid || callerUid !== ownerUid) {
+    return { ok: false, status: 403, code: 'FORBIDDEN_OWNERSHIP', message: 'Forbidden: resource ownership mismatch.' };
+  }
+  return { ok: true, status: 200 };
+}
+
+const WORKER_SPAM_GIBBERISH_RE =
+  /\b(bepaly|1xbet|melbet|mostbet|linebet|bet365|betwinner|parimatch|stake\s*casino|online\s*casino|slot\s*jackpot|free\s*spins\s*bonus|sportsbook\s*promo|crypto\s*giveaway\s*live|double\s*your\s*btc|elon\s*musk\s*live\s*giveaway)\b/i;
+
+export function isSpamOrGibberishTitle(title) {
+  return WORKER_SPAM_GIBBERISH_RE.test(String(title || ''));
 }
 
 function isBlockedIpv4Int(num) {

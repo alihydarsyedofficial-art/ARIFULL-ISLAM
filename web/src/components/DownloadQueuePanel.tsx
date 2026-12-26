@@ -162,7 +162,13 @@ export const DownloadQueuePanel: React.FC<DownloadQueuePanelProps> = ({
   onClearDone,
   onPlayCompleted,
 }) => {
+  const [fmtFilter, setFmtFilter] = React.useState<'ALL' | 'MP4' | 'MP3'>('ALL');
   if (!tasks.length) return null;
+
+  const visibleTasks =
+    fmtFilter === 'ALL'
+      ? tasks
+      : tasks.filter((task) => String(task.format || '').toUpperCase() === fmtFilter);
 
   const hasTerminal = tasks.some(
     (task) =>
@@ -196,8 +202,22 @@ export const DownloadQueuePanel: React.FC<DownloadQueuePanelProps> = ({
         )}
       </div>
 
+      <div className="chip-row" style={{ marginBottom: 8 }}>
+        {(['ALL', 'MP4', 'MP3'] as const).map((fmt) => (
+          <button
+            key={fmt}
+            type="button"
+            className={`chip ${fmtFilter === fmt ? 'selected' : ''}`}
+            onClick={() => setFmtFilter(fmt)}
+            data-testid={`dl_fmt_filter_${fmt.toLowerCase()}`}
+          >
+            {fmt}
+          </button>
+        ))}
+      </div>
+
       <div className="dl-queue-list">
-        {tasks.map((task) => {
+        {visibleTasks.map((task) => {
           const pct = Math.min(100, Math.max(0, Math.round(task.progressPercent || 0)));
           const isDownloading = task.status === 'DOWNLOADING';
           const isPaused = task.status === 'PAUSED';

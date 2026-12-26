@@ -4109,19 +4109,55 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       <div className="player-footer">
         <div className="player-footer-top">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            {(() => {
+              const mediaMeta = media as unknown as Record<string, string | undefined>;
+              const resolvedChannel = (
+                media.channel ||
+                mediaMeta.channelTitle ||
+                mediaMeta.author ||
+                mediaMeta.uploader ||
+                'TRICK A4IF Channel'
+              ).trim();
+              const avatarChar = (resolvedChannel[0] || 'T').toUpperCase();
+              return (
             <div className="player-title-block">
               <div className="player-title-text">{media.title}</div>
-              <div className="card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <span>
-                  {media.channel}
-                  {isMp3Mode ? ' • Audio' : media.source === 'OFFLINE_LOCAL' ? ' • Offline' : ''}
-                  {isAbActive && !isMp3Mode ? ` • A-B ${safety.abLoopA}s–${safety.abLoopB}s` : ''}
+              <div className="card-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 24,
+                    height: 24,
+                    borderRadius: 999,
+                    background: 'linear-gradient(135deg, var(--primary), #fb7185)',
+                    color: '#ffffff',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    flexShrink: 0,
+                  }}
+                >
+                  {avatarChar}
                 </span>
-                {media.channel && onToggleSubscribeChannel && (
+                <span
+                  data-testid="player-channel-name"
+                  style={{ color: '#f8fafc', fontWeight: 700, fontSize: 13.5, letterSpacing: '0.01em' }}
+                >
+                  {resolvedChannel}
+                </span>
+                {(isMp3Mode || media.source === 'OFFLINE_LOCAL' || (isAbActive && !isMp3Mode)) && (
+                  <span style={{ color: 'var(--muted)', fontSize: 12 }}>
+                    {isMp3Mode ? '• Audio' : media.source === 'OFFLINE_LOCAL' ? '• Offline' : ''}
+                    {isAbActive && !isMp3Mode ? ` • A-B ${safety.abLoopA}s–${safety.abLoopB}s` : ''}
+                  </span>
+                )}
+                {resolvedChannel && onToggleSubscribeChannel && (
                   <button
                     type="button"
                     data-testid="player-subscribe-btn"
-                    onClick={() => onToggleSubscribeChannel(media.channel)}
+                    onClick={() => onToggleSubscribeChannel(resolvedChannel)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -4142,6 +4178,8 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                 )}
               </div>
             </div>
+              );
+            })()}
           </div>
           <div className="player-controls-anchor" ref={downloadAnchorRef}>
             <div

@@ -2022,9 +2022,26 @@ export default function App() {
         const res = await fetchApiWithEdgeFallback(`/api/yt?${params.toString()}`);
         if (!res.ok) return;
         const data = await res.json();
-        const incoming: MediaItem[] = Array.isArray(data?.items)
-          ? (data.items as MediaItem[]).map((it) => annotateWebItemAuthenticity(it))
-          : [];
+        const seenLatestIds = new Set<string>();
+        const incoming: MediaItem[] = [];
+        const pushUnique = (rawList: unknown) => {
+          if (!Array.isArray(rawList)) return;
+          for (const rawItem of rawList as MediaItem[]) {
+            if (!rawItem?.id || seenLatestIds.has(rawItem.id)) continue;
+            seenLatestIds.add(rawItem.id);
+            incoming.push(annotateWebItemAuthenticity(rawItem));
+          }
+        };
+        pushUnique(data?.items);
+        if (incoming.length < 16) {
+          const extraParams = new URLSearchParams(params);
+          extraParams.set('q', 'latest bangla natok 2026 full drama new hindi dubbed full movie hd');
+          const extraRes = await fetchApiWithEdgeFallback(`/api/yt?${extraParams.toString()}`).catch(() => null);
+          if (extraRes?.ok) {
+            const extraData = await extraRes.json().catch(() => null);
+            pushUnique(extraData?.items);
+          }
+        }
         const completedAt = Date.now();
         lastLatestMoviesFetchAtRef.current = completedAt;
         writeLastLatestMoviesFetchAt(completedAt);
@@ -2700,7 +2717,9 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = subscribeAdminAuthState((session) => {
       setAdminSession(session);
-      setControllerUnlocked(Boolean(session?.emailVerified));
+      if (!session?.emailVerified) {
+        setControllerUnlocked(false);
+      }
     });
     const hadRedirectPending = consumeAdminRedirectPending();
     if (hadRedirectPending) {
@@ -8710,7 +8729,7 @@ export default function App() {
         onAdminSignedIn={(session) => {
           setWebBanStatus(null);
           setAdminSession(session);
-          setControllerUnlocked(Boolean(session?.emailVerified));
+          if (!session?.emailVerified) setControllerUnlocked(false);
           if (session?.emailVerified) {
             setActivationState({
               status: 'allowed',
@@ -11135,16 +11154,38 @@ export default function App() {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               {controllerUnlocked && adminSession?.emailVerified && (
-                <button
-                  type="button"
-                  className="mini-btn"
-                  onClick={() => {
-                    setAdminSidebarOpen(false);
-                    setShowHiddenController(false);
-                  }}
-                >
-                  YouTube
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setAdminSidebarOpen(false);
+                      setShowHiddenController(false);
+                    }}
+                  >
+                    YouTube
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="admin-topbar-logout-btn"
+                    className="mini-btn"
+                    style={{
+                      background: 'rgba(239,68,68,0.18)',
+                      borderColor: 'rgba(248,113,113,0.55)',
+                      color: '#FCA5A5',
+                      fontWeight: 700,
+                    }}
+                    onClick={async () => {
+                      await signOutMasterAdmin();
+                      setAdminSession(null);
+                      setControllerUnlocked(false);
+                      setAdminSidebarOpen(false);
+                      setControllerStatus('Signed out cleanly. Admin Studio locked.');
+                    }}
+                  >
+                    Logout
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -11402,11 +11443,35 @@ export default function App() {
                       marginTop: 'auto',
                       padding: '10px 8px 4px',
                       borderTop: '1px solid rgba(255,255,255,0.08)',
-                      fontSize: 11,
-                      color: '#64748B',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
                     }}
                   >
-                    Developer: <strong style={{ color: '#E2E8F0' }}>TRICK A4IF</strong>
+                    <button
+                      type="button"
+                      data-testid="admin-sidebar-logout-btn"
+                      className="admin-nav-btn"
+                      style={{
+                        background: 'rgba(239,68,68,0.16)',
+                        border: '1px solid rgba(248,113,113,0.45)',
+                        color: '#FCA5A5',
+                        fontWeight: 700,
+                        justifyContent: 'center',
+                      }}
+                      onClick={async () => {
+                        await signOutMasterAdmin();
+                        setAdminSession(null);
+                        setControllerUnlocked(false);
+                        setAdminSidebarOpen(false);
+                        setControllerStatus('Signed out cleanly. Admin Studio locked.');
+                      }}
+                    >
+                      <span>Logout Admin Session</span>
+                    </button>
+                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                      Powered by <strong style={{ color: '#E2E8F0' }}>TRICK A4IF</strong>
+                    </div>
                   </div>
                 </aside>
 
@@ -11592,7 +11657,7 @@ export default function App() {
                           adminSession={adminSession}
                           onAdminSessionChange={(session) => {
                             setAdminSession(session);
-                            setControllerUnlocked(Boolean(session?.emailVerified));
+                            if (!session?.emailVerified) setControllerUnlocked(false);
                           }}
                           onUpdateAdminConfig={updateAdminConfig}
                           onStatus={setControllerStatus}

@@ -21,7 +21,10 @@
 import { handleSecurityAndAdminRoute } from './src/securityRoutes.js';
 import { handleSubtitleTracks, handleSubtitleTranslate } from './src/subtitles.js';
 import { handleRecommendations } from './src/recommendations.js';
-import { WORKER_VERSION, isPrivateOrMetadataHost, readSafeJsonBody, sanitizeJsonObject } from './src/config.js';
+import { WORKER_VERSION, isPrivateOrMetadataHost, readSafeJsonBody, sanitizeJsonObject,
+  assertResourceOwnership,
+  isSpamOrGibberishTitle,
+} from './src/config.js';
 
 const DEFAULT_ORIGIN_API = '';
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
@@ -2359,6 +2362,8 @@ export {
   isAllowedUpstreamMediaUrl,
   isPrivateOrMetadataHost,
   sanitizeJsonObject,
+  assertResourceOwnership,
+  isSpamOrGibberishTitle,
   inferNormalizedAudioMime,
   resolveAllowedCorsOrigin,
   parseYouTubeCookieInput,

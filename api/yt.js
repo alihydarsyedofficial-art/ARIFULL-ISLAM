@@ -8972,7 +8972,31 @@ module.exports.buildSapisidHashAuthHeader = buildSapisidHashAuthHeader;
 module.exports.extractYouTubeSigOpsFromJs = extractYouTubeSigOpsFromJs;
 module.exports.applyYouTubeSigOps = applyYouTubeSigOps;
 module.exports.decipherYouTubeCipherUrl = decipherYouTubeCipherUrl;
+const YT_SPAM_GIBBERISH_RE =
+  /\b(bepaly|1xbet|melbet|mostbet|linebet|bet365|betwinner|parimatch|stake\s*casino|online\s*casino|slot\s*jackpot|free\s*spins\s*bonus|sportsbook\s*promo|crypto\s*giveaway\s*live|double\s*your\s*btc|elon\s*musk\s*live\s*giveaway)\b/i;
+
+function isSpamOrGibberishTitle(title) {
+  return YT_SPAM_GIBBERISH_RE.test(String(title || ''));
+}
+
+function assertResourceOwnership(auth, resourceOwnerId) {
+  if (!auth || !auth.ok) {
+    return { ok: false, status: 401, code: 'UNAUTHORIZED' };
+  }
+  if (auth.isAdmin === true) {
+    return { ok: true, status: 200 };
+  }
+  const callerUid = String(auth.uid || '').trim();
+  const ownerUid = String(resourceOwnerId || '').trim();
+  if (!callerUid || !ownerUid || callerUid !== ownerUid) {
+    return { ok: false, status: 403, code: 'FORBIDDEN_OWNERSHIP' };
+  }
+  return { ok: true, status: 200 };
+}
+
 module.exports.isPrivateOrBlockedHost = isPrivateOrBlockedHost;
 module.exports.isAllowedMediaProxyUrl = isAllowedMediaProxyUrl;
 module.exports.resolveAllowedCorsOrigin = resolveAllowedCorsOrigin;
 module.exports.stripDangerousObjectKeys = stripDangerousObjectKeys;
+module.exports.isSpamOrGibberishTitle = isSpamOrGibberishTitle;
+module.exports.assertResourceOwnership = assertResourceOwnership;

@@ -56,6 +56,10 @@ object ContentShieldFilter {
         "(?i)\\b(movie\\s*explained|story\\s*explained|ending\\s*explained|full\\s*movie\\s*explained|film\\s*explained|explained\\s*in\\s*(bangla|bengali|hindi|urdu|english)|movie\\s*recap|story\\s*recap|plot\\s*explained|movie\\s*review|honest\\s*review|public\\s*review|spoiler\\s*explained|breakdown|full\\s*story\\s*in\\s*\\d+\\s*min|coming\\s*soon|watch\\s*before\\s*deleted|leaked\\s*full\\s*movie|full\\s*movie\\s*facts|scene\\s*explained)\\b|এক্সপ্লেইন|এক্সপ্লেইনড|গল্প\\s*ব্যাখ্যা|মুভি\\s*ব্যাখ্যা|রিক্যাপ|মুভি\\s*রিভিউ|রিভিউ\\s*ভিডিও|ভংচং|এখন\\s*আসছে|একটু\\s*পর\\s*আসবে|কাহিনি\\s*সংক্ষেপ|कहानी\\s*एक्सप्लेन|एक्सप्लेन|रीकैप|मूवी\\s*रिव्यू|समझाया|ایکسپلین|ریکیپ"
     )
 
+    private val spamGibberishRegex = Regex(
+        "(?i)\\b(bepaly|1xbet|melbet|mostbet|linebet|bet365|betwinner|parimatch|stake\\s*casino|online\\s*casino|slot\\s*jackpot|free\\s*spins\\s*bonus|sportsbook\\s*promo|crypto\\s*giveaway\\s*live|double\\s*your\\s*btc|elon\\s*musk\\s*live\\s*giveaway)\\b"
+    )
+
     private val fakeDummyRegex = Regex(
         "(?i)\\b(fake\\s*full\\s*movie|fan\\s*made\\s*full\\s*movie|concept\\s*movie|dummy\\s*video|prank\\s*movie|full\\s*movie\\s*in\\s*hindi\\s*dubbed\\s*\\d{4}\\s*new\\s*leaked|clickbait|scam\\s*movie|wrong\\s*movie|edited\\s*thumbnail|ai\\s*generated\\s*movie|full\\s*movie\\s*part\\s*1\\s*whatsapp|status\\s*full\\s*movie|new\\s*release\\s*full\\s*movie\\s*leak)\\b|ফেক\\s*মুভি|ভুয়া\\s*মুভি|ভুয়া\\s*মুভি|ডামি\\s*ভিডিও|নকল\\s*মুভি|এডিটেড\\s*থাম্বনেইল|লিংক\\s*ডেসক্রিপশনে|फेक\\s*मूवी|नकली\\s*फिल्म|डमी\\s*वीडियो|गलत\\s*थंबनेल"
     )
@@ -100,7 +104,7 @@ object ContentShieldFilter {
             if (item.possibleFakeMismatch) {
                 return ShieldBlockCategory.FAKE_THUMBNAIL
             }
-            if (fakeDummyRegex.containsMatchIn(combined)) {
+            if (fakeDummyRegex.containsMatchIn(combined) || spamGibberishRegex.containsMatchIn(combined)) {
                 return ShieldBlockCategory.FAKE_THUMBNAIL
             }
             // Bogus "Full Movie" claim under 12 minutes on an unverified channel is classic fake/bait
@@ -182,5 +186,6 @@ object ContentShieldFilter {
     fun isTrailerText(text: String): Boolean = trailerRegex.containsMatchIn(text)
     fun isRoastText(text: String): Boolean = roastRegex.containsMatchIn(text)
     fun isExplainText(text: String): Boolean = explainClickbaitRegex.containsMatchIn(text)
-    fun isFakeDummyText(text: String): Boolean = fakeDummyRegex.containsMatchIn(text)
+    fun isSpamOrGibberishText(text: String): Boolean = spamGibberishRegex.containsMatchIn(text)
+    fun isFakeDummyText(text: String): Boolean = fakeDummyRegex.containsMatchIn(text) || spamGibberishRegex.containsMatchIn(text)
 }

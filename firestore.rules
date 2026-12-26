@@ -106,8 +106,11 @@ service cloud.firestore {
              f.keys().hasOnly([
                'apkDownloadInDrawer', 'search', 'zones', 'mp4Mode', 'mp3Mode',
                'backgroundAudio', 'downloads', 'aiAssistant', 'autoDub',
-               'sponsorSkip', 'faceBlur', 'playlists', 'queue', 'offlineLibrary', 'updateChecker'
+               'sponsorSkip', 'faceBlur', 'playlists', 'queue', 'offlineLibrary', 'updateChecker',
+               'blockRoasting', 'blockTrailers'
              ]) &&
+             (!('blockRoasting' in f) || f.blockRoasting is bool) &&
+             (!('blockTrailers' in f) || f.blockTrailers is bool) &&
              (!('apkDownloadInDrawer' in f) || f.apkDownloadInDrawer is bool) &&
              (!('search' in f) || f.search is bool) &&
              (!('zones' in f) || f.zones is bool) &&
@@ -326,6 +329,36 @@ service cloud.firestore {
                          isValidAiCreation(incoming(), userId);
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(creationId);
+      }
+
+      match /watchEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll(['ownerId', 'videoId', 'openedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'videoId', 'title', 'channel', 'mode', 'openedAt']) &&
+                         incoming().ownerId is string && incoming().ownerId == userId &&
+                         isValidVideoId(incoming().videoId) &&
+                         incoming().openedAt is timestamp && incoming().openedAt <= request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      match /playbackResume/{videoId} {
+        allow get: if isOwner(userId) && isValidVideoId(videoId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidVideoId(videoId) &&
+                                 incoming().keys().hasAll(['ownerId', 'videoId', 'positionSec', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['ownerId', 'videoId', 'positionSec', 'durationSec', 'mode', 'updatedAt']) &&
+                                 incoming().ownerId is string && incoming().ownerId == userId &&
+                                 incoming().videoId == videoId &&
+                                 incoming().positionSec is number && incoming().positionSec >= 0 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                                 (!exists(/databases/$(database)/documents/users/$(userId)/playbackResume/$(videoId)) ||
+                                  incoming().ownerId == existing().ownerId);
+        allow delete: if isOwner(userId) && isValidVideoId(videoId);
       }
     }
 

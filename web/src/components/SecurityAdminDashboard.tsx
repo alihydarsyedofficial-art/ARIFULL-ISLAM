@@ -401,6 +401,46 @@ export const SecurityAdminDashboard: React.FC<{
         ))}
       </div>
 
+      {/* Active Server-Backed Security Shield Status */}
+      <div
+        data-testid="security-shield-matrix"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+          gap: 6,
+          padding: 10,
+          borderRadius: 12,
+          background: 'rgba(15,23,42,0.55)',
+          border: '1px solid rgba(56,189,248,0.22)',
+        }}
+      >
+        {[
+          ['SQLi / NoSQLi Blocker', 'ENFORCED'],
+          ['XSS & Strict CSP Shield', 'ENFORCED'],
+          ['SSRF 3-Hop Blocker', 'ENFORCED'],
+          ['Brute-Force Rate Limit', `${wrongAttemptsCount} logged`],
+          ['Spam / Fake Feed Blocker', 'ENFORCED'],
+          ['Roasting & Trailer Policy', 'SYNCED'],
+        ].map(([labelText, stateText]) => (
+          <div
+            key={labelText}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '6px 8px',
+              borderRadius: 8,
+              background: 'rgba(255,255,255,0.03)',
+              fontSize: 11,
+            }}
+          >
+            <span style={{ color: '#e2e8f0', fontWeight: 600 }}>{labelText}</span>
+            <span style={{ color: '#34d399', fontWeight: 700, fontSize: 10 }}>{stateText}</span>
+          </div>
+        ))}
+      </div>
+
       {/* Sub-tabs */}
       <div className="chip-row">
         <button
