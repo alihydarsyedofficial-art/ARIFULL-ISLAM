@@ -21,10 +21,7 @@
 import { handleSecurityAndAdminRoute } from './src/securityRoutes.js';
 import { handleSubtitleTracks, handleSubtitleTranslate } from './src/subtitles.js';
 import { handleRecommendations } from './src/recommendations.js';
-import { WORKER_VERSION, isPrivateOrMetadataHost, readSafeJsonBody, sanitizeJsonObject,
-  assertResourceOwnership,
-  isSpamOrGibberishTitle,
-} from './src/config.js';
+import { WORKER_VERSION } from './src/config.js';
 
 const DEFAULT_ORIGIN_API = '';
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
@@ -116,8 +113,8 @@ const STATIC_ALLOWED_ORIGIN_HOSTS = new Set([
 
 function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost = '') {
   const origin = String(rawOrigin || '').trim();
-  if (!origin || origin === 'null') return '';
-  if (origin.startsWith('file://') || origin.startsWith('capacitor://') || origin.startsWith('app://')) {
+  if (!origin || origin.toLowerCase() === 'null') return '';
+  if (origin.startsWith('capacitor://') || origin.startsWith('app://')) {
     return origin;
   }
   const extraSet = new Set(
@@ -137,8 +134,8 @@ function resolveAllowedCorsOrigin(rawOrigin, extraAllowedCsv = '', requestHost =
       if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.run.app')) {
         return origin;
       }
-      if (extraSet.has(host)) return origin;
     }
+    if (extraSet.has(host)) return origin;
   } catch {
     return '';
   }
@@ -181,6 +178,59 @@ function applyAllowedOriginHeader(response, allowedOrigin) {
   });
 }
 
+function parseEdgeIpv4Part(part) {
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return Number.NaN;
+}
+
+function isBlockedEdgeHostname(rawHost) {
+  const host = String(rawHost || '').toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '127.0.0.1' ||
+    host === '::' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.includes(':')
+  ) {
+    return true;
+  }
+  if (/^[0-9a-fx.]+$/i.test(host)) {
+    const parts = host.split('.');
+    if (parts.length >= 1 && parts.length <= 4 && parts.every(Boolean)) {
+      const nums = parts.map(parseEdgeIpv4Part);
+      if (nums.every((n) => Number.isFinite(n) && n >= 0)) {
+        let value = 0;
+        let valid = true;
+        if (nums.length === 1 && nums[0] <= 0xffffffff) value = nums[0] >>> 0;
+        else if (nums.length === 2 && nums[0] <= 255 && nums[1] <= 0xffffff) value = ((nums[0] << 24) | nums[1]) >>> 0;
+        else if (nums.length === 3 && nums[0] <= 255 && nums[1] <= 255 && nums[2] <= 0xffff) value = ((nums[0] << 24) | (nums[1] << 16) | nums[2]) >>> 0;
+        else if (nums.length === 4 && nums.every((n) => n <= 255)) value = ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+        else valid = false;
+        if (valid) {
+          const a = (value >>> 24) & 255;
+          const b = (value >>> 16) & 255;
+          if (
+            a === 0 || a === 10 || a === 127 ||
+            (a === 100 && b >= 64 && b <= 127) ||
+            (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168) ||
+            a >= 224
+          ) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function isAllowedUpstreamMediaUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || '').trim());
@@ -188,9 +238,7 @@ function isAllowedUpstreamMediaUrl(rawUrl) {
     if (parsed.username || parsed.password) return false;
     if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (!host || isPrivateOrMetadataHost(host)) {
-      return false;
-    }
+    if (isBlockedEdgeHostname(host)) return false;
     return ALLOWED_MEDIA_HOST_SUFFIXES.some(
       (suffix) => host === suffix || host.endsWith(`.${suffix}`),
     );
@@ -1107,7 +1155,7 @@ async function handleDirectEdgeProxy(request, reqUrl, colo) {
         ? null
         : JSON.stringify({
             ok: false,
-            error: err instanceof Error ? err.message : 'Edge proxy failed',
+            error: 'Edge proxy failed',
             mirrorHost,
           }),
       {
@@ -1165,7 +1213,10 @@ function normalizePipedEdgeItems(rawItems) {
       id,
       title: String(obj.title || 'Untitled Video'),
       channel: String(obj.uploaderName || 'YouTube'),
-      thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      thumbnailUrl:
+        typeof obj.thumbnail === 'string' && obj.thumbnail.startsWith('https://')
+          ? obj.thumbnail
+          : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
       durationSec,
       durationText: isShort && !durationSec ? 'SHORTS' : formatEdgeDuration(durationSec),
       viewsText: formatEdgeViews(viewsCount),
@@ -1208,395 +1259,7 @@ function normalizeInvidiousEdgeItems(rawItems) {
   return out;
 }
 
-const EDGE_EXPLORE_QUERY_BUCKETS = {
-  BD: [
-    'bangla new natok 2026',
-    'bangla trending song official',
-    'bangladesh news live today',
-    'bangla comedy natok full',
-    'cricket highlights bangladesh',
-    'tech review bangla 2026',
-    'bangla waz mahfil new',
-    'bangla travel vlog',
-  ],
-  IN: [
-    'hindi new song 2026 official',
-    'indian comedy show latest',
-    'cricket highlights india',
-    'bollywood music hits 2026',
-    'tech review hindi 2026',
-    'indian street food vlog',
-  ],
-  GLOBAL: [
-    'trending music video 2026',
-    'world news today',
-    'tech review 2026',
-    'sports highlights today',
-    'documentary full hd',
-    'gaming highlights 2026',
-  ],
-};
-
-const EDGE_SHORTS_QUERY_BUCKETS = {
-  BD: ['bangla funny shorts', 'bangla viral shorts', 'cricket shorts', 'music shorts'],
-  IN: ['hindi viral shorts', 'comedy shorts india', 'cricket shorts', 'music shorts'],
-  GLOBAL: ['viral shorts', 'funny shorts', 'tech shorts', 'sports shorts'],
-};
-
-function parseEdgeDurationTextToSec(text) {
-  const s = String(text || '').trim();
-  if (!s || /live|upcoming|premiere/i.test(s)) return 0;
-  const parts = s.split(':').map((p) => Number.parseInt(p, 10));
-  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parts.length === 1 ? parts[0] : 0;
-}
-
-function parseEdgeViewsText(text) {
-  const raw = String(text || '').replace(/,/g, '').trim();
-  const m = raw.match(/([0-9]+(?:\.[0-9]+)?)\s*([KMB])?/i);
-  if (!m) return 0;
-  const num = Number.parseFloat(m[1]);
-  if (!Number.isFinite(num)) return 0;
-  const unit = (m[2] || '').toUpperCase();
-  if (unit === 'B') return Math.round(num * 1_000_000_000);
-  if (unit === 'M') return Math.round(num * 1_000_000);
-  if (unit === 'K') return Math.round(num * 1_000);
-  return Math.round(num);
-}
-
-function extractEdgeRunText(obj) {
-  if (!obj) return '';
-  if (typeof obj === 'string') return obj.trim();
-  if (typeof obj.simpleText === 'string') return obj.simpleText.trim();
-  if (typeof obj.content === 'string') return obj.content.trim();
-  if (Array.isArray(obj.runs)) {
-    return obj.runs.map((r) => String(r?.text || '')).join('').trim();
-  }
-  return '';
-}
-
-function extractEdgeInnerTubeItems(payload, options = {}) {
-  const seen = new Set();
-  const out = [];
-  const stack = [payload];
-  let visited = 0;
-
-  while (stack.length > 0 && visited < 18000 && out.length < 80) {
-    const node = stack.pop();
-    visited += 1;
-    if (!node || typeof node !== 'object') continue;
-    if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i -= 1) {
-        if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
-      }
-      continue;
-    }
-
-    const vr = node.videoRenderer || node.compactVideoRenderer || node.gridVideoRenderer;
-    if (vr && typeof vr === 'object') {
-      const id = String(vr.videoId || '').trim();
-      if (VIDEO_ID_REGEX.test(id) && !seen.has(id)) {
-        const title = extractEdgeRunText(vr.title);
-        if (title) {
-          seen.add(id);
-          const channel =
-            extractEdgeRunText(vr.ownerText) ||
-            extractEdgeRunText(vr.longBylineText) ||
-            extractEdgeRunText(vr.shortBylineText) ||
-            'YouTube';
-          const durationText = extractEdgeRunText(vr.lengthText);
-          const durationSec = parseEdgeDurationTextToSec(durationText);
-          const viewsText =
-            extractEdgeRunText(vr.shortViewCountText) ||
-            extractEdgeRunText(vr.viewCountText) ||
-            '';
-          const viewsCount = parseEdgeViewsText(viewsText);
-          const thumbs = vr.thumbnail?.thumbnails;
-          const thumbUrl =
-            Array.isArray(thumbs) && thumbs.length > 0 && typeof thumbs[thumbs.length - 1]?.url === 'string'
-              ? thumbs[thumbs.length - 1].url
-              : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
-          const isShort =
-            Boolean(options.forceShort) ||
-            (durationSec > 0 && durationSec <= 60 && /#shorts?\b/i.test(title));
-          const isVerifiedChannel = Array.isArray(vr.ownerBadges)
-            ? vr.ownerBadges.some((b) =>
-                /VERIFIED/i.test(String(b?.metadataBadgeRenderer?.style || '')),
-              )
-            : false;
-          out.push({
-            id,
-            title,
-            channel,
-            thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-            durationSec,
-            durationText: durationText || (isShort ? 'SHORTS' : formatEdgeDuration(durationSec)),
-            viewsText: viewsText || formatEdgeViews(viewsCount),
-            viewsCount,
-            uploadedTimestamp: 0,
-            source: 'YOUTUBE',
-            isShort,
-            isVerifiedChannel,
-          });
-        }
-      }
-    }
-
-    const sv = node.shortsLockupViewModel || node.reelItemRenderer;
-    if (sv && typeof sv === 'object') {
-      const id = String(
-        sv.videoId ||
-          sv.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId ||
-          sv.navigationEndpoint?.reelWatchEndpoint?.videoId ||
-          '',
-      ).trim();
-      if (VIDEO_ID_REGEX.test(id) && !seen.has(id)) {
-        const title =
-          extractEdgeRunText(sv.overlayMetadata?.primaryText) ||
-          extractEdgeRunText(sv.headline) ||
-          extractEdgeRunText(sv.accessibilityText) ||
-          'YouTube Short';
-        seen.add(id);
-        const viewsText =
-          extractEdgeRunText(sv.overlayMetadata?.secondaryText) ||
-          extractEdgeRunText(sv.viewCountText) ||
-          '';
-        const viewsCount = parseEdgeViewsText(viewsText);
-        out.push({
-          id,
-          title,
-          channel: 'YouTube Shorts',
-          thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-          durationSec: 45,
-          durationText: 'SHORTS',
-          viewsText: viewsText || formatEdgeViews(viewsCount),
-          viewsCount,
-          uploadedTimestamp: 0,
-          source: 'YOUTUBE',
-          isShort: true,
-          isVerifiedChannel: false,
-        });
-      }
-    }
-
-    for (const val of Object.values(node)) {
-      if (val && typeof val === 'object') stack.push(val);
-    }
-  }
-  return out;
-}
-
-const EDGE_CONSENT_COOKIE = 'SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+';
-
-function parseIso8601DurationSec(iso) {
-  const m = String(iso || '').match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
-  if (!m) return 0;
-  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
-}
-
-async function fetchEdgeYouTubeDataApi(mode, { gl = 'BD', query = '', maxResults = 36, apiKey = '' } = {}) {
-  const key = String(apiKey || '').trim();
-  if (!key) return [];
-  try {
-    if (mode === 'trending') {
-      const url = `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&chart=mostPopular&regionCode=${encodeURIComponent(gl)}&maxResults=${Math.min(50, maxResults)}&key=${encodeURIComponent(key)}`;
-      const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 4000);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return (Array.isArray(data?.items) ? data.items : []).map((it) => {
-        const id = String(it?.id || '').trim();
-        if (!VIDEO_ID_REGEX.test(id)) return null;
-        const durationSec = parseIso8601DurationSec(it?.contentDetails?.duration);
-        const viewsCount = Math.max(0, Number(it?.statistics?.viewCount) || 0);
-        const title = String(it?.snippet?.title || 'Untitled Video');
-        const isShort = durationSec > 0 && durationSec <= 60 && /#shorts?\b/i.test(title);
-        return {
-          id,
-          title,
-          channel: String(it?.snippet?.channelTitle || 'YouTube'),
-          thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-          durationSec,
-          durationText: isShort ? 'SHORTS' : formatEdgeDuration(durationSec),
-          viewsText: formatEdgeViews(viewsCount),
-          viewsCount,
-          uploadedTimestamp: it?.snippet?.publishedAt ? Date.parse(it.snippet.publishedAt) || 0 : 0,
-          source: 'YOUTUBE',
-          isShort,
-          isVerifiedChannel: false,
-        };
-      }).filter(Boolean);
-    }
-
-    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&regionCode=${encodeURIComponent(gl)}&maxResults=${Math.min(40, maxResults)}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(key)}`;
-    const sRes = await fetchWithTimeout(searchUrl, { headers: { Accept: 'application/json' } }, 4000);
-    if (!sRes.ok) return [];
-    const sData = await sRes.json();
-    const ids = (Array.isArray(sData?.items) ? sData.items : [])
-      .map((it) => String(it?.id?.videoId || '').trim())
-      .filter((id) => VIDEO_ID_REGEX.test(id));
-    if (!ids.length) return [];
-
-    const detailsUrl = `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&id=${encodeURIComponent(ids.join(','))}&key=${encodeURIComponent(key)}`;
-    const dRes = await fetchWithTimeout(detailsUrl, { headers: { Accept: 'application/json' } }, 4000);
-    if (!dRes.ok) return [];
-    const dData = await dRes.json();
-    return (Array.isArray(dData?.items) ? dData.items : []).map((it) => {
-      const id = String(it?.id || '').trim();
-      if (!VIDEO_ID_REGEX.test(id)) return null;
-      const durationSec = parseIso8601DurationSec(it?.contentDetails?.duration);
-      const viewsCount = Math.max(0, Number(it?.statistics?.viewCount) || 0);
-      const title = String(it?.snippet?.title || 'Untitled Video');
-      const isShort = durationSec > 0 && durationSec <= 60 && /#shorts?\b/i.test(title);
-      return {
-        id,
-        title,
-        channel: String(it?.snippet?.channelTitle || 'YouTube'),
-        thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-        durationSec,
-        durationText: isShort ? 'SHORTS' : formatEdgeDuration(durationSec),
-        viewsText: formatEdgeViews(viewsCount),
-        viewsCount,
-        uploadedTimestamp: it?.snippet?.publishedAt ? Date.parse(it.snippet.publishedAt) || 0 : 0,
-        source: 'YOUTUBE',
-        isShort,
-        isVerifiedChannel: false,
-      };
-    }).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-async function fetchEdgeInnerTubeFeed(endpoint, bodyPayload, gl = 'BD', hl = 'en', timeoutMs = 4200) {
-  const clients = [
-    {
-      clientName: 'ANDROID',
-      clientVersion: '19.44.38',
-      clientId: '3',
-      userAgent: 'com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US; Pixel 8 Pro) gzip',
-      extra: { androidSdkVersion: 34, osName: 'Android', osVersion: '14' },
-      isWeb: false,
-    },
-    {
-      clientName: 'WEB',
-      clientVersion: '2.20250214.01.00',
-      clientId: '1',
-      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-      extra: {},
-      isWeb: true,
-    },
-  ];
-  for (const c of clients) {
-    try {
-      const payload = {
-        context: {
-          client: {
-            clientName: c.clientName,
-            clientVersion: c.clientVersion,
-            hl: hl || 'en',
-            gl: gl || 'BD',
-            ...c.extra,
-          },
-        },
-        ...bodyPayload,
-      };
-      const headers = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent': c.userAgent,
-        'X-YouTube-Client-Name': c.clientId,
-        'X-YouTube-Client-Version': c.clientVersion,
-      };
-      if (c.isWeb) {
-        headers.Origin = 'https://www.youtube.com';
-        headers.Referer = 'https://www.youtube.com/';
-        headers.Cookie = EDGE_CONSENT_COOKIE;
-      }
-      const res = await fetchWithTimeout(
-        `https://www.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`,
-        { method: 'POST', headers, body: JSON.stringify(payload) },
-        timeoutMs,
-      );
-      if (!res.ok) continue;
-      const json = await res.json();
-      if (json && typeof json === 'object') return json;
-    } catch {
-      // try next InnerTube client
-    }
-  }
-  return null;
-}
-
-function extractYtInitialDataFromHtml(html) {
-  const text = String(html || '');
-  const markers = ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = '];
-  for (const marker of markers) {
-    const startIdx = text.indexOf(marker);
-    if (startIdx === -1) continue;
-    const jsonStart = text.indexOf('{', startIdx + marker.length);
-    if (jsonStart === -1) continue;
-    let depth = 0;
-    let inStr = false;
-    let escaped = false;
-    const limit = Math.min(text.length, jsonStart + 1_800_000);
-    for (let i = jsonStart; i < limit; i += 1) {
-      const ch = text[i];
-      if (inStr) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === '\\') {
-          escaped = true;
-        } else if (ch === '"') {
-          inStr = false;
-        }
-        continue;
-      }
-      if (ch === '"') {
-        inStr = true;
-      } else if (ch === '{') {
-        depth += 1;
-      } else if (ch === '}') {
-        depth -= 1;
-        if (depth === 0) {
-          try {
-            return JSON.parse(text.slice(jsonStart, i + 1));
-          } catch {
-            break;
-          }
-        }
-      }
-    }
-  }
-  return null;
-}
-
-async function fetchEdgeYouTubeHtmlData(url, gl = 'BD', hl = 'en', timeoutMs = 4400) {
-  try {
-    const res = await fetchWithTimeout(
-      url,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'text/html,application/xhtml+xml',
-          'Accept-Language': `${hl || 'en'}-${gl || 'BD'},en;q=0.9`,
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-          Cookie: EDGE_CONSENT_COOKIE,
-        },
-      },
-      timeoutMs,
-    );
-    if (!res.ok) return null;
-    const html = await res.text();
-    return extractYtInitialDataFromHtml(html);
-  } catch {
-    return null;
-  }
-}
-
-async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
+async function handleEdgeFeedFallback(action, reqUrl, colo) {
   if (action === 'suggest') {
     const q = String(reqUrl.searchParams.get('q') || '').trim();
     if (!q) {
@@ -1626,140 +1289,23 @@ async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
   }
 
   const gl = String(reqUrl.searchParams.get('gl') || 'BD').trim().toUpperCase().slice(0, 2) || 'BD';
-  const isFreshFallback =
-    reqUrl.searchParams.get('fresh') === '1' ||
-    reqUrl.searchParams.get('refresh') === '1' ||
-    Boolean((reqUrl.searchParams.get('exclude') || '').trim());
-  const rawSeed = Math.max(0, Number.parseInt(reqUrl.searchParams.get('seed') || '0', 10) || 0);
-  const contParam = String(reqUrl.searchParams.get('continuation') || '').trim();
-  const contSeedMatch = contParam.match(/^edge_seed_(\d+)$/);
-  const fallbackSeed = contSeedMatch ? Math.max(1, Number.parseInt(contSeedMatch[1], 10) || 1) : rawSeed;
-  const nextContinuation = `edge_seed_${(fallbackSeed + 17) % 999983 || 19}`;
-  const fallbackExcludeRaw = reqUrl.searchParams.get('exclude') || '';
-  const fallbackCacheHeader = isFreshFallback ? 'no-store' : 'public, max-age=45, s-maxage=90';
-
   if (action === 'trending') {
-    const zoneId = String(reqUrl.searchParams.get('zoneId') || 'explore').trim().toLowerCase();
-    const hl = String(reqUrl.searchParams.get('hl') || 'en').trim().slice(0, 5) || 'en';
-    const isShortsZone = zoneId === 'shorts';
-    const regionKey = gl === 'BD' || gl === 'IN' ? gl : 'GLOBAL';
-    const queryPool = isShortsZone
-      ? EDGE_SHORTS_QUERY_BUCKETS[regionKey] || EDGE_SHORTS_QUERY_BUCKETS.GLOBAL
-      : EDGE_EXPLORE_QUERY_BUCKETS[regionKey] || EDGE_EXPLORE_QUERY_BUCKETS.GLOBAL;
-    const primaryIdx = fallbackSeed % queryPool.length;
-    const secondaryIdx = (primaryIdx + 2) % queryPool.length;
-    const tertiaryIdx = (primaryIdx + 4) % queryPool.length;
-    const shortsPool = EDGE_SHORTS_QUERY_BUCKETS[regionKey] || EDGE_SHORTS_QUERY_BUCKETS.GLOBAL;
-    const shortsQuery = shortsPool[fallbackSeed % shortsPool.length];
-    const filterOpts = { allowLive: false, maxLiveItems: 2 };
-
-    // Strategy 1: Official YouTube Data API v3 (if env.YOUTUBE_API_KEY is configured)
-    const ytApiKey = String(env?.YOUTUBE_API_KEY || '').trim();
-    if (ytApiKey) {
-      const apiRaw = isShortsZone
-        ? await fetchEdgeYouTubeDataApi('search', { gl, query: queryPool[primaryIdx], maxResults: 32, apiKey: ytApiKey })
-        : await fetchEdgeYouTubeDataApi('trending', { gl, maxResults: 42, apiKey: ytApiKey });
-      const items = filterEdgeFeedItems(apiRaw, fallbackExcludeRaw, fallbackSeed, filterOpts);
-      if (items.length >= 10) {
-        return new Response(
-          JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-yt-api-v3', colo }),
-          {
-            status: 200,
-            headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-YTAPI' }),
-          },
-        );
-      }
-    }
-
-    // Strategy 2: Hardened Multi-Client InnerTube (ANDROID + WEB)
-    try {
-      const tasks = isShortsZone
-        ? [
-            fetchEdgeInnerTubeFeed('search', { query: queryPool[primaryIdx] }, gl, hl, 4200),
-            fetchEdgeInnerTubeFeed('search', { query: queryPool[secondaryIdx] }, gl, hl, 4200),
-          ]
-        : [
-            fetchEdgeInnerTubeFeed('browse', { browseId: 'FEtrending' }, gl, hl, 4200),
-            fetchEdgeInnerTubeFeed('search', { query: queryPool[primaryIdx], params: 'EgIQAQ%3D%3D' }, gl, hl, 4200),
-            fetchEdgeInnerTubeFeed('search', { query: queryPool[secondaryIdx], params: 'EgIQAQ%3D%3D' }, gl, hl, 4200),
-            fetchEdgeInnerTubeFeed('search', { query: shortsQuery }, gl, hl, 3800),
-          ];
-      const settled = await Promise.allSettled(tasks);
-      const merged = [];
-      for (let i = 0; i < settled.length; i += 1) {
-        if (settled[i].status !== 'fulfilled' || !settled[i].value) continue;
-        merged.push(...extractEdgeInnerTubeItems(settled[i].value, { forceShort: isShortsZone }));
-      }
-      const items = filterEdgeFeedItems(merged, fallbackExcludeRaw, fallbackSeed, filterOpts);
-      if (items.length > 0) {
-        return new Response(
-          JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-innertube', colo }),
-          {
-            status: 200,
-            headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-INNERTUBE' }),
-          },
-        );
-      }
-    } catch {
-      // fall through to Strategy 3
-    }
-
-    // Strategy 3: YouTube HTML ytInitialData Extractor (Videos-only sp=EgIQAQ==)
-    try {
-      const htmlUrls = isShortsZone
-        ? [
-            `https://www.youtube.com/results?search_query=${encodeURIComponent(queryPool[primaryIdx])}`,
-            `https://www.youtube.com/results?search_query=${encodeURIComponent(queryPool[secondaryIdx])}`,
-          ]
-        : [
-            `https://www.youtube.com/results?search_query=${encodeURIComponent(queryPool[primaryIdx])}&sp=EgIQAQ%253D%253D`,
-            `https://www.youtube.com/results?search_query=${encodeURIComponent(queryPool[secondaryIdx])}&sp=EgIQAQ%253D%253D`,
-            `https://www.youtube.com/feed/trending?gl=${encodeURIComponent(gl)}`,
-          ];
-      const htmlSettled = await Promise.allSettled(htmlUrls.map((u) => fetchEdgeYouTubeHtmlData(u, gl, hl, 4400)));
-      const htmlMerged = [];
-      for (const r of htmlSettled) {
-        if (r.status === 'fulfilled' && r.value) {
-          htmlMerged.push(...extractEdgeInnerTubeItems(r.value, { forceShort: isShortsZone }));
-        }
-      }
-      const items = filterEdgeFeedItems(htmlMerged, fallbackExcludeRaw, fallbackSeed, filterOpts);
-      if (items.length > 0) {
-        return new Response(
-          JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-yt-html', colo }),
-          {
-            status: 200,
-            headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-HTML' }),
-          },
-        );
-      }
-    } catch {
-      // fall through to Strategy 4
-    }
-
-    // Strategy 4: Piped/Invidious Last Resort ONLY (query diverse search buckets, NOT livestream-heavy /trending)
-    const mirrorQueries = [queryPool[primaryIdx], queryPool[secondaryIdx], queryPool[tertiaryIdx]];
     for (const base of PIPED_INSTANCES.slice(0, 3)) {
       try {
-        const qRes = await Promise.allSettled(
-          mirrorQueries.slice(0, 2).map((mq) =>
-            fetchWithTimeout(`${base}/search?q=${encodeURIComponent(mq)}&filter=videos`, { headers: { Accept: 'application/json' } }, 3400),
-          ),
-        );
-        const rawMerged = [];
-        for (const r of qRes) {
-          if (r.status === 'fulfilled' && r.value.ok) {
-            const json = await r.value.json();
-            rawMerged.push(...normalizePipedEdgeItems(json?.items));
-          }
-        }
-        const items = filterEdgeFeedItems(rawMerged, fallbackExcludeRaw, fallbackSeed, filterOpts);
-        if (items.length > 0) {
+        const res = await fetchWithTimeout(`${base}/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
+        if (!res.ok) continue;
+        const items = normalizePipedEdgeItems(await res.json());
+        if (items.length) {
           return new Response(
-            JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-piped-search', colo }),
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
             {
               status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
             },
           );
         }
@@ -1769,19 +1315,20 @@ async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
     }
     for (const base of INVIDIOUS_INSTANCES.slice(0, 3)) {
       try {
-        const res = await fetchWithTimeout(
-          `${base}/api/v1/search?q=${encodeURIComponent(queryPool[primaryIdx])}&type=video`,
-          { headers: { Accept: 'application/json' } },
-          3400,
-        );
+        const res = await fetchWithTimeout(`${base}/api/v1/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
         if (!res.ok) continue;
-        const items = filterEdgeFeedItems(normalizeInvidiousEdgeItems(await res.json()), fallbackExcludeRaw, fallbackSeed, filterOpts);
-        if (items.length > 0) {
+        const items = normalizeInvidiousEdgeItems(await res.json());
+        if (items.length) {
           return new Response(
-            JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-invidious-search', colo }),
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
             {
               status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
             },
           );
         }
@@ -1795,91 +1342,23 @@ async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
   if (action === 'search') {
     const q = String(reqUrl.searchParams.get('q') || '').trim();
     if (!q) return null;
-    const hl = String(reqUrl.searchParams.get('hl') || 'en').trim().slice(0, 5) || 'en';
-    const zoneId = String(reqUrl.searchParams.get('zoneId') || '').trim().toLowerCase();
-    const sortMode = String(reqUrl.searchParams.get('sort') || '').trim().toLowerCase();
-    const wantsLive = /\blive\b/i.test(q);
-    const filterOpts = { allowLive: wantsLive, maxLiveItems: wantsLive ? 20 : 2 };
-
-    // Strategy 1: Official YouTube Data API v3
-    const ytApiKey = String(env?.YOUTUBE_API_KEY || '').trim();
-    if (ytApiKey) {
-      const apiRaw = await fetchEdgeYouTubeDataApi('search', { gl, query: q, maxResults: 36, apiKey: ytApiKey });
-      const items = filterEdgeFeedItems(apiRaw, fallbackExcludeRaw, fallbackSeed, filterOpts);
-      if (items.length > 0) {
-        return new Response(
-          JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-yt-api-v3', colo }),
-          {
-            status: 200,
-            headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-YTAPI' }),
-          },
-        );
-      }
-    }
-
-    // Strategy 2: Multi-Client InnerTube Search
-    const searchPayload = { query: q };
-    if (sortMode === 'date') {
-      searchPayload.params = 'CAI%3D';
-    }
-    try {
-      const json = await fetchEdgeInnerTubeFeed('search', searchPayload, gl, hl, 4400);
-      if (json) {
-        const extracted = extractEdgeInnerTubeItems(json, { forceShort: zoneId === 'shorts' });
-        const items = filterEdgeFeedItems(extracted, fallbackExcludeRaw, fallbackSeed, filterOpts);
-        if (items.length > 0) {
-          return new Response(
-            JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-innertube-search', colo }),
-            {
-              status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-INNERTUBE' }),
-            },
-          );
-        }
-      }
-    } catch {
-      // fall through to Strategy 3
-    }
-
-    // Strategy 3: YouTube HTML ytInitialData Search
-    try {
-      const sp = sortMode === 'date' ? '&sp=CAI%253D' : '&sp=EgIQAQ%253D%253D';
-      const htmlData = await fetchEdgeYouTubeHtmlData(
-        `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${sp}`,
-        gl,
-        hl,
-        4400,
-      );
-      if (htmlData) {
-        const extracted = extractEdgeInnerTubeItems(htmlData, { forceShort: zoneId === 'shorts' });
-        const items = filterEdgeFeedItems(extracted, fallbackExcludeRaw, fallbackSeed, filterOpts);
-        if (items.length > 0) {
-          return new Response(
-            JSON.stringify({ ok: true, items: items.slice(0, 48), continuation: nextContinuation, hasMore: true, source: 'cf-edge-yt-html-search', colo }),
-            {
-              status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-HTML' }),
-            },
-          );
-        }
-      }
-    } catch {
-      // fall through to Strategy 4
-    }
-
-    // Strategy 4: Piped / Invidious Last Resort
     for (const base of PIPED_INSTANCES.slice(0, 3)) {
       try {
         const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, { headers: { Accept: 'application/json' } }, 3400);
         if (!res.ok) continue;
         const json = await res.json();
-        const items = filterEdgeFeedItems(normalizePipedEdgeItems(json?.items), fallbackExcludeRaw, fallbackSeed, filterOpts);
+        const items = normalizePipedEdgeItems(json?.items);
         if (items.length) {
           return new Response(
-            JSON.stringify({ ok: true, items, continuation: nextContinuation, hasMore: true, source: 'cf-edge-piped-search', colo }),
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
             {
               status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
             },
           );
         }
@@ -1891,13 +1370,18 @@ async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
       try {
         const res = await fetchWithTimeout(`${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video`, { headers: { Accept: 'application/json' } }, 3400);
         if (!res.ok) continue;
-        const items = filterEdgeFeedItems(normalizeInvidiousEdgeItems(await res.json()), fallbackExcludeRaw, fallbackSeed, filterOpts);
+        const items = normalizeInvidiousEdgeItems(await res.json());
         if (items.length) {
           return new Response(
-            JSON.stringify({ ok: true, items, continuation: nextContinuation, hasMore: true, source: 'cf-edge-invidious-search', colo }),
+            JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
             {
               status: 200,
-              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': fallbackCacheHeader, 'X-Edge-Colo': colo, 'X-Edge-Cache': 'CF-EDGE-FALLBACK' }),
+              headers: corsHeaders({
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'X-Edge-Colo': colo,
+                'X-Edge-Cache': 'CF-EDGE-FALLBACK',
+              }),
             },
           );
         }
@@ -1911,28 +1395,6 @@ async function handleEdgeFeedFallback(action, reqUrl, colo, env = {}) {
   if (action === 'related') {
     const v = String(reqUrl.searchParams.get('v') || '').trim();
     if (!VIDEO_ID_REGEX.test(v)) return null;
-    try {
-      const json = await fetchEdgeInnerTubeFeed('next', { videoId: v }, gl, 'en', 3600);
-      if (json) {
-        const items = filterEdgeFeedItems(extractEdgeInnerTubeItems(json), fallbackExcludeRaw, 0).filter((it) => it.id !== v);
-        if (items.length > 0) {
-          return new Response(
-            JSON.stringify({ ok: true, items: items.slice(0, 24), continuation: '', source: 'cf-edge-innertube-next', colo }),
-            {
-              status: 200,
-              headers: corsHeaders({
-                'Content-Type': 'application/json; charset=utf-8',
-                'Cache-Control': 'public, max-age=60, s-maxage=120',
-                'X-Edge-Colo': colo,
-                'X-Edge-Cache': 'CF-EDGE-INNERTUBE',
-              }),
-            },
-          );
-        }
-      }
-    } catch {
-      // fall through to Piped
-    }
     for (const base of PIPED_INSTANCES.slice(0, 3)) {
       try {
         const res = await fetchWithTimeout(`${base}/streams/${v}`, { headers: { Accept: 'application/json' } }, 3000);
@@ -2415,11 +1877,7 @@ async function handleDirectEdgeTranslate(request, env, colo) {
 async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
   const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
   const action = String(reqUrl.searchParams.get('action') || '').trim().toLowerCase();
-  const hasExcludeParam = Boolean((reqUrl.searchParams.get('exclude') || '').trim());
-  const isRefresh =
-    reqUrl.searchParams.get('refresh') === '1' ||
-    reqUrl.searchParams.get('fresh') === '1' ||
-    hasExcludeParam;
+  const isRefresh = reqUrl.searchParams.get('refresh') === '1' || reqUrl.searchParams.get('fresh') === '1';
 
   // Directly pipe media proxy requests straight from Cloudflare's edge PoP to cut latency & buffering
   if (reqUrl.pathname === '/api/yt' && action === 'proxy') {
@@ -2468,19 +1926,24 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
 
   let upstreamRes = null;
   try {
-    let currentRelayUrl = upstreamUrl;
-    for (let hop = 0; hop <= 3; hop += 1) {
-      const parsedHop = new URL(currentRelayUrl);
-      if (parsedHop.protocol !== 'https:' || isPrivateOrMetadataHost(parsedHop.hostname)) {
+    let relayTarget = upstreamUrl;
+    const originHost = new URL(upstreamUrl).host.toLowerCase();
+    for (let hop = 0; hop <= 3; hop++) {
+      const parsedRelay = new URL(relayTarget);
+      if (parsedRelay.protocol !== 'https:' || parsedRelay.username || parsedRelay.password || isBlockedEdgeHostname(parsedRelay.hostname)) {
+        upstreamRes = null;
+        break;
+      }
+      if (hop > 0 && parsedRelay.host.toLowerCase() !== originHost) {
         upstreamRes = null;
         break;
       }
       const res = await fetchWithTimeout(
-        currentRelayUrl,
+        relayTarget,
         {
-          method: hop === 0 ? request.method : 'GET',
+          method: request.method,
           headers: forwardHeaders,
-          body: hop === 0 && request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
+          body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
           redirect: 'manual',
         },
         12000,
@@ -2488,15 +1951,10 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
         if (!loc || hop === 3) {
-          upstreamRes = res;
-          break;
-        }
-        const nextUrl = new URL(loc, currentRelayUrl);
-        if (nextUrl.protocol !== 'https:' || isPrivateOrMetadataHost(nextUrl.hostname)) {
           upstreamRes = null;
           break;
         }
-        currentRelayUrl = nextUrl.toString();
+        relayTarget = new URL(loc, relayTarget).toString();
         continue;
       }
       upstreamRes = res;
@@ -2512,7 +1970,7 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
     reqUrl.pathname === '/api/yt' &&
     ['trending', 'search', 'suggest', 'related', 'health'].includes(action)
   ) {
-    const edgeFallback = await handleEdgeFeedFallback(action, reqUrl, colo, env);
+    const edgeFallback = await handleEdgeFeedFallback(action, reqUrl, colo);
     if (edgeFallback) {
       if (canEdgeCache && action !== 'health' && ctx && typeof ctx.waitUntil === 'function') {
         const cacheKey = new Request(reqUrl.toString(), { method: 'GET' });
@@ -2551,10 +2009,6 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
     return responseToReturn;
   }
 
-  if (isRefresh) {
-    outHeaders.set('Cache-Control', 'no-store');
-    outHeaders.set('CDN-Cache-Control', 'no-store');
-  }
   return new Response(request.method === 'HEAD' ? null : upstreamRes.body, {
     status: upstreamRes.status,
     headers: outHeaders,
@@ -2639,16 +2093,38 @@ const worker = {
       reqUrl.searchParams.get('health') === '1';
 
     if (reqUrl.pathname === '/api/yt' && reqUrl.searchParams.get('action') === 'integrity_verify') {
-      let body = Object.create(null);
+      let body = {};
       if (request.method === 'POST') {
-        const parsedBody = await readSafeJsonBody(request, 32768);
-        if (parsedBody.tooLarge) {
-          return new Response(JSON.stringify({ ok: false, error: 'Payload too large' }), {
-            status: 413,
+        try {
+          const rawText = await request.text();
+          if (rawText.length > 65536) {
+            return new Response(JSON.stringify({ ok: false, error: 'Request body too large.' }), {
+              status: 413,
+              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
+            });
+          }
+          const parsed = rawText ? JSON.parse(rawText) : {};
+          const checkKeys = (val, depth = 0) => {
+            if (depth > 6 || !val || typeof val !== 'object') return true;
+            for (const [k, v] of Object.entries(val)) {
+              if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.startsWith('$')) return false;
+              if (!checkKeys(v, depth + 1)) return false;
+            }
+            return true;
+          };
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !checkKeys(parsed)) {
+            return new Response(JSON.stringify({ ok: false, error: 'Invalid request payload.' }), {
+              status: 400,
+              headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
+            });
+          }
+          body = parsed;
+        } catch {
+          return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON payload.' }), {
+            status: 400,
             headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'X-Edge-Colo': colo }, allowedOrigin),
           });
         }
-        body = parsedBody.ok && parsedBody.data ? parsedBody.data : Object.create(null);
       }
       const platform = String(body.platform || 'android').trim().toLowerCase().slice(0, 24);
       const pkg = String(body.pkg || '').trim().slice(0, 140);
@@ -2833,8 +2309,6 @@ const worker = {
   // Exported helpers for automated Node parity tests
   _internal: {
     isAllowedUpstreamMediaUrl,
-    isPrivateOrMetadataHost,
-    sanitizeJsonObject,
     inferNormalizedAudioMime,
     resolveAllowedCorsOrigin,
     parseYouTubeCookieInput,
@@ -2951,76 +2425,143 @@ async function fetchCachedEdgeSigOps(videoId) {
   return ops;
 }
 
-export default worker;
-function filterEdgeFeedItems(items, excludeRaw = '', seed = 0, options = {}) {
-  const allowLive = Boolean(options?.allowLive);
-  const maxLiveItems = Number.isFinite(options?.maxLiveItems) ? options.maxLiveItems : 2;
-  const excludeSet = new Set();
-  for (const part of String(excludeRaw || '').split(',')) {
-    const id = part.trim();
-    if (/^[A-Za-z0-9_-]{11}$/.test(id)) excludeSet.add(id);
-    if (excludeSet.size >= 160) break;
+function sanitizeJsonObject(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 200).map((item) => sanitizeJsonObject(item, depth + 1));
   }
-  const seen = new Set();
-  const seenFallback = new Set();
-  const clean = [];
-  const relaxedFallback = [];
-  let liveIncluded = 0;
-  let fallbackLiveIncluded = 0;
-  for (const rawItem of Array.isArray(items) ? items : []) {
-    const id = String(rawItem?.id || '').trim();
-    if (!VIDEO_ID_REGEX.test(id)) continue;
-    if (isSpamOrGibberishTitle(rawItem?.title)) continue;
-    const durationSec = Math.max(0, Number(rawItem?.durationSec) || 0);
-    const durText = String(rawItem?.durationText || '').trim().toUpperCase();
-    const isLiveStream = !rawItem?.isShort && (durationSec === 0 || durText === 'LIVE');
-    if (!allowLive && isLiveStream) {
-      const isTrustedNewsLive = Boolean(rawItem?.isVerifiedChannel) && /\b(news|tv|live|24|jamuna|somoy|ekattor|bbc|cnn|al\s*jazeera)\b/i.test(`${rawItem?.channel || ''} ${rawItem?.title || ''}`);
-      if (!isTrustedNewsLive) continue;
+  const clean = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.startsWith('$') || k.includes('.')) {
+      continue;
     }
-    const item = {
-      ...rawItem,
-      id,
-      thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-    };
-    if (!seenFallback.has(id)) {
-      if (!isLiveStream || allowLive || fallbackLiveIncluded < maxLiveItems) {
-        if (isLiveStream) fallbackLiveIncluded += 1;
-        seenFallback.add(id);
-        relaxedFallback.push(item);
-      }
-    }
-    if (seen.has(id) || excludeSet.has(id)) continue;
-    if (isLiveStream && !allowLive && liveIncluded >= maxLiveItems) continue;
-    if (isLiveStream) liveIncluded += 1;
-    seen.add(id);
-    clean.push(item);
+    clean[k] = sanitizeJsonObject(v, depth + 1);
   }
-  const target = clean.length > 0 ? clean : relaxedFallback;
-  if (seed > 0 && target.length > 1) {
-    let state = (Math.abs(seed) % 2147483647) || 1337;
-    for (let i = target.length - 1; i > 0; i -= 1) {
-      state = (state * 48271) % 2147483647;
-      const j = state % (i + 1);
-      const tmp = target[i];
-      target[i] = target[j];
-      target[j] = tmp;
-    }
-  }
-  return target;
+  return clean;
 }
 
-export {
-  extractEdgeInnerTubeItems,
-  extractYtInitialDataFromHtml,
-  filterEdgeFeedItems,
+const EDGE_SPAM_TITLE_RE = /\b(bepaly|1xbet|mostbet|melbet|linebet|betwinner|parimatch|babu88|krikya|nagad88|jeetu|casino\s+bonus|live\s+casino|slot\s+bonus|aviator\s+hack|gambling\s+trick)\b/i;
+
+function isSpamOrGibberishTitle(rawTitle) {
+  const title = String(rawTitle || '').trim();
+  if (!title) return true;
+  return EDGE_SPAM_TITLE_RE.test(title);
+}
+
+function assertResourceOwnership(auth, ownerUid) {
+  if (!auth || auth.ok !== true) {
+    return { ok: false, status: 401, error: 'Authentication required.' };
+  }
+  if (auth.isAdmin === true) return { ok: true, status: 200 };
+  if (!ownerUid || String(auth.uid || '') !== String(ownerUid)) {
+    return { ok: false, status: 403, error: 'Forbidden.' };
+  }
+  return { ok: true, status: 200 };
+}
+
+function parseDurationTextToSec(text) {
+  const parts = String(text || '').trim().split(':').map((p) => Number.parseInt(p, 10));
+  if (!parts.length || parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return parts[0];
+}
+
+function extractEdgeInnerTubeItems(payload) {
+  const items = [];
+  const seen = new Set();
+  const walk = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 12) return;
+    if (Array.isArray(node)) {
+      for (const el of node) walk(el, depth + 1);
+      return;
+    }
+    if (node.videoRenderer && typeof node.videoRenderer === 'object') {
+      const vr = node.videoRenderer;
+      const id = String(vr.videoId || '').trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(id) && !seen.has(id)) {
+        seen.add(id);
+        const title =
+          Array.isArray(vr.title?.runs) && vr.title.runs.length
+            ? vr.title.runs.map((r) => String(r?.text || '')).join('').trim()
+            : String(vr.title?.simpleText || '').trim();
+        const channel =
+          Array.isArray(vr.ownerText?.runs) && vr.ownerText.runs.length
+            ? String(vr.ownerText.runs[0]?.text || '').trim()
+            : String(vr.ownerText?.simpleText || '').trim();
+        const durationText = String(vr.lengthText?.simpleText || '').trim();
+        const durationSec = parseDurationTextToSec(durationText);
+        const views = String(vr.shortViewCountText?.simpleText || '').trim();
+        items.push({
+          id,
+          title,
+          channel,
+          durationText,
+          durationSec,
+          views,
+          isShort: /#shorts/i.test(title) || (durationSec > 0 && durationSec <= 65),
+        });
+      }
+    }
+    if (node.shortsLockupViewModel && typeof node.shortsLockupViewModel === 'object') {
+      const sl = node.shortsLockupViewModel;
+      const id = String(sl.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId || '').trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(id) && !seen.has(id)) {
+        seen.add(id);
+        const title = String(sl.overlayMetadata?.primaryText?.content || '').trim();
+        const views = String(sl.overlayMetadata?.secondaryText?.content || '').trim();
+        items.push({
+          id,
+          title,
+          channel: '',
+          durationText: 'SHORTS',
+          durationSec: 0,
+          views,
+          isShort: true,
+        });
+      }
+    }
+    for (const v of Object.values(node)) {
+      if (v && typeof v === 'object') walk(v, depth + 1);
+    }
+  };
+  walk(payload, 0);
+  return items;
+}
+
+function filterEdgeFeedItems(items, excludeCsv = '', _seed = 0) {
+  const list = Array.isArray(items) ? items : [];
+  const clean = list.filter((item) => item && typeof item === 'object' && !isSpamOrGibberishTitle(item.title));
+  const excludeSet = new Set(
+    String(excludeCsv || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s)),
+  );
+  if (excludeSet.size === 0) return clean;
+  const nonExcluded = clean.filter((item) => !excludeSet.has(String(item.id || '')));
+  return nonExcluded.length > 0 ? nonExcluded : clean;
+}
+
+worker._internal = {
+  ...(worker._internal || {}),
+  isPrivateOrMetadataHost: isBlockedEdgeHostname,
   isAllowedUpstreamMediaUrl,
-  isPrivateOrMetadataHost,
+  resolveAllowedCorsOrigin,
   sanitizeJsonObject,
-  assertResourceOwnership,
-  isSpamOrGibberishTitle,
+};
+
+export default worker;
+export {
+  isBlockedEdgeHostname,
+  isAllowedUpstreamMediaUrl,
   inferNormalizedAudioMime,
   resolveAllowedCorsOrigin,
+  sanitizeJsonObject,
+  isSpamOrGibberishTitle,
+  assertResourceOwnership,
+  extractEdgeInnerTubeItems,
+  filterEdgeFeedItems,
   parseYouTubeCookieInput,
   buildEdgeSapisidHashAuthHeader,
   extractEdgeSigOpsFromJs,

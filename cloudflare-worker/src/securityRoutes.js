@@ -10,18 +10,14 @@
  */
 
 import {
-  DEFAULT_FIRESTORE_DB_ID,
-  DEFAULT_FIRESTORE_PROJECT_ID,
   DEFAULT_MAX_WRONG_ATTEMPTS,
   WORKER_VERSION,
   checkRateLimit,
   errorResponse,
   generateActivationCode,
   getClientIp,
-  isPrivateOrMetadataHost,
   jsonResponse,
   normalizePlatform,
-  readSafeJsonBody,
   sha256Hex,
 } from './config.js';
 import {
@@ -148,21 +144,62 @@ function sanitizeDeviceId(raw) {
   return String(raw || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 128);
 }
 
-async function readJsonBody(request) {
-  const res = await readSafeJsonBody(request, 65536);
-  if (!res.ok) return res.tooLarge ? { __tooLarge: true } : null;
-  return res.data;
+function hasDangerousKeys(value, depth = 0) {
+  if (depth > 8) return true;
+  if (value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    if (value.length > 200) return true;
+    return value.some((item) => hasDangerousKeys(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(value)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.startsWith('$')) {
+      return true;
+    }
+    if (hasDangerousKeys(v, depth + 1)) return true;
+  }
+  return false;
 }
 
-function isSafePublicHttpsOriginUrl(rawUrl) {
-  try {
-    const parsed = new URL(String(rawUrl || '').trim());
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
-    if (isPrivateOrMetadataHost(parsed.hostname)) return false;
-    return true;
-  } catch {
-    return false;
+async function readJsonBody(request, maxBytes = 65536) {
+  const declaredLen = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    return { __error: 'BODY_TOO_LARGE', status: 413 };
   }
+  let raw = '';
+  try {
+    raw = await request.text();
+  } catch {
+    return null;
+  }
+  if (raw.length > maxBytes) {
+    return { __error: 'BODY_TOO_LARGE', status: 413 };
+  }
+  if (!raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (hasDangerousKeys(parsed)) {
+      return { __error: 'DISALLOWED_KEYS', status: 400 };
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function rejectIfInvalidBody(body, allowedOrigin) {
+  if (!body || typeof body !== 'object') return null;
+  if (body.__error) {
+    return errorResponse(
+      body.__error,
+      body.__error === 'BODY_TOO_LARGE'
+        ? 'Request body too large.'
+        : 'Disallowed fields in request body.',
+      body.status || 400,
+      allowedOrigin,
+    );
+  }
+  return null;
 }
 
 export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedOrigin) {
@@ -170,21 +207,31 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
   const method = request.method.toUpperCase();
   const ip = getClientIp(request);
 
-  // Strict per-IP sliding-window rate limit on auth (5 attempts / 15 min) and public security endpoints
+  // Strict per-IP rate limit on public security endpoints
   if (path.startsWith('/api/auth/') || path.startsWith('/api/security/') || path.startsWith('/api/telemetry/')) {
-    const isAuthAttempt = path === '/api/auth/activate' || path === '/api/auth/login';
-    const rl = checkRateLimit(
-      `pub:${ip}:${path}`,
-      isAuthAttempt ? 5 : 60,
-      isAuthAttempt ? 15 * 60_000 : 60_000,
-    );
+    const rl = checkRateLimit(`pub:${ip}:${path}`, path === '/api/auth/activate' ? 5 : 60, 60_000);
     if (!rl.allowed) {
+      const retryAfterSec = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
       return errorResponse(
         'RATE_LIMITED',
-        'Too many requests. Please wait before retrying.',
+        'Too many requests. Please wait a moment.',
         429,
         allowedOrigin,
-        { 'Retry-After': String(rl.retryAfterSec || 60) },
+        { 'Retry-After': String(retryAfterSec) },
+      );
+    }
+  }
+  // Brute-force rate limit on admin endpoints
+  if (path.startsWith('/api/admin/')) {
+    const adminRl = checkRateLimit(`adm:${ip}`, 30, 60_000);
+    if (!adminRl.allowed) {
+      const retryAfterSec = Math.max(1, Math.ceil((adminRl.resetAt - Date.now()) / 1000));
+      return errorResponse(
+        'RATE_LIMITED',
+        'Too many admin requests. Please wait a moment.',
+        429,
+        allowedOrigin,
+        { 'Retry-After': String(retryAfterSec) },
       );
     }
   }
@@ -200,8 +247,10 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
       );
     }
     const body = await readJsonBody(request);
-    if (body?.__tooLarge) return errorResponse('PAYLOAD_TOO_LARGE', 'Request body exceeds allowed size.', 413, allowedOrigin);
     if (!body) return errorResponse('INVALID_JSON', 'Request body must be valid JSON.', 400, allowedOrigin);
+    if (body.__error) {
+      return errorResponse(body.__error, body.__error === 'BODY_TOO_LARGE' ? 'Request body too large.' : 'Disallowed fields in request body.', body.status || 400, allowedOrigin);
+    }
 
     const codeRaw = String(body.code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
     const deviceId = sanitizeDeviceId(body.deviceId || request.headers.get('X-Device-Id'));
@@ -507,10 +556,13 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
 
   // ---- 2. POST /api/security/check ----
   if (path === '/api/security/check' && method === 'POST') {
-    const body = (await readJsonBody(request)) || {};
-    const deviceId = sanitizeDeviceId(body.deviceId || request.headers.get('X-Device-Id'));
-    const deviceName = String(body.deviceName || 'Unknown Device').trim().slice(0, 120);
-    const platform = normalizePlatform(body.platform || request.headers.get('X-App-Platform'));
+    const body = await readJsonBody(request);
+    const badBody = rejectIfInvalidBody(body, allowedOrigin);
+    if (badBody) return badBody;
+    const safeBody = body || {};
+    const deviceId = sanitizeDeviceId(safeBody.deviceId || request.headers.get('X-Device-Id'));
+    const deviceName = String(safeBody.deviceName || 'Unknown Device').trim().slice(0, 120);
+    const platform = normalizePlatform(safeBody.platform || request.headers.get('X-App-Platform'));
     const ipHash = await sha256Hex(`ip:${ip}`);
     const deviceHash = deviceId ? await sha256Hex(`dev:${deviceId}`) : '';
 
@@ -614,18 +666,21 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
     if (!isFirestoreConfigured(env)) {
       return jsonResponse({ ok: true, accepted: 0, stored: false }, 200, allowedOrigin);
     }
-    const body = (await readJsonBody(request)) || {};
-    const deviceId = sanitizeDeviceId(body.deviceId || request.headers.get('X-Device-Id'));
+    const body = await readJsonBody(request);
+    const badBody = rejectIfInvalidBody(body, allowedOrigin);
+    if (badBody) return badBody;
+    const safeBody = body || {};
+    const deviceId = sanitizeDeviceId(safeBody.deviceId || request.headers.get('X-Device-Id'));
     if (!deviceId) return errorResponse('INVALID_DEVICE_ID', 'deviceId is required.', 400, allowedOrigin);
     const deviceHash = await sha256Hex(`dev:${deviceId}`);
     const ipHash = await sha256Hex(`ip:${ip}`);
-    const platform = normalizePlatform(body.platform || request.headers.get('X-App-Platform'));
-    const deviceName = String(body.deviceName || 'Unknown Device').trim().slice(0, 120);
-    const appVersion = String(body.appVersion || '').trim().slice(0, 24);
-    const eventType = String(body.eventType || 'heartbeat').trim().slice(0, 32);
-    const ttffMs = Math.max(0, Math.min(60_000, Number(body.ttffMs || 0)));
-    const rebufferCount = Math.max(0, Math.min(500, Number(body.rebufferCount || 0)));
-    const sessionDurationMs = Math.max(0, Math.min(86_400_000, Number(body.sessionDurationMs || 0)));
+    const platform = normalizePlatform(safeBody.platform || request.headers.get('X-App-Platform'));
+    const deviceName = String(safeBody.deviceName || 'Unknown Device').trim().slice(0, 120);
+    const appVersion = String(safeBody.appVersion || '').trim().slice(0, 24);
+    const eventType = String(safeBody.eventType || 'heartbeat').trim().slice(0, 32);
+    const ttffMs = Math.max(0, Math.min(60_000, Number(safeBody.ttffMs || 0)));
+    const rebufferCount = Math.max(0, Math.min(500, Number(safeBody.rebufferCount || 0)));
+    const sessionDurationMs = Math.max(0, Math.min(86_400_000, Number(safeBody.sessionDurationMs || 0)));
 
     const docId = `dev_${deviceHash.slice(0, 32)}`;
     const existing = await fsGetDoc(env, 'device_attempts', docId);
@@ -656,92 +711,15 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
 
   // ---- Admin routes: strictly authenticated via Firebase ID Token + Admin UID/Email ----
   if (path.startsWith('/api/admin/')) {
-    const adminRl = checkRateLimit(`adm:${ip}:${path}`, 60, 60_000);
-    if (!adminRl.allowed) {
-      return errorResponse(
-        'RATE_LIMITED',
-        'Too many admin requests. Please wait a moment.',
-        429,
-        allowedOrigin,
-        { 'Retry-After': String(adminRl.retryAfterSec || 60) },
-      );
-    }
+    const authFailBucket = `adm-fail:${ip}`;
+    const failCheck = checkRateLimit(`${authFailBucket}:probe`, 1000, 60_000);
     const auth = await requireAdminAuth(request, env);
     if (!auth.ok) {
-      return errorResponse(auth.code, auth.message, auth.status, allowedOrigin);
-    }
-
-    // ---- 3b. GET /api/admin/security-status ----
-    if (path === '/api/admin/security-status' && method === 'GET') {
-      const configured = isFirestoreConfigured(env);
-      const [codesDocs, blockedDocs, logsDocs] = configured
-        ? await Promise.all([
-            fsListCollection(env, 'activation_codes', 200).catch(() => []),
-            fsListCollection(env, 'blocked_entities', 200).catch(() => []),
-            fsListCollection(env, 'security_logs', 100).catch(() => []),
-          ])
-        : [[], [], []];
-      const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIRESTORE_PROJECT_ID || '').trim();
-      const dbId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DB_ID || '(default)').trim();
-      let rlsProbe = {
-        enforced: false,
-        status: 'UNVERIFIED',
-        httpStatus: 0,
-        checkedAtMs: Date.now(),
-        warning: 'Firestore project ID not configured for live RLS probe.',
-      };
-      if (projectId) {
-        const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/__rls_probe__/watchEvents/probe`;
-        try {
-          const probeRes = await fetch(probeUrl, {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-            redirect: 'manual',
-          });
-          const denied = probeRes.status === 403 || probeRes.status === 401;
-          rlsProbe = {
-            enforced: denied,
-            status: denied ? 'ACTIVE' : 'RULES_NOT_PUBLISHED',
-            httpStatus: probeRes.status,
-            checkedAtMs: Date.now(),
-            warning: denied
-              ? ''
-              : 'Unauthenticated Firestore probe was not rejected with 403. Deploy firestore.rules immediately.',
-          };
-        } catch {
-          rlsProbe = {
-            enforced: false,
-            status: 'PROBE_FAILED',
-            httpStatus: 0,
-            checkedAtMs: Date.now(),
-            warning: 'Could not reach Firestore REST endpoint to verify RLS.',
-          };
-        }
+      const failRl = checkRateLimit(authFailBucket, 10, 60_000);
+      if (!failRl.allowed || !failCheck.allowed) {
+        return errorResponse('RATE_LIMITED', 'Too many failed admin authentication attempts.', 429, allowedOrigin);
       }
-      return jsonResponse(
-        {
-          ok: true,
-          firestoreConfigured: configured,
-          counts: {
-            activationCodes: codesDocs.length,
-            blockedEntities: blockedDocs.length,
-            recentSecurityLogs: logsDocs.length,
-          },
-          shields: {
-            sqliNoSqliBlocker: true,
-            xssScriptBlocker: true,
-            ssrfRedirectBlocker: true,
-            bruteForceRateLimitBlocker: true,
-            spamFeedBlocker: true,
-            roastingTrailerPolicy: true,
-            rowLevelSecurity: rlsProbe.enforced,
-          },
-          rlsProbe,
-          ts: Date.now(),
-        },
-        200,
-        allowedOrigin,
-      );
+      return errorResponse(auth.code, auth.message, auth.status, allowedOrigin);
     }
 
     // ---- 4. /api/admin/codes ----
@@ -757,14 +735,17 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
         return jsonResponse({ ok: true, codes, total: codes.length }, 200, allowedOrigin);
       }
       if (method === 'POST') {
-        const body = (await readJsonBody(request)) || {};
-        const count = Math.max(1, Math.min(25, Number(body.count || 1)));
-        const maxDevices = Math.max(1, Math.min(50, Number(body.maxDevices || 1)));
-        const durationDays = Math.max(1, Math.min(3650, Number(body.durationDays || 30)));
-        const label = String(body.label || 'Issued Code').trim().slice(0, 120);
-        const prefix = String(body.prefix || 'TA4').trim();
-        const allowedPlatforms = Array.isArray(body.allowedPlatforms)
-          ? body.allowedPlatforms.map((p) => normalizePlatform(p)).filter(Boolean)
+        const body = await readJsonBody(request);
+        const badBody = rejectIfInvalidBody(body, allowedOrigin);
+        if (badBody) return badBody;
+        const safeBody = body || {};
+        const count = Math.max(1, Math.min(25, Number(safeBody.count || 1)));
+        const maxDevices = Math.max(1, Math.min(50, Number(safeBody.maxDevices || 1)));
+        const durationDays = Math.max(1, Math.min(3650, Number(safeBody.durationDays || 30)));
+        const label = String(safeBody.label || 'Issued Code').trim().slice(0, 120);
+        const prefix = String(safeBody.prefix || 'TA4').trim();
+        const allowedPlatforms = Array.isArray(safeBody.allowedPlatforms)
+          ? safeBody.allowedPlatforms.map((p) => normalizePlatform(p)).filter(Boolean)
           : ['web', 'exe', 'apk'];
         const now = Date.now();
         const created = [];
@@ -830,9 +811,12 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
         return jsonResponse({ ok: true, stats, devices, blocked, logs }, 200, allowedOrigin);
       }
       if (method === 'POST') {
-        const body = (await readJsonBody(request)) || {};
-        const action = String(body.action || '').trim().toLowerCase();
-        const entityKey = String(body.entityKey || '').trim().slice(0, 80);
+        const body = await readJsonBody(request);
+        const badBody = rejectIfInvalidBody(body, allowedOrigin);
+        if (badBody) return badBody;
+        const safeBody = body || {};
+        const action = String(safeBody.action || '').trim().toLowerCase();
+        const entityKey = String(safeBody.entityKey || '').trim().slice(0, 80);
         if (!/^[a-zA-Z0-9_-]{3,80}$/.test(entityKey)) {
           return errorResponse('INVALID_ENTITY', 'Provide a valid entityKey.', 400, allowedOrigin);
         }
@@ -858,10 +842,10 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
             entityType: isIp ? 'IP' : 'DEVICE',
             active: true,
             permanent: true,
-            reason: String(body.reason || 'ADMIN_MANUAL_BLOCK').slice(0, 160),
+            reason: String(safeBody.reason || 'ADMIN_MANUAL_BLOCK').slice(0, 160),
             source: `admin:${auth.user.email}`,
-            ipAddress: String(body.ipAddress || '').slice(0, 64),
-            deviceName: String(body.deviceName || 'Manual Block').slice(0, 120),
+            ipAddress: String(safeBody.ipAddress || '').slice(0, 64),
+            deviceName: String(safeBody.deviceName || 'Manual Block').slice(0, 120),
             blockedAtMs: Date.now(),
             updatedAtMs: Date.now(),
           });
@@ -923,28 +907,31 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
         if (!isFirestoreConfigured(env)) {
           return errorResponse('BACKEND_SETUP_REQUIRED', 'Configure FIREBASE_SERVICE_ACCOUNT_JSON secret.', 503, allowedOrigin);
         }
-        const body = (await readJsonBody(request)) || {};
+        const body = await readJsonBody(request);
+        const badBody = rejectIfInvalidBody(body, allowedOrigin);
+        if (badBody) return badBody;
+        const safeBody = body || {};
         const current = await loadAdminSettings(env);
-        const nextUrl = String(body.activeWorkerUrl ?? current.activeWorkerUrl).trim();
-        const safeUrl = nextUrl && isSafePublicHttpsOriginUrl(nextUrl) ? nextUrl.replace(/\/+$/, '') : current.activeWorkerUrl;
+        const nextUrl = String(safeBody.activeWorkerUrl ?? current.activeWorkerUrl).trim();
+        const safeUrl = nextUrl && /^https:\/\/[a-zA-Z0-9.-]+/.test(nextUrl) ? nextUrl.replace(/\/+$/, '') : current.activeWorkerUrl;
         const next = {
           ...current,
           activeWorkerUrl: safeUrl,
-          fallbackWorkerUrls: Array.isArray(body.fallbackWorkerUrls)
-            ? body.fallbackWorkerUrls.filter((u) => typeof u === 'string' && isSafePublicHttpsOriginUrl(u)).slice(0, 5)
+          fallbackWorkerUrls: Array.isArray(safeBody.fallbackWorkerUrls)
+            ? safeBody.fallbackWorkerUrls.filter((u) => typeof u === 'string' && u.startsWith('https://')).slice(0, 5)
             : current.fallbackWorkerUrls,
-          maxWrongAttempts: Math.max(1, Math.min(5, Number(body.maxWrongAttempts ?? current.maxWrongAttempts) || 2)),
-          vpnAutoBlock: typeof body.vpnAutoBlock === 'boolean' ? body.vpnAutoBlock : current.vpnAutoBlock,
-          vpnFailPolicy: body.vpnFailPolicy === 'closed' ? 'closed' : 'open',
-          allowlistedIps: Array.isArray(body.allowlistedIps)
-            ? body.allowlistedIps.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 50)
+          maxWrongAttempts: Math.max(1, Math.min(5, Number(safeBody.maxWrongAttempts ?? current.maxWrongAttempts) || 2)),
+          vpnAutoBlock: typeof safeBody.vpnAutoBlock === 'boolean' ? safeBody.vpnAutoBlock : current.vpnAutoBlock,
+          vpnFailPolicy: safeBody.vpnFailPolicy === 'closed' ? 'closed' : 'open',
+          allowlistedIps: Array.isArray(safeBody.allowlistedIps)
+            ? safeBody.allowlistedIps.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 50)
             : current.allowlistedIps,
-          translationProvider: String(body.translationProvider || current.translationProvider).slice(0, 32),
-          minApkVersion: String(body.minApkVersion || current.minApkVersion).slice(0, 24),
-          minExeVersion: String(body.minExeVersion || current.minExeVersion).slice(0, 24),
-          minWebVersion: String(body.minWebVersion || current.minWebVersion).slice(0, 24),
+          translationProvider: String(safeBody.translationProvider || current.translationProvider).slice(0, 32),
+          minApkVersion: String(safeBody.minApkVersion || current.minApkVersion).slice(0, 24),
+          minExeVersion: String(safeBody.minExeVersion || current.minExeVersion).slice(0, 24),
+          minWebVersion: String(safeBody.minWebVersion || current.minWebVersion).slice(0, 24),
           cutoverCompleted:
-            typeof body.cutoverCompleted === 'boolean' ? body.cutoverCompleted : current.cutoverCompleted,
+            typeof safeBody.cutoverCompleted === 'boolean' ? safeBody.cutoverCompleted : current.cutoverCompleted,
           updatedByEmail: auth.user.email,
           updatedAtMs: Date.now(),
         };

@@ -679,9 +679,7 @@ async function probeAndDownloadInstallerElectron({
       verifiedMagic: false,
       error: busy
         ? 'Service Busy — installer download timed out. Please retry.'
-        : err instanceof Error
-          ? err.message
-          : 'Installer download failed.',
+        : 'Installer download failed.',
     };
   }
 }
@@ -933,10 +931,10 @@ async function downloadChunkedVerifiedMediaElectron({
       headerDiagnostics,
       error: null,
     };
-  } catch (err) {
+  } catch {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Chunked media download failed',
+      error: 'Chunked media download failed',
       headerDiagnostics,
     };
   }

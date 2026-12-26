@@ -6451,11 +6451,6 @@ private fun YouTubeWebPlayer(
                 settings.loadWithOverviewMode = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
-                @Suppress("DEPRECATION")
-                settings.allowFileAccessFromFileURLs = false
-                @Suppress("DEPRECATION")
-                settings.allowUniversalAccessFromFileURLs = false
-                settings.setGeolocationEnabled(false)
                 settings.setSupportMultipleWindows(false)
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -6526,13 +6521,12 @@ private fun YouTubeWebPlayer(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val uri = request?.url ?: return true
-                        val scheme = uri.scheme?.lowercase().orEmpty()
+                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
                         if (scheme != "https") {
                             return true
                         }
-                        val rawUrl = uri.toString().lowercase()
-                        val host = uri.host?.lowercase().orEmpty()
+                        val rawUrl = request?.url?.toString()?.lowercase().orEmpty()
+                        val host = request?.url?.host?.lowercase().orEmpty()
                         // Strictly block Google Sign-In, bot captcha, and help pages so the app NEVER asks users to sign in.
                         if (
                             host.contains("accounts.google.com") ||
@@ -6670,25 +6664,24 @@ private fun YouTubeWebPlayer(
                     object {
                         @JavascriptInterface
                         fun onTimeUpdate(sec: Int) {
-                            if (isWebViewDestroyed.get()) return
-                            val safeSec = sec.coerceIn(0, 86400)
-                            mainHandler.post { latestOnTimeUpdate(safeSec) }
+                            if (sec in 0..864000) {
+                                mainHandler.post { latestOnTimeUpdate(sec) }
+                            }
                         }
 
                         @JavascriptInterface
                         fun onPlayStateChanged(playing: Boolean) {
-                            if (isWebViewDestroyed.get()) return
                             mainHandler.post { latestOnPlayStateChanged(playing) }
                         }
 
                         @JavascriptInterface
                         fun onPlayerEnded() {
-                            if (isWebViewDestroyed.get()) return
                             mainHandler.post { latestOnEnded() }
                         }
 
                         @JavascriptInterface
                         fun onEmbedRestricted(code: Int) {
+                            if (code !in -1000..1000) return
                             mainHandler.post {
                                 if (isWebViewDestroyed.get()) return@post
                                 val wv = webViewHolder.value
@@ -6708,12 +6701,14 @@ private fun YouTubeWebPlayer(
 
                         @JavascriptInterface
                         fun onPlayerError(code: Int) {
-                            mainHandler.post { latestOnError(code) }
+                            if (code in -1000..1000) {
+                                mainHandler.post { latestOnError(code) }
+                            }
                         }
 
                         @JavascriptInterface
                         fun onVideoDimensions(width: Int, height: Int) {
-                            if (width > 0 && height > 0) {
+                            if (width in 1..8192 && height in 1..8192) {
                                 mainHandler.post { latestOnVideoDimensions(width, height) }
                             }
                         }
@@ -6813,7 +6808,7 @@ private fun buildCleanMobileWatchOverlayJs(
                 v.muted = false;
                 v.volume = Math.max(0, Math.min(1, targetVol / 100));
               }
-            } catch (e) { void e; }
+            } catch (e) {}
           }
 
           document.addEventListener('touchstart', function() { tryUnmuteUi(findVideo()); }, { passive: true, capture: true });
@@ -6829,7 +6824,7 @@ private fun buildCleanMobileWatchOverlayJs(
               v.style.setProperty('object-fit', fitCover ? 'cover' : 'contain', 'important');
               v.style.setProperty('width', '100vw', 'important');
               v.style.setProperty('height', '100vh', 'important');
-            } catch (e) { void e; }
+            } catch (e) {}
           }
 
           function emitVideoDimensions(v) {
@@ -6857,7 +6852,7 @@ private fun buildCleanMobileWatchOverlayJs(
                 }
                 return true;
               }
-            } catch (e) { void e; }
+            } catch (e) {}
             return false;
           }
 
@@ -6871,13 +6866,13 @@ private fun buildCleanMobileWatchOverlayJs(
                 vid.muted = false;
                 vid.volume = Math.max(0, Math.min(1, targetVol / 100));
               }
-            } catch (e) { void e; }
+            } catch (e) {}
           }
 
           window.__setPlaybackParams = function(speed, a, b) {
             targetSpeed = speed; loopA = a; loopB = b;
             var v = findVideo();
-            if (v) { try { v.playbackRate = speed; } catch (e) { void e; } }
+            if (v) { try { v.playbackRate = speed; } catch (e) {} }
           };
           window.__setVideoFitMode = function(fillCrop) {
             fitCover = !!fillCrop;
@@ -6889,11 +6884,11 @@ private fun buildCleanMobileWatchOverlayJs(
           };
           window.__seekTo = function(sec) {
             var v = findVideo();
-            if (v) { try { v.currentTime = sec; } catch (e) { void e; } }
+            if (v) { try { v.currentTime = sec; } catch (e) {} }
           };
           window.__setPaused = function(paused) {
             var v = findVideo();
-            if (v) { try { if (paused) v.pause(); else v.play(); } catch (e) { void e; } }
+            if (v) { try { if (paused) v.pause(); else v.play(); } catch (e) {} }
           };
 
           var boundVideo = null;
@@ -6915,7 +6910,7 @@ private fun buildCleanMobileWatchOverlayJs(
               }
               if (!didInitialSeek && initialStartSec > 1 && isFinite(v.duration) && initialStartSec < v.duration - 1) {
                 didInitialSeek = true;
-                try { v.currentTime = initialStartSec; } catch (e) { void e; }
+                try { v.currentTime = initialStartSec; } catch (e) {}
               }
               if (v.readyState >= 2 && v.videoWidth > 0) {
                 hasPlayed = true;
@@ -6961,10 +6956,10 @@ private fun buildCleanMobileWatchOverlayJs(
                   if (p && typeof p.catch === 'function') {
                     p.catch(function() {
                       v.muted = true;
-                      v.play().catch(function(_e) { void _e; });
+                      v.play().catch(function() {});
                     });
                   }
-                } catch (e) { void e; }
+                } catch (e) {}
               }
               if (!v.paused && !isAd && isFinite(v.currentTime)) {
                 if (!hasPlayed && v.readyState >= 2 && (v.videoWidth > 0 || v.currentTime > 0.05)) {
@@ -6981,7 +6976,7 @@ private fun buildCleanMobileWatchOverlayJs(
                   window.VenomAndroidBridge.onTimeUpdate(Math.floor(v.currentTime));
                 }
                 if (loopA >= 0 && loopB > loopA && v.currentTime >= loopB) {
-                  try { v.currentTime = loopA; } catch (e) { void e; }
+                  try { v.currentTime = loopA; } catch (e) {}
                 }
               }
             } else {
@@ -7005,7 +7000,7 @@ private fun buildCleanMobileWatchOverlayJs(
             isDisposed = true;
             clearTimeout(watchStallTimer);
             clearInterval(tickTimer);
-            try { var v = findVideo(); if (v) v.pause(); } catch (e) { void e; }
+            try { var v = findVideo(); if (v) v.pause(); } catch (e) {}
           };
 
           injectShieldStyle();
@@ -7130,18 +7125,18 @@ private fun buildAdShieldedYouTubeHtml(
                 if (ytPlayer && typeof ytPlayer.setSize === 'function') {
                   ytPlayer.setSize(window.innerWidth || 640, window.innerHeight || 360);
                 }
-              } catch (e) { void e; }
+              } catch (e) {}
             };
             window.addEventListener('resize', function() {
               try {
                 if (ytPlayer && typeof ytPlayer.setSize === 'function') {
                   ytPlayer.setSize(window.innerWidth || 640, window.innerHeight || 360);
                 }
-              } catch (e) { void e; }
+              } catch (e) {}
             });
             window.__setPlaybackParams = function(speed, a, b) {
               targetSpeed = speed; loopA = a; loopB = b;
-              try { if (ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(speed); } catch (e) { void e; }
+              try { if (ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(speed); } catch (e) {}
             };
             window.__setHdClarity = function(hd) {
               preferHd = !!hd;
@@ -7149,7 +7144,7 @@ private fun buildAdShieldedYouTubeHtml(
                 try {
                   if (ytPlayer.setPlaybackQualityRange) ytPlayer.setPlaybackQualityRange('hd720', 'hd1080');
                   if (ytPlayer.setPlaybackQuality) ytPlayer.setPlaybackQuality('hd1080');
-                } catch (e) { void e; }
+                } catch (e) {}
               }
             };
             window.__setAudioDuck = function(vol) {
@@ -7162,10 +7157,10 @@ private fun buildAdShieldedYouTubeHtml(
                     if (ytPlayer.setVolume) ytPlayer.setVolume(vol);
                   }
                 }
-              } catch (e) { void e; }
+              } catch (e) {}
             };
             window.__seekTo = function(sec) {
-              try { if (ytPlayer && ytPlayer.seekTo) ytPlayer.seekTo(sec, true); } catch (e) { void e; }
+              try { if (ytPlayer && ytPlayer.seekTo) ytPlayer.seekTo(sec, true); } catch (e) {}
             };
             window.__setPaused = function(paused) {
               try {
@@ -7173,7 +7168,7 @@ private fun buildAdShieldedYouTubeHtml(
                   if (paused && ytPlayer.pauseVideo) ytPlayer.pauseVideo();
                   else if (!paused && ytPlayer.playVideo) ytPlayer.playVideo();
                 }
-              } catch (e) { void e; }
+              } catch (e) {}
             };
             pollTimerId = setInterval(function() {
               if (!isDisposed && ytPlayer && ytPlayer.getCurrentTime) {
@@ -7224,7 +7219,7 @@ private fun buildAdShieldedYouTubeHtml(
                           e.target.setVolume(100);
                         }
                         e.target.playVideo();
-                      } catch (err) { void err; }
+                      } catch (err) {}
                     },
                     onStateChange: function(e) {
                       if (e.data === 1 || e.data === 3) {
@@ -7236,7 +7231,7 @@ private fun buildAdShieldedYouTubeHtml(
                             if (typeof e.target.setPlaybackQuality === 'function') {
                               e.target.setPlaybackQuality('hd1080');
                             }
-                          } catch (err) { void err; }
+                          } catch (err) {}
                         }
                       }
                       if (e.data === 1) {
@@ -7262,7 +7257,7 @@ private fun buildAdShieldedYouTubeHtml(
                         armStallWatchdog(4500);
                         try {
                           if (ytPlayer && ytPlayer.destroy) ytPlayer.destroy();
-                        } catch (err) { void err; }
+                        } catch (err) {}
                         var hostDiv = document.getElementById('tricka4if-yt-iframe-host');
                         if (hostDiv) {
                           var fallbackFrame = document.createElement('iframe');
@@ -7287,7 +7282,7 @@ private fun buildAdShieldedYouTubeHtml(
                     }
                   }
                 });
-              } catch (e) { void e; }
+              } catch (e) {}
             }
             function onYouTubeIframeAPIReady() {
               bindPlayer('yt-embed-frame', 'https://www.youtube.com');

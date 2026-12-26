@@ -147,110 +147,21 @@ function compareSemver(a, b) {
   return 0;
 }
 
-function isBlockedIpv4Int(num) {
-  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) return true;
-  const a = (num >>> 24) & 255;
-  const b = (num >>> 16) & 255;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function parseIpv4Part(part) {
-  if (!part) return null;
-  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
-  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
-  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
-  return null;
-}
-
-function parseAlternateIpv4ToInt(host) {
-  const parts = host.split('.');
-  if (parts.length < 1 || parts.length > 4) return null;
-  const nums = parts.map(parseIpv4Part);
-  if (nums.some((n) => n === null || !Number.isFinite(n) || n < 0)) return null;
-  if (nums.length === 1) return nums[0] <= 0xffffffff ? nums[0] : null;
-  if (nums.length === 2) {
-    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
-    return ((nums[0] << 24) >>> 0) + nums[1];
-  }
-  if (nums.length === 3) {
-    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
-    return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + nums[2]) >>> 0;
-  }
-  if (nums.some((n) => n > 255)) return null;
-  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
-}
-
-function isPrivateOrMetadataHost(hostname) {
-  const h = String(hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (
-    !h ||
-    h === 'localhost' ||
-    h === '0.0.0.0' ||
-    h === '::1' ||
-    h === '::' ||
-    h === 'metadata' ||
-    h === 'metadata.google.internal' ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.endsWith('.localhost')
-  ) {
-    return true;
-  }
-  if (h.includes(':')) {
-    const mappedDotted = h.match(/(?:^|:)ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mappedDotted) {
-      const ipInt = parseAlternateIpv4ToInt(mappedDotted[1]);
-      return ipInt === null ? true : isBlockedIpv4Int(ipInt);
-    }
-    const mappedHex = h.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = Number.parseInt(mappedHex[1], 16);
-      const lo = Number.parseInt(mappedHex[2], 16);
-      return isBlockedIpv4Int((((hi << 16) >>> 0) + lo) >>> 0);
-    }
-    if (
-      /^0*:0*:0*:0*:0*:0*:0*:(?:0|1)$/.test(h) ||
-      h.startsWith('::ffff:') ||
-      h.startsWith('fc') ||
-      h.startsWith('fd') ||
-      /^fe[89ab]/.test(h) ||
-      h.startsWith('ff')
-    ) {
-      return true;
-    }
-    return false;
-  }
-  const ipv4Int = parseAlternateIpv4ToInt(h);
-  if (ipv4Int !== null) return isBlockedIpv4Int(ipv4Int);
-  return false;
-}
-
 function isSafePublicHttpsUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || '').trim());
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
-    if (parsed.port && parsed.port !== '443') return false;
-    if (isPrivateOrMetadataHost(parsed.hostname)) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      return false;
+    }
     return true;
-  } catch {
-    return false;
-  }
-}
-
-function isTrustedIpcEvent(event) {
-  const frameUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || '').trim();
-  if (!frameUrl) return false;
-  try {
-    const parsed = new URL(frameUrl);
-    if (parsed.protocol === 'file:') return true;
-    return isSafeLocalOrigin(parsed.origin);
   } catch {
     return false;
   }
@@ -396,11 +307,6 @@ async function tryServeDistAsset(reqUrl, req, res) {
     res.end('Bad Request');
     return true;
   }
-  if (relPath.includes('\0') || relPath.includes('..')) {
-    res.statusCode = 403;
-    res.end('Forbidden');
-    return true;
-  }
 
   const candidatePath = relPath
     ? path.resolve(distRoot, relPath)
@@ -434,12 +340,7 @@ async function tryServeDistAsset(reqUrl, req, res) {
   res.statusCode = 200;
   res.setHeader('Content-Type', STATIC_MIME_TYPES[ext] || 'application/octet-stream');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader(
     'Cache-Control',
     ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
@@ -482,16 +383,11 @@ async function startLocalApiServer() {
         req.query = Object.fromEntries(reqUrl.searchParams.entries());
         try {
           await ytHandler(req, res);
-        } catch (err) {
+        } catch {
           if (!res.headersSent) {
             res.statusCode = 500;
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.end(
-              JSON.stringify({
-                ok: false,
-                error: 'Local API failure',
-              }),
-            );
+            res.end(JSON.stringify({ ok: false, error: 'Local API failure' }));
           }
         }
         return;
@@ -518,16 +414,11 @@ async function startLocalApiServer() {
             if (!req.query.action) req.query.action = 'version';
             await ytHandler(req, res);
           }
-        } catch (err) {
+        } catch {
           if (!res.headersSent) {
             res.statusCode = 500;
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.end(
-              JSON.stringify({
-                ok: false,
-                error: 'Installer download error',
-              }),
-            );
+            res.end(JSON.stringify({ ok: false, error: 'Installer download error' }));
           }
         }
         return;
@@ -537,7 +428,7 @@ async function startLocalApiServer() {
         try {
           const served = await tryServeDistAsset(reqUrl, req, res);
           if (served) return;
-        } catch (err) {
+        } catch {
           if (!res.headersSent) {
             res.statusCode = 500;
             res.end('Static asset error');
@@ -572,7 +463,7 @@ function createWindow(apiPort) {
     minWidth: 900,
     minHeight: 620,
     backgroundColor: '#05050A',
-    title: 'TRICK A4IF TUBE — Powered by TRICK A4IF',
+    title: 'TRICK A4IF TUBE',
     autoHideMenuBar: true,
     webPreferences: {
       preload: resolvePreloadScriptPath(),
@@ -610,8 +501,13 @@ function createWindow(apiPort) {
         },
       };
     }
-    if (isSafePublicHttpsUrl(url)) {
-      shell.openExternal(new URL(url).toString());
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
+        shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // ignore invalid URLs
     }
     return { action: 'deny' };
   });
@@ -619,18 +515,15 @@ function createWindow(apiPort) {
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     try {
       const parsed = new URL(targetUrl);
-      const devUrlRaw = process.env.ELECTRON_DEV_URL || '';
-      const allowedDevOrigin = /^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(devUrlRaw)
-        ? new URL(devUrlRaw).origin
-        : '';
       const isLocalApp =
-        isSafeLocalOrigin(parsed.origin) ||
-        (Boolean(allowedDevOrigin) && parsed.origin === allowedDevOrigin);
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+        parsed.port === String(apiPort);
       if (isLocalApp || isAllowedOAuthPopupUrl(targetUrl)) {
         return;
       }
       event.preventDefault();
-      if (isSafePublicHttpsUrl(targetUrl)) {
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
         shell.openExternal(parsed.toString());
       }
     } catch {
@@ -649,9 +542,6 @@ function createWindow(apiPort) {
             'X-Content-Type-Options': ['nosniff'],
             'Referrer-Policy': ['strict-origin-when-cross-origin'],
             'X-Frame-Options': ['DENY'],
-            'Content-Security-Policy': ["frame-ancestors 'none'"],
-            'Cross-Origin-Opener-Policy': ['same-origin-allow-popups'],
-            'Cross-Origin-Resource-Policy': ['same-origin'],
             'Permissions-Policy': ['camera=(), microphone=(), geolocation=()'],
           },
         });
@@ -704,7 +594,13 @@ function getEffectiveApiBase(requestedBase) {
     }
     // Only allow public HTTPS origins (reject private/loopback/link-local hosts)
     if (parsed.protocol !== 'https:') return localBase;
-    if (isPrivateOrMetadataHost(host)) {
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
       return localBase;
     }
     return `${parsed.protocol}//${parsed.host}`;
@@ -731,26 +627,33 @@ function emitRendererProgress(sender, downloadId, payload) {
   }
 }
 
-ipcMain.handle('venom:probeInstaller', async (event, payload) => {
-  if (!isTrustedIpcEvent(event) || !payload || typeof payload !== 'object') {
-    return { ok: false, error: 'Blocked untrusted IPC request' };
+function isTrustedIpcEvent(event) {
+  try {
+    const raw = String(event?.senderFrame?.url || event?.sender?.getURL?.() || '');
+    if (!raw) return false;
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      parsed.port === String(apiPort)
+    );
+  } catch {
+    return false;
   }
-  const safeType = ['apk', 'exe', 'exe-portable'].includes(String(payload.type || ''))
-    ? String(payload.type)
-    : 'apk';
+}
+
+ipcMain.handle('venom:probeInstaller', async (event, payload) => {
+  if (!isTrustedIpcEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
   return probeInstallerBuild({
-    apiBaseUrl: getEffectiveApiBase(payload.apiBaseUrl),
+    apiBaseUrl: getEffectiveApiBase(payload?.apiBaseUrl),
     fallbackApiBaseUrl: getPublicFallbackApiBase(),
-    type: safeType,
-    rawUrl: typeof payload.rawUrl === 'string' && isSafePublicHttpsUrl(payload.rawUrl) ? payload.rawUrl : '',
+    type: payload?.type,
+    rawUrl: payload?.rawUrl,
   });
 });
 
 ipcMain.handle('venom:probeAndDownloadInstaller', async (event, payload) => {
-  if (!isTrustedIpcEvent(event) || !payload || typeof payload !== 'object') {
-    return { ok: false, error: 'Blocked untrusted IPC request' };
-  }
-  const downloadId = String(payload.downloadId || `inst_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const downloadId = String(payload?.downloadId || `inst_${Date.now()}`);
   const controller = new AbortController();
   activeDownloads.set(downloadId, controller);
   try {
@@ -774,10 +677,7 @@ ipcMain.handle('venom:probeAndDownloadInstaller', async (event, payload) => {
 });
 
 ipcMain.handle('venom:downloadChunkedMedia', async (event, payload) => {
-  if (!isTrustedIpcEvent(event) || !payload || typeof payload !== 'object') {
-    return { ok: false, error: 'Blocked untrusted IPC request' };
-  }
-  const downloadId = String(payload.downloadId || `media_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const downloadId = String(payload?.downloadId || `media_${Date.now()}`);
   const rawProxyUrl = String(payload?.proxyUrl || '').trim();
   const base = getEffectiveApiBase(payload?.apiBaseUrl);
   const resolvedProxyUrl = rawProxyUrl.startsWith('/')
@@ -818,10 +718,7 @@ ipcMain.handle('venom:cancelDownload', async (_event, downloadId) => {
   return false;
 });
 
-ipcMain.handle('venom:saveOfflineFile', async (event, payload) => {
-  if (!isTrustedIpcEvent(event) || !payload || typeof payload !== 'object') {
-    return { ok: false, error: 'Blocked untrusted IPC request' };
-  }
+ipcMain.handle('venom:saveOfflineFile', async (_event, payload) => {
   try {
     const rawName = String(payload?.filename || 'media.mp4');
     const safeBaseName = path
@@ -859,10 +756,10 @@ ipcMain.handle('venom:saveOfflineFile', async (event, payload) => {
     const buf = Buffer.from(bytes);
     await fs.writeFile(resolvedTarget, buf);
     return { ok: true, path: resolvedTarget, filename: finalName, bytesWritten: buf.byteLength };
-  } catch (err) {
+  } catch {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Failed to save offline file',
+      error: 'Failed to save offline file',
     };
   }
 });
@@ -916,20 +813,56 @@ ipcMain.handle('venom:checkAppUpdate', async (_event, manifestUrlRaw) => {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(manifestUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
+    let targetUrl = manifestUrl;
+    let res = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      if (!isSafePublicHttpsUrl(targetUrl)) {
+        return {
+          ok: false,
+          currentVersion,
+          updateAvailable: false,
+          error: 'Blocked untrusted update manifest redirect.',
+        };
+      }
+      res = await fetch(targetUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === 3) {
+          return {
+            ok: false,
+            currentVersion,
+            updateAvailable: false,
+            error: 'Too many update manifest redirects.',
+          };
+        }
+        targetUrl = new URL(loc, targetUrl).toString();
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) {
       return {
         ok: false,
         currentVersion,
         updateAvailable: false,
-        error: `Manifest HTTP ${res.status}`,
+        error: `Manifest HTTP ${res?.status || 0}`,
       };
     }
-    const data = await res.json();
+    const rawManifest = await res.text();
+    if (rawManifest.length > 65536) {
+      return {
+        ok: false,
+        currentVersion,
+        updateAvailable: false,
+        error: 'Update manifest exceeds maximum allowed size.',
+      };
+    }
+    const data = JSON.parse(rawManifest);
     const latestVersion = String(data?.version || data?.latestVersion || '').trim();
     const downloadUrl = String(data?.downloadUrl || data?.exeDownloadUrl || '').trim();
     const notes = String(data?.notes || '').trim().slice(0, 400);
@@ -954,12 +887,12 @@ ipcMain.handle('venom:checkAppUpdate', async (_event, manifestUrlRaw) => {
       downloadUrl: isSafePublicHttpsUrl(downloadUrl) ? downloadUrl : '',
       notes,
     };
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       currentVersion,
       updateAvailable: false,
-      error: err instanceof Error ? err.message : 'Update check failed.',
+      error: 'Update check failed.',
     };
   } finally {
     clearTimeout(timeout);

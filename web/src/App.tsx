@@ -9372,7 +9372,7 @@ export default function App() {
                     onClick={() => {
                       try {
                         const parsed = new URL(adminConfig.customAnnouncementUrl);
-                        if (parsed.protocol === 'https:') {
+                        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
                           window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
                         }
                       } catch {

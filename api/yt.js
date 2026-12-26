@@ -86,9 +86,8 @@ const STATIC_ALLOWED_CORS_HOSTS = new Set([
 
 function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
   const origin = String(rawOrigin || '').trim();
-  if (!origin || origin === 'null') return '';
+  if (!origin || origin.toLowerCase() === 'null') return '';
   if (
-    origin.startsWith('file://') ||
     origin.startsWith('capacitor://') ||
     origin.startsWith('app://')
   ) {
@@ -111,8 +110,8 @@ function resolveAllowedCorsOrigin(rawOrigin, requestHost = '') {
       if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.run.app')) {
         return origin;
       }
-      if (extraSet.has(host)) return origin;
     }
+    if (extraSet.has(host)) return origin;
   } catch {
     return '';
   }
@@ -629,10 +628,37 @@ async function checkBuildAvailabilityDetailed(type = 'apk', signal = null) {
   try {
     let probeUrl = targetUrl;
     let headRes = null;
-    for (let hop = 0; hop <= 3; hop += 1) {
+    for (let hop = 0; hop <= 3; hop++) {
+      if (!isAllowedMediaProxyUrl(probeUrl) && !/^https:\/\//i.test(probeUrl)) {
+        return {
+          ok: false,
+          available: false,
+          busy: false,
+          status: 'blocked',
+          statusCode: 403,
+          type: normalizedType,
+          filename,
+          contentLength: null,
+          signedRef: null,
+          proxyPath: fallbackProxyPath,
+          error: 'Blocked unsupported release URL.',
+        };
+      }
       const parsedProbe = new URL(probeUrl);
-      if (parsedProbe.protocol !== 'https:' || isPrivateOrBlockedHost(parsedProbe.hostname)) {
-        throw new Error('Blocked unsafe redirect target');
+      if (parsedProbe.protocol !== 'https:' || parsedProbe.username || parsedProbe.password || isPrivateOrBlockedHost(parsedProbe.hostname)) {
+        return {
+          ok: false,
+          available: false,
+          busy: false,
+          status: 'blocked',
+          statusCode: 403,
+          type: normalizedType,
+          filename,
+          contentLength: null,
+          signedRef: null,
+          proxyPath: fallbackProxyPath,
+          error: 'Blocked untrusted release host.',
+        };
       }
       headRes = await fetchWithTimeout(
         probeUrl,
@@ -642,11 +668,7 @@ async function checkBuildAvailabilityDetailed(type = 'apk', signal = null) {
       if (headRes.status >= 300 && headRes.status < 400) {
         const loc = headRes.headers.get('location');
         if (!loc || hop === 3) break;
-        const nextProbe = new URL(loc, probeUrl);
-        if (nextProbe.protocol !== 'https:' || isPrivateOrBlockedHost(nextProbe.hostname)) {
-          throw new Error('Blocked unsafe redirect target');
-        }
-        probeUrl = nextProbe.toString();
+        probeUrl = new URL(loc, probeUrl).toString();
         continue;
       }
       break;
@@ -880,91 +902,58 @@ async function fetchVersionManifest() {
   return null;
 }
 
-function isBlockedIpv4Int(num) {
-  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) return true;
-  const a = (num >>> 24) & 255;
-  const b = (num >>> 16) & 255;
+function parseIpv4Part(part) {
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return Number.NaN;
+}
+
+function parseAlternateIpv4Octets(rawHost) {
+  const h = String(rawHost || '').trim().toLowerCase();
+  if (!h || !/^[0-9a-fx.]+$/i.test(h)) return null;
+  const parts = h.split('.');
+  if (parts.length < 1 || parts.length > 4 || parts.some((p) => !p)) return null;
+  const nums = parts.map(parseIpv4Part);
+  if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  let value = 0;
+  if (nums.length === 1) {
+    if (nums[0] > 0xffffffff) return null;
+    value = nums[0] >>> 0;
+  } else if (nums.length === 2) {
+    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
+    value = ((nums[0] << 24) | nums[1]) >>> 0;
+  } else if (nums.length === 3) {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
+    value = ((nums[0] << 24) | (nums[1] << 16) | nums[2]) >>> 0;
+  } else {
+    if (nums.some((n) => n > 255)) return null;
+    value = ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+  }
+  return [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+}
+
+function isBlockedIpv4Octets(octets) {
+  if (!octets || octets.length !== 4) return false;
+  const [a, b] = octets;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a >= 224) return true;
   return false;
 }
 
-function parseIpv4Part(part) {
-  if (!part) return null;
-  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
-  if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
-  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
-  return null;
-}
-
-function parseAlternateIpv4ToInt(host) {
-  const parts = host.split('.');
-  if (parts.length < 1 || parts.length > 4) return null;
-  const nums = parts.map(parseIpv4Part);
-  if (nums.some((n) => n === null || !Number.isFinite(n) || n < 0)) return null;
-  if (nums.length === 1) return nums[0] <= 0xffffffff ? nums[0] : null;
-  if (nums.length === 2) {
-    if (nums[0] > 255 || nums[1] > 0xffffff) return null;
-    return ((nums[0] << 24) >>> 0) + nums[1];
-  }
-  if (nums.length === 3) {
-    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xffff) return null;
-    return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + nums[2]) >>> 0;
-  }
-  if (nums.some((n) => n > 255)) return null;
-  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
-}
-
 function isPrivateOrBlockedHost(hostname) {
   const h = (hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (
-    !h ||
-    h === 'localhost' ||
-    h === '0.0.0.0' ||
-    h === '::1' ||
-    h === '::' ||
-    h === 'metadata' ||
-    h === 'metadata.google.internal' ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.endsWith('.localhost')
-  ) {
-    return true;
-  }
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::' || h === '::1') return true;
+  if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return true;
   if (h.includes(':')) {
-    const mappedDotted = h.match(/(?:^|:)ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mappedDotted) {
-      const ipInt = parseAlternateIpv4ToInt(mappedDotted[1]);
-      return ipInt === null ? true : isBlockedIpv4Int(ipInt);
-    }
-    const mappedHex = h.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = Number.parseInt(mappedHex[1], 16);
-      const lo = Number.parseInt(mappedHex[2], 16);
-      return isBlockedIpv4Int((((hi << 16) >>> 0) + lo) >>> 0);
-    }
-    if (
-      /^0*:0*:0*:0*:0*:0*:0*:(?:0|1)$/.test(h) ||
-      h.startsWith('::ffff:') ||
-      h.startsWith('fc') ||
-      h.startsWith('fd') ||
-      /^fe[89ab]/.test(h) ||
-      h.startsWith('ff')
-    ) {
-      return true;
-    }
-    return false;
-  }
-  const ipv4Int = parseAlternateIpv4ToInt(h);
-  if (ipv4Int !== null) return isBlockedIpv4Int(ipv4Int);
-  if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
     return true;
   }
+  const octets = parseAlternateIpv4Octets(h);
+  if (octets && isBlockedIpv4Octets(octets)) return true;
   return false;
 }
 
@@ -3807,12 +3796,8 @@ function sendJson(res, status, data, cacheControl = 'no-store') {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (typeof res.removeHeader === 'function') res.removeHeader('X-Powered-By');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Cache-Control', cacheControl);
@@ -3823,6 +3808,37 @@ function sendJson(res, status, data, cacheControl = 'no-store') {
   res.end(JSON.stringify(data));
 }
 
+function isDangerousKeyName(key) {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype' || key.startsWith('$');
+}
+
+function assertSafeJsonPayload(value, depth = 0) {
+  if (depth > 8) {
+    const err = new Error('Payload nesting depth exceeded');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    if (value.length > 200) {
+      const err = new Error('Payload array too large');
+      err.statusCode = 400;
+      throw err;
+    }
+    return value.map((item) => assertSafeJsonPayload(item, depth + 1));
+  }
+  const clean = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (isDangerousKeyName(k)) {
+      const err = new Error('Rejected disallowed object key');
+      err.statusCode = 400;
+      throw err;
+    }
+    clean[k] = assertSafeJsonPayload(v, depth + 1);
+  }
+  return clean;
+}
+
 function stripDangerousObjectKeys(value, depth = 0) {
   if (depth > 8 || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -3830,44 +3846,109 @@ function stripDangerousObjectKeys(value, depth = 0) {
   }
   const clean = Object.create(null);
   for (const [k, v] of Object.entries(value)) {
-    if (
-      k === '__proto__' ||
-      k === 'constructor' ||
-      k === 'prototype' ||
-      k.startsWith('$') ||
-      k.includes('.')
-    ) {
-      continue;
-    }
+    if (isDangerousKeyName(k) || k.includes('.')) continue;
     clean[k] = stripDangerousObjectKeys(v, depth + 1);
   }
   return clean;
 }
 
-async function readRequestBody(req) {
-  if (req.body && typeof req.body === 'object') return stripDangerousObjectKeys(req.body);
-  if (typeof req.body === 'string') {
-    if (req.body.length > 131072) return {};
-    try {
-      return stripDangerousObjectKeys(JSON.parse(req.body));
-    } catch {
-      return {};
+const API_SPAM_TITLE_RE = /\b(bepaly|1xbet|mostbet|melbet|linebet|betwinner|parimatch|babu88|krikya|nagad88|jeetu|casino\s+bonus|live\s+casino|slot\s+bonus|aviator\s+hack|gambling\s+trick)\b/i;
+
+function isSpamOrGibberishTitle(rawTitle) {
+  const title = String(rawTitle || '').trim();
+  if (!title) return true;
+  if (API_SPAM_TITLE_RE.test(title)) return true;
+  return false;
+}
+
+function assertResourceOwnership(auth, ownerUid) {
+  if (!auth || auth.ok !== true) {
+    return { ok: false, status: 401, error: 'Authentication required.' };
+  }
+  if (auth.isAdmin === true) return { ok: true, status: 200 };
+  if (!ownerUid || String(auth.uid || '') !== String(ownerUid)) {
+    return { ok: false, status: 403, error: 'Forbidden.' };
+  }
+  return { ok: true, status: 200 };
+}
+
+function parseExcludeVideoIdSet(rawExclude) {
+  const out = new Set();
+  const list = String(rawExclude || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s));
+  for (const id of list.slice(0, 200)) out.add(id);
+  return out;
+}
+
+function filterFeedItemsWithExclude(items, excludeSet = new Set(), options = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const enforceGenuineShorts = Boolean(options?.enforceGenuineShorts);
+  const clean = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    if (isSpamOrGibberishTitle(item.title)) continue;
+    const isLive = /live/i.test(String(item.durationText || '')) || (item.isShort && Number(item.durationSec || 0) === 0);
+    if (enforceGenuineShorts && item.isShort && isLive) {
+      clean.push({ ...item, isShort: false });
+      continue;
     }
+    clean.push(item);
+  }
+  if (!excludeSet || excludeSet.size === 0) return clean;
+  const nonExcluded = clean.filter((item) => !excludeSet.has(String(item.id || '')));
+  // Relax exclude instead of wiping the entire feed empty when all clean items were seen
+  return nonExcluded.length > 0 ? nonExcluded : clean;
+}
+
+async function readRequestBody(req) {
+  const MAX_BYTES = 65536;
+  const declaredLen = Number(req.headers?.['content-length'] || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_BYTES) {
+    const err = new Error('Request body too large');
+    err.statusCode = 413;
+    throw err;
+  }
+  if (req.body && typeof req.body === 'object') return assertSafeJsonPayload(req.body);
+  if (typeof req.body === 'string') {
+    if (req.body.length > MAX_BYTES) {
+      const err = new Error('Request body too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(req.body);
+    } catch {
+      const err = new Error('Invalid JSON payload');
+      err.statusCode = 400;
+      throw err;
+    }
+    return assertSafeJsonPayload(parsed);
   }
   const chunks = [];
   let totalBytes = 0;
   for await (const chunk of req) {
     totalBytes += chunk.length;
-    if (totalBytes > 131072) throw new Error('Request body too large');
+    if (totalBytes > MAX_BYTES) {
+      const err = new Error('Request body too large');
+      err.statusCode = 413;
+      throw err;
+    }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
+  let parsed;
   try {
-    return stripDangerousObjectKeys(JSON.parse(raw));
+    parsed = JSON.parse(raw);
   } catch {
-    return {};
+    const err = new Error('Invalid JSON payload');
+    err.statusCode = 400;
+    throw err;
   }
+  return assertSafeJsonPayload(parsed);
 }
 
 const API_ASCII_TERM_RE = /^[a-z0-9\s.'+\-#]+$/i;
@@ -5830,18 +5911,6 @@ async function handler(req, res) {
       blockFake,
     };
     const currentYear = new Date().getFullYear();
-    const isFreshRequest = Boolean(
-      isRefresh ||
-        parseBoolParam(req.query?.fresh || reqUrl.searchParams.get('fresh')),
-    );
-    const effectiveContinuation =
-      continuation ||
-      String(req.query?.cursor || reqUrl.searchParams.get('cursor') || '').trim();
-    const excludeRaw = String(req.query?.exclude || reqUrl.searchParams.get('exclude') || '').trim();
-    const excludeSet = parseExcludeVideoIdSet(excludeRaw);
-    const feedCacheControl = isFreshRequest || excludeSet.size > 0
-      ? 'no-store'
-      : 'public, s-maxage=90, stale-while-revalidate=300';
 
     const FRESH_QUERY_MODIFIERS = [
       '',
@@ -6019,25 +6088,16 @@ async function handler(req, res) {
           ),
           { verifiedOnly, countryFilter },
         );
-        const cleanScroll = filterFeedItemsWithExclude(mixedScroll, excludeSet, {
-          enforceGenuineShorts: true,
-        });
-        if (cleanScroll.length) {
-          return sendJson(
-            res,
-            200,
-            {
-              ok: true,
-              items: cleanScroll,
-              continuation: pageA.continuation || pageB.continuation || '',
-              page: pageNum,
-              hasMore: pageNum < 40,
-              source: 'youtube_dynamic_home',
-              feedSeed: effectiveSeed,
-              fresh: isFreshRequest,
-            },
-            feedCacheControl,
-          );
+        if (mixedScroll.length) {
+          return sendJson(res, 200, {
+            ok: true,
+            items: mixedScroll,
+            continuation: pageA.continuation || pageB.continuation || '',
+            page: pageNum,
+            hasMore: pageNum < 40,
+            source: 'youtube_dynamic_home',
+            feedSeed: effectiveSeed,
+          });
         }
       }
 
@@ -6087,72 +6147,16 @@ async function handler(req, res) {
         { verifiedOnly, countryFilter },
       );
 
-      let finalDirectFeed = filterFeedItemsWithExclude(mixedDirectFeed, excludeSet, {
-        enforceGenuineShorts: true,
-      });
-      const unseenRegularCount = finalDirectFeed.filter((it) => !it?.isShort).length;
-      const unseenShortsCount = finalDirectFeed.filter((it) => Boolean(it?.isShort)).length;
-      if (unseenRegularCount < 20 || unseenShortsCount < 8) {
-        const nextIdxA = (effectiveSeed * 5 + 13) % poolLen;
-        const nextIdxB = (effectiveSeed * 11 + 17) % poolLen;
-        const nextShortsIdx = (shortsIdx + 1) % shortsQueries.length;
-        const [fbA, fbB, fbShorts] = await Promise.allSettled([
-          runScopedApiSearchPage(
-            applyRotatedQueryModifier(discoveryPool[nextIdxA], Math.floor(effectiveSeed / poolLen) + 2),
-            pickRotatedSort('latest', effectiveSeed + 3),
-            safetyFlags,
-            '',
-            pageNum + 1,
-            gl,
-            hl,
-          ),
-          runScopedApiSearchPage(
-            applyRotatedQueryModifier(discoveryPool[nextIdxB], Math.floor(effectiveSeed / poolLen) + 3),
-            pickRotatedSort('fresh_week', effectiveSeed + 4),
-            safetyFlags,
-            '',
-            pageNum + 2,
-            gl,
-            hl,
-          ),
-          unseenShortsCount < 8
-            ? runScopedApiSearchPage(shortsQueries[nextShortsIdx], 'fresh_week', safetyFlags, '', 0, gl, hl)
-            : Promise.resolve({ items: [] }),
-        ]);
-        const extraReg = [
-          ...(fbA.status === 'fulfilled' ? fbA.value.items : []),
-          ...(fbB.status === 'fulfilled' ? fbB.value.items : []),
-        ];
-        const extraShorts = fbShorts.status === 'fulfilled'
-          ? normalizeShortsBucketApi(fbShorts.value.items, 12)
-          : [];
-        const extraMerged = rankAndFilterByAuthenticity(
-          interleaveMultiYouTubePools([extraReg], extraShorts, effectiveSeed + 97),
-          { verifiedOnly, countryFilter },
-        );
-        finalDirectFeed = filterFeedItemsWithExclude(
-          [...finalDirectFeed, ...extraMerged],
-          excludeSet,
-          { enforceGenuineShorts: true },
-        );
-      }
-
-      if (finalDirectFeed.length) {
-        return sendJson(
-          res,
-          200,
-          {
-            ok: true,
-            items: finalDirectFeed,
-            continuation: liveBrowse.continuation || bucketA.continuation || bucketB.continuation || '',
-            page: pageNum,
-            hasMore: true,
-            source: 'youtube_dynamic_home',
-            feedSeed: effectiveSeed,
-            fresh: isFreshRequest,
-          },
-          feedCacheControl,
-        );
+      if (mixedDirectFeed.length) {
+        return sendJson(res, 200, {
+          ok: true,
+          items: mixedDirectFeed,
+          continuation: liveBrowse.continuation || bucketA.continuation || bucketB.continuation || '',
+          page: pageNum,
+          hasMore: true,
+          source: 'youtube_dynamic_home',
+          feedSeed: effectiveSeed,
+        });
       }
 
       // Source 2: Optional YouTube Data API v3 mostPopular
@@ -6683,8 +6687,13 @@ async function handler(req, res) {
           );
           for (let hop = 0; hop < 3 && response.status >= 300 && response.status < 400; hop++) {
             const loc = response.headers.get('location');
-            if (!loc) break;
-            const resolvedLoc = new URL(loc, urlNow).toString();
+            if (!loc) return { blockedRedirect: false, response, urlNow };
+            let resolvedLoc = '';
+            try {
+              resolvedLoc = new URL(loc, urlNow).toString();
+            } catch {
+              return { blockedRedirect: true, response, urlNow };
+            }
             if (!isAllowedMediaProxyUrl(resolvedLoc)) {
               return { blockedRedirect: true, response, urlNow };
             }
@@ -6695,6 +6704,9 @@ async function handler(req, res) {
               requestTimeoutMs,
               proxyAbort.signal,
             );
+          }
+          if (response.status >= 300 && response.status < 400) {
+            return { blockedRedirect: true, response, urlNow };
           }
           return { blockedRedirect: false, response, urlNow };
         };
@@ -8444,11 +8456,18 @@ Respond ONLY with valid JSON:
       );
     }
 
-    return sendJson(res, 400, { ok: false, error: `Unknown action: ${action}` });
+    return sendJson(res, 400, { ok: false, error: 'Unsupported action.' });
   } catch (err) {
+    const code = Number(err?.statusCode);
+    if (code === 400 || code === 413) {
+      return sendJson(res, code, {
+        ok: false,
+        error: code === 413 ? 'Request body too large.' : 'Invalid request payload.',
+      });
+    }
     return sendJson(res, 500, {
       ok: false,
-      error: err instanceof Error ? err.message : 'Unexpected server error',
+      error: 'Unexpected server error',
     });
   }
 }
@@ -9049,103 +9068,13 @@ module.exports.buildSapisidHashAuthHeader = buildSapisidHashAuthHeader;
 module.exports.extractYouTubeSigOpsFromJs = extractYouTubeSigOpsFromJs;
 module.exports.applyYouTubeSigOps = applyYouTubeSigOps;
 module.exports.decipherYouTubeCipherUrl = decipherYouTubeCipherUrl;
-const YT_SPAM_GIBBERISH_RE =
-  /\b(bepaly|1xbet|melbet|mostbet|linebet|bet365|betwinner|parimatch|stake\s*casino|online\s*casino|slot\s*jackpot|free\s*spins\s*bonus|sportsbook\s*promo|crypto\s*giveaway\s*live|double\s*your\s*btc|elon\s*musk\s*live\s*giveaway)\b/i;
-
-function isSpamOrGibberishTitle(title) {
-  return YT_SPAM_GIBBERISH_RE.test(String(title || ''));
-}
-
-function assertResourceOwnership(auth, resourceOwnerId) {
-  if (!auth || !auth.ok) {
-    return { ok: false, status: 401, code: 'UNAUTHORIZED' };
-  }
-  if (auth.isAdmin === true) {
-    return { ok: true, status: 200 };
-  }
-  const callerUid = String(auth.uid || '').trim();
-  const ownerUid = String(resourceOwnerId || '').trim();
-  if (!callerUid || !ownerUid || callerUid !== ownerUid) {
-    return { ok: false, status: 403, code: 'FORBIDDEN_OWNERSHIP' };
-  }
-  return { ok: true, status: 200 };
-}
-
 module.exports.isPrivateOrBlockedHost = isPrivateOrBlockedHost;
 module.exports.isAllowedMediaProxyUrl = isAllowedMediaProxyUrl;
 module.exports.resolveAllowedCorsOrigin = resolveAllowedCorsOrigin;
+module.exports.assertSafeJsonPayload = assertSafeJsonPayload;
 module.exports.stripDangerousObjectKeys = stripDangerousObjectKeys;
 module.exports.isSpamOrGibberishTitle = isSpamOrGibberishTitle;
 module.exports.assertResourceOwnership = assertResourceOwnership;
-
-function parseExcludeVideoIdSet(raw) {
-  const set = new Set();
-  const str = String(raw || '').trim();
-  if (!str) return set;
-  const parts = str.split(',');
-  for (let i = 0; i < parts.length && set.size < 160; i += 1) {
-    const id = parts[i].trim();
-    if (/^[A-Za-z0-9_-]{11}$/.test(id)) {
-      set.add(id);
-    }
-  }
-  return set;
-}
-
-function isGenuineShortApiItem(item) {
-  if (!item || typeof item !== 'object') return false;
-  const durText = String(item.durationText || '').trim().toUpperCase();
-  if (durText === 'LIVE' || durText === 'UPCOMING' || durText === 'PREMIERE') return false;
-  if (/\b(live\s*stream|24\/7\s*live|full\s*movie|full\s*natok)\b/i.test(String(item.title || ''))) {
-    return false;
-  }
-  const sec = Number(item.durationSec || 0);
-  if (sec > 60) return false;
-  return Boolean(item.isShort) || durText === 'SHORTS' || (sec > 0 && sec <= 60);
-}
-
-function filterFeedItemsWithExclude(items, excludeSet, options = {}) {
-  const seen = new Set();
-  const seenFallback = new Set();
-  const out = [];
-  const relaxedFallback = [];
-  const list = Array.isArray(items) ? items : [];
-  const allowLive = Boolean(options.allowLive);
-  let liveCount = 0;
-  for (const item of list) {
-    const id = String(item?.id || '').trim();
-    if (!id) continue;
-    if (isSpamOrGibberishTitle(item?.title)) continue;
-    const durationSec = Math.max(0, Number(item?.durationSec) || 0);
-    const durText = String(item?.durationText || '').trim().toUpperCase();
-    const isLiveStream = !item?.isShort && (durationSec === 0 || durText === 'LIVE');
-    if (!allowLive && isLiveStream) {
-      const isTrustedLive = Boolean(item?.isVerifiedChannel) && liveCount < 2;
-      if (!isTrustedLive) continue;
-      liveCount += 1;
-    }
-    const baseItem = /^[A-Za-z0-9_-]{11}$/.test(id)
-      ? { ...item, thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` }
-      : item;
-    const normalized =
-      options.enforceGenuineShorts && baseItem.isShort && !isGenuineShortApiItem(baseItem)
-        ? { ...baseItem, isShort: false }
-        : baseItem;
-    if (!seenFallback.has(id)) {
-      seenFallback.add(id);
-      relaxedFallback.push(normalized);
-    }
-    if (seen.has(id)) continue;
-    if (excludeSet && excludeSet.has(id)) continue;
-    seen.add(id);
-    out.push(normalized);
-  }
-  if (out.length === 0 && relaxedFallback.length > 0 && options.allowZeroResultRelax !== false) {
-    return relaxedFallback;
-  }
-  return out;
-}
-
 module.exports.parseExcludeVideoIdSet = parseExcludeVideoIdSet;
-module.exports.isGenuineShortApiItem = isGenuineShortApiItem;
 module.exports.filterFeedItemsWithExclude = filterFeedItemsWithExclude;
+module.exports.readRequestBody = readRequestBody;

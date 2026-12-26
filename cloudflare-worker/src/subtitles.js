@@ -7,7 +7,7 @@
  * Caches results in Cloudflare Cache API (24h TTL) to stay well within free tiers.
  */
 
-import { errorResponse, jsonResponse, isPrivateOrMetadataHost, readSafeJsonBody } from './config.js';
+import { errorResponse, jsonResponse, isPrivateOrMetadataHost } from './config.js';
 
 const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const LANG_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?$/;
@@ -215,7 +215,6 @@ async function translateViaLibre(text, sourceLang, targetLang, env) {
     const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(`${parsed.origin}/translate`, {
       method: 'POST',
-      redirect: 'manual',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -237,14 +236,35 @@ async function translateViaLibre(text, sourceLang, targetLang, env) {
 }
 
 export async function handleSubtitleTranslate(request, env, allowedOrigin) {
-  const parsedBody = await readSafeJsonBody(request, 65536);
-  if (parsedBody.tooLarge) {
-    return errorResponse('PAYLOAD_TOO_LARGE', 'Request body exceeds allowed size.', 413, allowedOrigin);
+  const MAX_BYTES = 65536;
+  const declaredLen = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_BYTES) {
+    return errorResponse('BODY_TOO_LARGE', 'Request body too large.', 413, allowedOrigin);
   }
-  if (!parsedBody.ok || !parsedBody.data) {
+  let body;
+  try {
+    const raw = await request.text();
+    if (raw.length > MAX_BYTES) {
+      return errorResponse('BODY_TOO_LARGE', 'Request body too large.', 413, allowedOrigin);
+    }
+    const parsed = raw ? JSON.parse(raw) : {};
+    const hasBadKey = (val, depth = 0) => {
+      if (depth > 6) return true;
+      if (!val || typeof val !== 'object') return false;
+      if (Array.isArray(val)) return val.length > 200 || val.some((x) => hasBadKey(x, depth + 1));
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.startsWith('$')) return true;
+        if (hasBadKey(v, depth + 1)) return true;
+      }
+      return false;
+    };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasBadKey(parsed)) {
+      return errorResponse('INVALID_PAYLOAD', 'Disallowed fields in request body.', 400, allowedOrigin);
+    }
+    body = parsed;
+  } catch {
     return errorResponse('INVALID_JSON', 'Expected JSON body.', 400, allowedOrigin);
   }
-  const body = parsedBody.data;
   const sourceLang = String(body?.sourceLang || 'en').trim().toLowerCase();
   const targetLang = String(body?.targetLang || '').trim().toLowerCase();
   const rawCues = Array.isArray(body?.cues) ? body.cues : [];
