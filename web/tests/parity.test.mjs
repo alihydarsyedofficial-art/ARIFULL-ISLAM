@@ -3625,3 +3625,47 @@ test('Negative security assertions block SSRF alternate IPs, prototype pollution
   assert.ok(rulesTxt.includes('match /playbackResume/{videoId}'));
 });
 
+test('V3: fresh=1 & exclude= returns strictly non-overlapping new video IDs and filters live/spam Shorts', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const ytApi = require('../../api/yt.js');
+  const workerMod = await import('../../cloudflare-worker/worker.js');
+
+  const batch1 = [
+    { id: 'vid00000001', title: 'Bangla Natok 2026 Full HD', isShort: false, durationSec: 1800, durationText: '30:00' },
+    { id: 'vid00000002', title: 'Bepaly official casino bonus', isShort: false, durationSec: 300, durationText: '5:00' },
+    { id: 'vid00000003', title: 'Dhaka Street Food #shorts', isShort: true, durationSec: 35, durationText: 'SHORTS' },
+    { id: 'vid00000004', title: '24/7 Live News Stream', isShort: true, durationSec: 0, durationText: 'LIVE' },
+    { id: 'vid00000005', title: 'New Bangla Movie 2026', isShort: false, durationSec: 5400, durationText: '1:30:00' },
+  ];
+  const excludeSet = ytApi.parseExcludeVideoIdSet('vid00000001');
+  const filtered = ytApi.filterFeedItemsWithExclude(batch1, excludeSet, { enforceGenuineShorts: true });
+
+  assert.equal(filtered.some((x) => x.id === 'vid00000001'), false);
+  assert.equal(filtered.some((x) => x.id === 'vid00000002'), false);
+  assert.equal(filtered.find((x) => x.id === 'vid00000003')?.isShort, true);
+  assert.equal(filtered.find((x) => x.id === 'vid00000004')?.isShort, false);
+  assert.equal(filtered.some((x) => x.id === 'vid00000005'), true);
+
+  const edgeFresh = workerMod.filterEdgeFeedItems(batch1, 'vid00000001,vid00000003', 4242);
+  assert.equal(edgeFresh.some((x) => x.id === 'vid00000001' || x.id === 'vid00000003' || x.id === 'vid00000002'), false);
+  assert.ok(edgeFresh.some((x) => x.id === 'vid00000005'));
+});
+
+test('V3: CSS dense grid, 16:9 uniform thumbs, Shorts flex rail, and Admin live RLS probe', () => {
+  const css = fs.readFileSync(path.resolve(__dirname, '../src/styles.css'), 'utf8');
+  assert.ok(css.includes('grid-template-columns: repeat(auto-fill, minmax(280px, 1fr))'));
+  assert.ok(css.includes('grid-auto-flow: dense'));
+  assert.ok(css.includes('aspect-ratio: 16 / 9'));
+  assert.ok(css.includes('aspect-ratio: 9 / 16'));
+
+  const rules = fs.readFileSync(path.resolve(__dirname, '../../firestore.rules'), 'utf8');
+  assert.ok(rules.includes('function hasNoPrivilegeEscalationFields'));
+  assert.ok(rules.includes('match /watchHistory/{videoId}'));
+  assert.ok(rules.includes('match /playlists/{playlistId}'));
+  assert.ok(rules.includes('match /offlineSync/{itemId}'));
+
+  const dash = fs.readFileSync(path.resolve(__dirname, '../src/components/SecurityAdminDashboard.tsx'), 'utf8');
+  assert.ok(dash.includes('data-testid="rls-live-status-card"'));
+  assert.ok(dash.includes('runLiveRlsProbe'));
+});

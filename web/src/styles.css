@@ -317,9 +317,10 @@ button, input, select {
 
 .video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 28px 18px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
   align-items: start;
+  grid-auto-flow: dense;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -358,6 +359,7 @@ button, input, select {
 
 .thumb-wrap {
   position: relative;
+  width: 100%;
   aspect-ratio: 16 / 9;
   background: #0f0f0f;
   cursor: pointer;
@@ -397,8 +399,9 @@ button, input, select {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 10px 2px 0;
+  padding: 10px 2px 2px;
   min-width: 0;
+  min-height: 76px;
 }
 
 .yt-channel-avatar {
@@ -571,16 +574,23 @@ button, input, select {
 
 .yt-shorts-row {
   display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
   gap: 12px;
   overflow-x: auto;
+  overflow-y: hidden;
+  width: 100%;
   padding-bottom: 6px;
   scroll-snap-type: x proximity;
   scrollbar-width: thin;
 }
 
 .yt-shorts-row .yt-short-card {
-  width: 172px;
-  flex: 0 0 172px;
+  width: 176px;
+  min-width: 176px;
+  max-width: 185px;
+  flex: 0 0 176px;
   scroll-snap-align: start;
 }
 
@@ -598,6 +608,7 @@ button, input, select {
 
 .yt-short-thumb {
   position: relative;
+  width: 100%;
   aspect-ratio: 9 / 16;
   border-radius: 12px;
   overflow: hidden;

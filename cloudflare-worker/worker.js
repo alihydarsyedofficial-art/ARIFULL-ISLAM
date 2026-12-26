@@ -1241,12 +1241,19 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
   }
 
   const gl = String(reqUrl.searchParams.get('gl') || 'BD').trim().toUpperCase().slice(0, 2) || 'BD';
+  const isFreshFallback =
+    reqUrl.searchParams.get('fresh') === '1' ||
+    reqUrl.searchParams.get('refresh') === '1' ||
+    Boolean((reqUrl.searchParams.get('exclude') || '').trim());
+  const fallbackSeed = Math.max(0, Number.parseInt(reqUrl.searchParams.get('seed') || '0', 10) || 0);
+  const fallbackExcludeRaw = reqUrl.searchParams.get('exclude') || '';
+  const fallbackCacheHeader = isFreshFallback ? 'no-store' : 'public, max-age=45, s-maxage=90';
   if (action === 'trending') {
     for (const base of PIPED_INSTANCES.slice(0, 3)) {
       try {
         const res = await fetchWithTimeout(`${base}/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
         if (!res.ok) continue;
-        const items = normalizePipedEdgeItems(await res.json());
+        const items = filterEdgeFeedItems(normalizePipedEdgeItems(await res.json()), fallbackExcludeRaw, fallbackSeed);
         if (items.length) {
           return new Response(
             JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
@@ -1254,7 +1261,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
               status: 200,
               headers: corsHeaders({
                 'Content-Type': 'application/json; charset=utf-8',
-                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'Cache-Control': fallbackCacheHeader,
                 'X-Edge-Colo': colo,
                 'X-Edge-Cache': 'CF-EDGE-FALLBACK',
               }),
@@ -1269,7 +1276,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
       try {
         const res = await fetchWithTimeout(`${base}/api/v1/trending?region=${encodeURIComponent(gl)}`, { headers: { Accept: 'application/json' } }, 3200);
         if (!res.ok) continue;
-        const items = normalizeInvidiousEdgeItems(await res.json());
+        const items = filterEdgeFeedItems(normalizeInvidiousEdgeItems(await res.json()), fallbackExcludeRaw, fallbackSeed);
         if (items.length) {
           return new Response(
             JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
@@ -1277,7 +1284,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
               status: 200,
               headers: corsHeaders({
                 'Content-Type': 'application/json; charset=utf-8',
-                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'Cache-Control': fallbackCacheHeader,
                 'X-Edge-Colo': colo,
                 'X-Edge-Cache': 'CF-EDGE-FALLBACK',
               }),
@@ -1299,7 +1306,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
         const res = await fetchWithTimeout(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, { headers: { Accept: 'application/json' } }, 3400);
         if (!res.ok) continue;
         const json = await res.json();
-        const items = normalizePipedEdgeItems(json?.items);
+        const items = filterEdgeFeedItems(normalizePipedEdgeItems(json?.items), fallbackExcludeRaw, fallbackSeed);
         if (items.length) {
           return new Response(
             JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-piped', colo }),
@@ -1307,7 +1314,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
               status: 200,
               headers: corsHeaders({
                 'Content-Type': 'application/json; charset=utf-8',
-                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'Cache-Control': fallbackCacheHeader,
                 'X-Edge-Colo': colo,
                 'X-Edge-Cache': 'CF-EDGE-FALLBACK',
               }),
@@ -1322,7 +1329,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
       try {
         const res = await fetchWithTimeout(`${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video`, { headers: { Accept: 'application/json' } }, 3400);
         if (!res.ok) continue;
-        const items = normalizeInvidiousEdgeItems(await res.json());
+        const items = filterEdgeFeedItems(normalizeInvidiousEdgeItems(await res.json()), fallbackExcludeRaw, fallbackSeed);
         if (items.length) {
           return new Response(
             JSON.stringify({ ok: true, items, continuation: '', hasMore: false, source: 'cf-edge-invidious', colo }),
@@ -1330,7 +1337,7 @@ async function handleEdgeFeedFallback(action, reqUrl, colo) {
               status: 200,
               headers: corsHeaders({
                 'Content-Type': 'application/json; charset=utf-8',
-                'Cache-Control': 'public, max-age=45, s-maxage=90',
+                'Cache-Control': fallbackCacheHeader,
                 'X-Edge-Colo': colo,
                 'X-Edge-Cache': 'CF-EDGE-FALLBACK',
               }),
@@ -1829,7 +1836,11 @@ async function handleDirectEdgeTranslate(request, env, colo) {
 async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
   const originBase = String(env?.ORIGIN_API_BASE || DEFAULT_ORIGIN_API).replace(/\/+$/, '');
   const action = String(reqUrl.searchParams.get('action') || '').trim().toLowerCase();
-  const isRefresh = reqUrl.searchParams.get('refresh') === '1' || reqUrl.searchParams.get('fresh') === '1';
+  const hasExcludeParam = Boolean((reqUrl.searchParams.get('exclude') || '').trim());
+  const isRefresh =
+    reqUrl.searchParams.get('refresh') === '1' ||
+    reqUrl.searchParams.get('fresh') === '1' ||
+    hasExcludeParam;
 
   // Directly pipe media proxy requests straight from Cloudflare's edge PoP to cut latency & buffering
   if (reqUrl.pathname === '/api/yt' && action === 'proxy') {
@@ -1961,6 +1972,10 @@ async function handleOriginApiRelay(request, reqUrl, env, ctx, colo) {
     return responseToReturn;
   }
 
+  if (isRefresh) {
+    outHeaders.set('Cache-Control', 'no-store');
+    outHeaders.set('CDN-Cache-Control', 'no-store');
+  }
   return new Response(request.method === 'HEAD' ? null : upstreamRes.body, {
     status: upstreamRes.status,
     headers: outHeaders,
@@ -2358,7 +2373,37 @@ async function fetchCachedEdgeSigOps(videoId) {
 }
 
 export default worker;
+function filterEdgeFeedItems(items, excludeRaw = '', seed = 0) {
+  const excludeSet = new Set();
+  for (const part of String(excludeRaw || '').split(',')) {
+    const id = part.trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(id)) excludeSet.add(id);
+    if (excludeSet.size >= 160) break;
+  }
+  const seen = new Set();
+  const clean = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const id = String(item?.id || '').trim();
+    if (!id || seen.has(id) || excludeSet.has(id)) continue;
+    if (isSpamOrGibberishTitle(item?.title)) continue;
+    seen.add(id);
+    clean.push(item);
+  }
+  if (seed > 0 && clean.length > 1) {
+    let state = (Math.abs(seed) % 2147483647) || 1337;
+    for (let i = clean.length - 1; i > 0; i -= 1) {
+      state = (state * 48271) % 2147483647;
+      const j = state % (i + 1);
+      const tmp = clean[i];
+      clean[i] = clean[j];
+      clean[j] = tmp;
+    }
+  }
+  return clean;
+}
+
 export {
+  filterEdgeFeedItems,
   isAllowedUpstreamMediaUrl,
   isPrivateOrMetadataHost,
   sanitizeJsonObject,

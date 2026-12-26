@@ -10,6 +10,8 @@
  */
 
 import {
+  DEFAULT_FIRESTORE_DB_ID,
+  DEFAULT_FIRESTORE_PROJECT_ID,
   DEFAULT_MAX_WRONG_ATTEMPTS,
   WORKER_VERSION,
   checkRateLimit,
@@ -679,6 +681,43 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
             fsListCollection(env, 'security_logs', 100).catch(() => []),
           ])
         : [[], [], []];
+      const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIRESTORE_PROJECT_ID || '').trim();
+      const dbId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DB_ID || '(default)').trim();
+      let rlsProbe = {
+        enforced: false,
+        status: 'UNVERIFIED',
+        httpStatus: 0,
+        checkedAtMs: Date.now(),
+        warning: 'Firestore project ID not configured for live RLS probe.',
+      };
+      if (projectId) {
+        const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/__rls_probe__/watchEvents/probe`;
+        try {
+          const probeRes = await fetch(probeUrl, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            redirect: 'manual',
+          });
+          const denied = probeRes.status === 403 || probeRes.status === 401;
+          rlsProbe = {
+            enforced: denied,
+            status: denied ? 'ACTIVE' : 'RULES_NOT_PUBLISHED',
+            httpStatus: probeRes.status,
+            checkedAtMs: Date.now(),
+            warning: denied
+              ? ''
+              : 'Unauthenticated Firestore probe was not rejected with 403. Deploy firestore.rules immediately.',
+          };
+        } catch {
+          rlsProbe = {
+            enforced: false,
+            status: 'PROBE_FAILED',
+            httpStatus: 0,
+            checkedAtMs: Date.now(),
+            warning: 'Could not reach Firestore REST endpoint to verify RLS.',
+          };
+        }
+      }
       return jsonResponse(
         {
           ok: true,
@@ -695,7 +734,9 @@ export async function handleSecurityAndAdminRoute(request, reqUrl, env, allowedO
             bruteForceRateLimitBlocker: true,
             spamFeedBlocker: true,
             roastingTrailerPolicy: true,
+            rowLevelSecurity: rlsProbe.enforced,
           },
+          rlsProbe,
           ts: Date.now(),
         },
         200,

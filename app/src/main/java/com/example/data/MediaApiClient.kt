@@ -1339,7 +1339,9 @@ class MediaApiClient(
         region: String = "BD",
         hl: String = "en",
         countryFilter: CountryFilter = CountryFilter.ALL,
-        verifiedOnly: Boolean = false
+        verifiedOnly: Boolean = false,
+        excludeIds: Set<String> = emptySet(),
+        forceFresh: Boolean = false
     ): FeedPageResult = withContext(Dispatchers.IO) {
         val effectiveRegion = when (countryFilter) {
             CountryFilter.BD -> "BD"
@@ -1363,7 +1365,7 @@ class MediaApiClient(
 
         fun rankPage(items: List<MediaItem>): List<MediaItem> =
             ZoneCatalog.rankAndFilterByAuthenticity(
-                items = items,
+                items = items.filter { it.id.isNotBlank() && it.id !in excludeIds && !com.example.util.ContentShieldFilter.isSpamOrGibberishText(it.title) },
                 verifiedOnly = verifiedOnly,
                 countryFilter = countryFilter
             )
@@ -1539,13 +1541,54 @@ class MediaApiClient(
             val bucketC = pools[3]
             val shortsPage = pools[4]
 
-            val mixed = rankPage(
+            var mixed = rankPage(
                 interleaveMultiPools(
                     pools = listOf(homePage.items, bucketA.items, bucketB.items, bucketC.items),
                     shorts = normalizeShortsBucket(shortsPage.items),
                     seed = effectiveSeed
                 )
             )
+            val unseenReg = mixed.count { !it.isShort }
+            val unseenSh = mixed.count { it.isShort }
+            if (unseenReg < 20 || unseenSh < 8 || forceFresh) {
+                val nextIdxA = (effectiveSeed * 5 + 13) % qCount
+                val nextShortsIdx = (shortsIdx + 1) % shortsQueries.size
+                val (extraRegPage, extraShortsPage) = coroutineScope {
+                    val regDef = async(Dispatchers.IO) {
+                        searchYouTubeInnerTubePage(
+                            query = freshQueries[nextIdxA],
+                            sortOption = SearchSortOption.UPLOAD_DATE,
+                            continuation = "",
+                            region = effectiveRegion,
+                            hl = hl,
+                            freshWeekFilter = true
+                        )
+                    }
+                    val shDef = async(Dispatchers.IO) {
+                        if (unseenSh < 8) {
+                            searchYouTubeInnerTubePage(
+                                query = shortsQueries[nextShortsIdx],
+                                sortOption = SearchSortOption.MOST_RELEVANT,
+                                continuation = "",
+                                region = effectiveRegion,
+                                hl = hl,
+                                freshWeekFilter = true
+                            )
+                        } else {
+                            FeedPageResult(emptyList(), "", false, "none")
+                        }
+                    }
+                    regDef.await() to shDef.await()
+                }
+                val extraRanked = rankPage(
+                    interleaveMultiPools(
+                        pools = listOf(extraRegPage.items),
+                        shorts = normalizeShortsBucket(extraShortsPage.items),
+                        seed = effectiveSeed + 97
+                    )
+                )
+                mixed = (mixed + extraRanked).distinctBy { it.id }
+            }
             if (mixed.isNotEmpty()) {
                 val bestCont = homePage.continuationToken
                     .ifBlank { bucketA.continuationToken }

@@ -125,10 +125,16 @@ private val CHANNEL_AVATAR_PALETTE = listOf(
 )
 
 private fun isShortFormMedia(item: MediaItem): Boolean {
-    if (item.isShort) return true
-    if (item.durationText.equals("SHORTS", ignoreCase = true)) return true
-    if (item.durationSec in 1L..60L) return true
+    val dur = item.durationText.trim().uppercase()
+    if (dur == "LIVE" || dur == "UPCOMING" || dur == "PREMIERE") return false
+    if (item.durationSec > 60L) return false
     val t = item.title.lowercase()
+    if (t.contains("live stream") || t.contains("24/7 live") || t.contains("full movie") || t.contains("full natok")) {
+        return false
+    }
+    if (item.isShort) return true
+    if (dur == "SHORTS") return true
+    if (item.durationSec in 1L..60L) return true
     return t.contains("#shorts") || t.contains("#short")
 }
 
@@ -406,8 +412,8 @@ fun VideoFeedGrid(
         ) {
             val isWideGrid = maxWidth >= 600.dp
             val gridColumns = when {
-                isShortsOnlyMode -> GridCells.Adaptive(minSize = 158.dp)
-                isWideGrid -> GridCells.Adaptive(minSize = 276.dp)
+                isShortsOnlyMode -> GridCells.Adaptive(minSize = 168.dp)
+                isWideGrid -> GridCells.Adaptive(minSize = 280.dp)
                 else -> GridCells.Fixed(1)
             }
             val showSkeletonShimmer = isLoading || (distinctFeed.isNotEmpty() && isLoadingMore)
@@ -427,7 +433,7 @@ fun VideoFeedGrid(
                     bottom = 104.dp + bottomExtraPaddingDp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("explore_video_grid")
@@ -619,9 +625,11 @@ fun VideoFeedGrid(
                     }
                 } else {
                     // Authentic YouTube Home Flow: videos -> Shorts shelf -> videos -> Shorts shelf 2 -> videos
-                    val firstBatch = if (shortItems.isNotEmpty()) regularItems.take(2) else regularItems
-                    val middleBatch = if (shortItems.isNotEmpty()) regularItems.drop(2).take(8) else emptyList()
-                    val tailBatch = if (shortItems.isNotEmpty()) regularItems.drop(10) else emptyList()
+                    val showShortsShelf = shortItems.size >= 2
+                    val leadCount = if (isWideGrid) 6 else 2
+                    val firstBatch = if (showShortsShelf) regularItems.take(leadCount) else regularItems
+                    val middleBatch = if (showShortsShelf) regularItems.drop(leadCount).take(12) else emptyList()
+                    val tailBatch = if (showShortsShelf) regularItems.drop(leadCount + 12) else emptyList()
                     val firstShelfShorts = shortItems.take(10)
                     val secondShelfShorts = shortItems.drop(10).take(10)
 

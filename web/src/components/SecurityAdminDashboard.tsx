@@ -98,6 +98,49 @@ export const SecurityAdminDashboard: React.FC<{
   const [alertFilter, setAlertFilter] = useState<AlertFilter>('ALL');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string>('');
+  const [rlsStatus, setRlsStatus] = useState<{
+    state: 'CHECKING' | 'ACTIVE' | 'WARNING' | 'ERROR';
+    httpStatus: number;
+    detail: string;
+    checkedAt: string;
+  }>({
+    state: 'CHECKING',
+    httpStatus: 0,
+    detail: 'Probing Firestore Row-Level Security enforcement...',
+    checkedAt: '',
+  });
+
+  const runLiveRlsProbe = async () => {
+    setRlsStatus((prev) => ({
+      ...prev,
+      state: 'CHECKING',
+      detail: 'Running unauthenticated cross-owner Firestore RLS probe...',
+    }));
+    try {
+      const probeUrl =
+        'https://firestore.googleapis.com/v1/projects/trick-a4if-tube/databases/(default)/documents/users/__rls_probe__/watchEvents/probe';
+      const res = await fetch(probeUrl, { method: 'GET', headers: { Accept: 'application/json' } });
+      const denied = res.status === 403 || res.status === 401;
+      setRlsStatus({
+        state: denied ? 'ACTIVE' : 'WARNING',
+        httpStatus: res.status,
+        detail: denied
+          ? `Firestore RLS actively enforced (HTTP ${res.status} Permission Denied on unauthenticated read).`
+          : `WARNING: Unauthenticated probe returned HTTP ${res.status}. Publish firestore.rules immediately.`,
+        checkedAt: new Date().toLocaleTimeString(),
+      });
+    } catch (err) {
+      setRlsStatus({
+        state: 'ERROR',
+        httpStatus: 0,
+        detail:
+          err instanceof Error
+            ? `RLS probe network error: ${err.message}`
+            : 'Could not reach Firestore REST endpoint.',
+        checkedAt: new Date().toLocaleTimeString(),
+      });
+    }
+  };
 
   const notify = (msg: string) => onStatus?.(msg);
 
@@ -135,6 +178,7 @@ export const SecurityAdminDashboard: React.FC<{
         ),
       );
       void pingFirestore();
+      void runLiveRlsProbe();
     } catch (err) {
       setError(
         err instanceof Error
@@ -439,6 +483,67 @@ export const SecurityAdminDashboard: React.FC<{
             <span style={{ color: '#34d399', fontWeight: 700, fontSize: 10 }}>{stateText}</span>
           </div>
         ))}
+      </div>
+
+      {/* Live Row-Level Security (RLS) Active Status Card */}
+      <div
+        data-testid="rls-live-status-card"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+          padding: '10px 12px',
+          borderRadius: 12,
+          background:
+            rlsStatus.state === 'ACTIVE'
+              ? 'rgba(16, 185, 129, 0.12)'
+              : rlsStatus.state === 'WARNING'
+                ? 'rgba(239, 68, 68, 0.16)'
+                : 'rgba(15, 23, 42, 0.55)',
+          border:
+            rlsStatus.state === 'ACTIVE'
+              ? '1px solid rgba(52, 211, 153, 0.35)'
+              : rlsStatus.state === 'WARNING'
+                ? '1px solid rgba(248, 113, 113, 0.5)'
+                : '1px solid rgba(148, 163, 184, 0.25)',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span>Row-Level Security (RLS) Status:</span>
+            <span
+              data-testid="rls-live-status-badge"
+              style={{
+                color:
+                  rlsStatus.state === 'ACTIVE'
+                    ? '#34d399'
+                    : rlsStatus.state === 'WARNING'
+                      ? '#f87171'
+                      : '#fbbf24',
+              }}
+            >
+              {rlsStatus.state === 'ACTIVE'
+                ? 'ACTIVE (ENFORCED)'
+                : rlsStatus.state === 'WARNING'
+                  ? 'RULES NOT PUBLISHED'
+                  : rlsStatus.state}
+            </span>
+          </div>
+          <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+            {rlsStatus.detail}
+            {rlsStatus.checkedAt ? ` • Verified ${rlsStatus.checkedAt}` : ''}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="mini-btn"
+          data-testid="rls-reprobe-btn"
+          onClick={() => void runLiveRlsProbe()}
+        >
+          <RefreshCw size={12} /> Verify RLS Live
+        </button>
       </div>
 
       {/* Sub-tabs */}

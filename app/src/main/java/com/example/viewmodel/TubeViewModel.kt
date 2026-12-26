@@ -246,7 +246,7 @@ internal class FeedPaginationTracker {
         activeSessionId = id
         val effectiveRefreshSeed = when {
             isRefresh -> {
-                refreshSeed += 1
+                refreshSeed = (((System.currentTimeMillis() xor refreshSeed.toLong()) and 0x7FFFFFFFL) % 999983L).toInt() + 1
                 refreshSeed
             }
             isTrending || isZoneBrowse -> {
@@ -1642,6 +1642,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 return@launch
             }
+            val excludeSnapshot = _uiState.value.rawFeed.map { it.id }.takeLast(120).toSet()
             if (isRefresh && _uiState.value.rawFeed.isNotEmpty()) {
                 paginationTracker.recordPreviousFeedForRefresh(_uiState.value.rawFeed)
             }
@@ -1675,7 +1676,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     refreshSeed = session.refreshSeed,
                     hl = safety.appLanguage.code,
                     countryFilter = safety.countryFilter,
-                    verifiedOnly = safety.verifiedOnly
+                    verifiedOnly = safety.verifiedOnly,
+                    excludeIds = excludeSnapshot,
+                    forceFresh = isRefresh
                 )
             }.getOrNull()
             if (!paginationTracker.isSessionActive(session.sessionId)) return@launch

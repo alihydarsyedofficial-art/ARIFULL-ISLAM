@@ -30,13 +30,66 @@ export interface SeenPartitionResult<T extends Pick<MediaItem, 'id'>> {
   sameZoneRepeat: T[];
 }
 
+export const MAX_TAB_SEEN_IDS = 120;
+
+export function isGenuineVerticalShort(
+  item: Pick<MediaItem, 'isShort' | 'durationText' | 'durationSec' | 'title'>,
+): boolean {
+  const durText = String(item.durationText || '').trim().toUpperCase();
+  if (durText === 'LIVE' || durText === 'UPCOMING' || durText === 'PREMIERE') return false;
+  if (/(live\s*stream|24\/7\s*live|full\s*movie|full\s*natok|full\s*episode)/i.test(item.title || '')) {
+    return false;
+  }
+  if (item.durationSec > 60) return false;
+  if (item.isShort) return true;
+  if (durText === 'SHORTS') return true;
+  if (item.durationSec > 0 && item.durationSec <= 60) return true;
+  return /#shorts?\b/i.test(item.title || '');
+}
+
 export function isShortFormItem(
   item: Pick<MediaItem, 'isShort' | 'durationText' | 'durationSec' | 'title'>,
 ): boolean {
-  if (item.isShort) return true;
-  if (String(item.durationText || '').toUpperCase() === 'SHORTS') return true;
-  if (item.durationSec > 0 && item.durationSec <= 60) return true;
-  return /#shorts?\b/i.test(item.title || '');
+  return isGenuineVerticalShort(item);
+}
+
+export function buildExcludeIdsParam(
+  seenSets: ReadonlyArray<ReadonlySet<string> | undefined | null>,
+  maxIds = MAX_TAB_SEEN_IDS,
+): string {
+  const collected: string[] = [];
+  const dedup = new Set<string>();
+  for (const set of seenSets) {
+    if (!set) continue;
+    const arr = Array.from(set);
+    for (let i = arr.length - 1; i >= 0; i -= 1) {
+      const id = String(arr[i] || '').trim();
+      if (!/^[A-Za-z0-9_-]{11}$/.test(id) || dedup.has(id)) continue;
+      dedup.add(id);
+      collected.push(id);
+      if (collected.length >= maxIds) return collected.join(',');
+    }
+  }
+  return collected.join(',');
+}
+
+export function filterFreshUnseenBatch<T extends Pick<MediaItem, 'id'>>(
+  items: ReadonlyArray<T>,
+  seenIds: ReadonlySet<string>,
+  minTarget = 24,
+): { freshItems: T[]; exhausted: boolean } {
+  const freshItems: T[] = [];
+  const batchIds = new Set<string>();
+  for (const item of items) {
+    const id = item?.id?.trim();
+    if (!id || batchIds.has(id) || seenIds.has(id)) continue;
+    batchIds.add(id);
+    freshItems.push(item);
+  }
+  return {
+    freshItems,
+    exhausted: items.length > 0 && freshItems.length < Math.min(4, minTarget),
+  };
 }
 
 export function normalizeChannelKey(channel: string | undefined | null): string {
@@ -256,7 +309,7 @@ export function loadSessionZoneSeenHistory(): Map<string, Set<string>> {
       if (!Array.isArray(ids)) continue;
       const clean = ids
         .filter((x): x is string => typeof x === 'string' && x.length >= 6 && x.length <= 32)
-        .slice(-90);
+        .slice(-MAX_TAB_SEEN_IDS);
       if (clean.length > 0) {
         result.set(zoneKey, new Set(clean));
       }
@@ -274,7 +327,7 @@ export function saveSessionZoneSeenHistory(map: Map<string, Set<string>>): void 
     for (const [zoneKey, set] of Array.from(map.entries()).slice(-16)) {
       const clean = Array.from(set)
         .filter((x) => typeof x === 'string' && x.length >= 6 && x.length <= 32)
-        .slice(-90);
+        .slice(-MAX_TAB_SEEN_IDS);
       if (clean.length > 0) {
         out[zoneKey] = clean;
       }

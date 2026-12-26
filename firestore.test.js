@@ -747,4 +747,66 @@ test("Global MovieForensicRegistry, ChannelTrustRegistry, and CommunityFakeRepor
   await assertSucceeds(aliceDb.doc(`channelTrustRegistry/${channelKey}`).delete());
 });
 
+test("V3 RLS: watchEvents, playbackResume, watchHistory, playlists, offlineSync & userFeedback deny unauth, cross-user IDOR, and privilege escalation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
 
+  // Unauthenticated reads/writes denied across all user subcollections & userFeedback
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/watchEvents/ev_1`).get());
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/playbackResume/dQw4w9WgXcQ`).get());
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/watchHistory/dQw4w9WgXcQ`).get());
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/playlists/pl_1`).get());
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/offlineSync/of_1`).get());
+  await assertFails(unauthDb.doc("userFeedback/feedback_1234567890").get());
+
+  // Owner writes succeed
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/watchHistory/dQw4w9WgXcQ`).set({
+      ownerId: ALICE_UID,
+      videoId: "dQw4w9WgXcQ",
+      title: "Bangla Movie HD",
+      watchedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/playlists/pl_1`).set({
+      ownerId: ALICE_UID,
+      name: "Favorites",
+      videoIds: ["dQw4w9WgXcQ"],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/offlineSync/of_1`).set({
+      ownerId: ALICE_UID,
+      mediaId: "dQw4w9WgXcQ",
+      format: "mp4",
+      syncedAt: now,
+    })
+  );
+
+  // Privilege escalation fields rejected even for owner
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/playlists/pl_esc`).set({
+      ownerId: ALICE_UID,
+      name: "Escalation",
+      videoIds: [],
+      isAdmin: true,
+      role: "admin",
+      updatedAt: now,
+    })
+  );
+
+  // Cross-user IDOR reads/writes denied
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/watchHistory/dQw4w9WgXcQ`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/playlists/pl_1`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/offlineSync/of_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/playlists/pl_1`).update({
+      name: "Hijacked",
+      updatedAt: now,
+    })
+  );
+});

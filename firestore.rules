@@ -67,6 +67,17 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function hasNoPrivilegeEscalationFields(data) {
+      return !('role' in data) &&
+             !('isAdmin' in data) &&
+             !('banStatus' in data) &&
+             !('tier' in data);
+    }
+
+    function isValidBanHashKey(banKey) {
+      return banKey is string && banKey.matches('^(ip|dev)_[0-9a-f]{16,64}$');
+    }
+
     function isValidSavedBookmark(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
@@ -350,6 +361,7 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create, update: if isOwner(userId) &&
                                  isValidVideoId(videoId) &&
+                                 hasNoPrivilegeEscalationFields(incoming()) &&
                                  incoming().keys().hasAll(['ownerId', 'videoId', 'positionSec', 'updatedAt']) &&
                                  incoming().keys().hasOnly(['ownerId', 'videoId', 'positionSec', 'durationSec', 'mode', 'updatedAt']) &&
                                  incoming().ownerId is string && incoming().ownerId == userId &&
@@ -359,6 +371,57 @@ service cloud.firestore {
                                  (!exists(/databases/$(database)/documents/users/$(userId)/playbackResume/$(videoId)) ||
                                   incoming().ownerId == existing().ownerId);
         allow delete: if isOwner(userId) && isValidVideoId(videoId);
+      }
+
+      match /watchHistory/{videoId} {
+        allow get: if isOwner(userId) && isValidVideoId(videoId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidVideoId(videoId) &&
+                                 hasNoPrivilegeEscalationFields(incoming()) &&
+                                 incoming().keys().hasAll(['ownerId', 'videoId', 'title', 'watchedAt']) &&
+                                 incoming().keys().hasOnly(['ownerId', 'videoId', 'title', 'channel', 'thumbnailUrl', 'durationSec', 'watchedAt']) &&
+                                 incoming().ownerId is string && incoming().ownerId == userId &&
+                                 incoming().videoId == videoId &&
+                                 incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 240 &&
+                                 incoming().watchedAt is timestamp && incoming().watchedAt <= request.time &&
+                                 (!exists(/databases/$(database)/documents/users/$(userId)/watchHistory/$(videoId)) ||
+                                  incoming().ownerId == existing().ownerId);
+        allow delete: if isOwner(userId) && isValidVideoId(videoId);
+      }
+
+      match /playlists/{playlistId} {
+        allow get: if isOwner(userId) && isValidId(playlistId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(playlistId) &&
+                                 hasNoPrivilegeEscalationFields(incoming()) &&
+                                 incoming().keys().hasAll(['ownerId', 'name', 'videoIds', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['ownerId', 'name', 'videoIds', 'createdAt', 'updatedAt']) &&
+                                 incoming().ownerId is string && incoming().ownerId == userId &&
+                                 incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 80 &&
+                                 incoming().videoIds is list && incoming().videoIds.size() <= 500 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                                 (!exists(/databases/$(database)/documents/users/$(userId)/playlists/$(playlistId)) ||
+                                  incoming().ownerId == existing().ownerId);
+        allow delete: if isOwner(userId) && isValidId(playlistId);
+      }
+
+      match /offlineSync/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(itemId) &&
+                                 hasNoPrivilegeEscalationFields(incoming()) &&
+                                 incoming().keys().hasAll(['ownerId', 'mediaId', 'format', 'syncedAt']) &&
+                                 incoming().keys().hasOnly(['ownerId', 'mediaId', 'title', 'format', 'sizeBytes', 'syncedAt']) &&
+                                 incoming().ownerId is string && incoming().ownerId == userId &&
+                                 incoming().mediaId is string && incoming().mediaId.size() >= 1 && incoming().mediaId.size() <= 128 &&
+                                 incoming().format is string && (incoming().format == 'mp4' || incoming().format == 'mp3') &&
+                                 incoming().syncedAt is timestamp && incoming().syncedAt <= request.time &&
+                                 (!exists(/databases/$(database)/documents/users/$(userId)/offlineSync/$(itemId)) ||
+                                  incoming().ownerId == existing().ownerId);
+        allow delete: if isOwner(userId) && isValidId(itemId);
       }
     }
 
@@ -471,7 +534,7 @@ service cloud.firestore {
 
     match /banList/{banKey} {
       // Point-get ONLY by deterministic hash key (ip_<hash> / dev_<hash>) so clients check their own startup ban status.
-      allow get: if isValidId(banKey);
+      allow get: if isMasterAdmin() || isValidBanHashKey(banKey);
       // Only verified Master Admin can list, update, or lift bans.
       allow list: if isMasterAdmin();
       allow create: if isValidId(banKey) &&
@@ -499,7 +562,7 @@ service cloud.firestore {
 
     match /bannedClients/{banKey} {
       // Legacy ban collection compatibility: point-get by deterministic hash key; admin-only list/write/delete.
-      allow get: if isValidId(banKey);
+      allow get: if isMasterAdmin() || isValidBanHashKey(banKey);
       allow list: if isMasterAdmin();
       allow create, update: if isMasterAdmin() &&
                                isValidId(banKey) &&
@@ -861,21 +924,25 @@ service cloud.firestore {
     }
 
     match /userFeedback/{feedbackId} {
-      // Users check Admin reply ONLY via point-get of their locally saved feedback ID (never list/scrape others).
-      allow get: if isValidId(feedbackId);
+      // Strict RLS: only verified Master Admin or the authenticated owner can read their feedback doc.
+      allow get: if isMasterAdmin() ||
+                    (isSignedIn() && isValidId(feedbackId) && resource != null && existing().get('ownerId', '') == request.auth.uid);
       allow list: if isMasterAdmin();
-      allow create: if isValidId(feedbackId) &&
+      allow create: if isSignedIn() &&
+                       isValidId(feedbackId) &&
                        feedbackId.size() >= 16 &&
+                       hasNoPrivilegeEscalationFields(incoming()) &&
+                       incoming().ownerId is string && incoming().ownerId == request.auth.uid &&
                        incoming().status == 'OPEN' &&
                        incoming().adminReply == '' &&
                        isValidSha256Hex(incoming().deviceHash) &&
                        incoming().createdAt == request.time &&
                        incoming().keys().hasAll([
-                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'ownerId', 'deviceId', 'deviceHash', 'nickname', 'message',
                          'platform', 'appVersion', 'status', 'adminReply', 'createdAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'ownerId', 'deviceId', 'deviceHash', 'nickname', 'message',
                          'platform', 'appVersion', 'status', 'adminReply', 'createdAt'
                        ]) &&
                        isValidUserFeedback(incoming());

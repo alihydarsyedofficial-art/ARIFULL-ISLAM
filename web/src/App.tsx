@@ -202,7 +202,10 @@ import {
   type MirrorProbeStatus,
 } from './utils/cloudflareEdge';
 import {
+  buildExcludeIdsParam,
   buildSeededInterestsParam,
+  isGenuineVerticalShort,
+  MAX_TAB_SEEN_IDS,
   extractRecentChannelKeys,
   generateOrganicFeedSeed,
   isShortFormItem as isShortFormWebItem,
@@ -1395,8 +1398,11 @@ const VideoGrid = React.memo(function VideoGrid({
     );
   }
 
-  const firstBatch = shortsList.length > 0 ? regularList.slice(0, 4) : regularList;
-  const remainingBatch = shortsList.length > 0 ? regularList.slice(4) : [];
+  const cleanShortsList = shortsList.filter((item) => isGenuineVerticalShort(item));
+  const showShortsShelf = cleanShortsList.length >= 2;
+  const firstBatchCount = regularList.length >= 6 ? 6 : regularList.length;
+  const firstBatch = showShortsShelf ? regularList.slice(0, firstBatchCount) : regularList;
+  const remainingBatch = showShortsShelf ? regularList.slice(firstBatchCount) : [];
 
   return (
     <div className="yt-feed-stack">
@@ -1438,7 +1444,7 @@ const VideoGrid = React.memo(function VideoGrid({
         </div>
       )}
 
-      {shortsList.length > 0 && (
+      {showShortsShelf && (
         <section className="yt-shorts-shelf" aria-label="YouTube Shorts">
           <div className="yt-shorts-header">
             <div className="yt-shorts-title-group">
@@ -1454,7 +1460,7 @@ const VideoGrid = React.memo(function VideoGrid({
             )}
           </div>
           <div className="yt-shorts-row">
-            {shortsList.slice(0, 12).map((item) => (
+            {cleanShortsList.slice(0, 12).map((item) => (
               <ShortCard
                 key={item.id}
                 item={item}
@@ -3247,9 +3253,21 @@ export default function App() {
       params.set('blockRoasting', effectiveSafety.blockRoasting ? '1' : '0');
       params.set('strictCategory', 'true');
       params.set('page', '0');
-      params.set('seed', String(organicSeed));
+      const refreshSeedVal = options?.forceFresh
+        ? Math.max(1, ((Date.now() ^ organicSeed) >>> 0) % 999983)
+        : organicSeed;
+      params.set('seed', String(refreshSeedVal));
       if (options?.forceFresh || visitCount > 1 || tracker.recentGlobalSeenIds.size > 0) {
         params.set('refresh', '1');
+        params.set('fresh', '1');
+      }
+      const tabSeenSet = tracker.recentZoneSeenIds.get(effectiveZone.id);
+      const excludeParam = buildExcludeIdsParam(
+        [tabSeenSet, tracker.recentRefreshSeenIds, tracker.recentGlobalSeenIds],
+        MAX_TAB_SEEN_IDS,
+      );
+      if (excludeParam) {
+        params.set('exclude', excludeParam);
       }
       if (trimmedTopicLock) {
         params.set('topicLock', trimmedTopicLock);
@@ -3325,7 +3343,7 @@ export default function App() {
       // If switching zones or refreshing overlapped heavily with recently exposed videos,
       // run one fast organic backfill request with a fresh non-colliding randomized seed so the
       // user lands on genuinely fresh content instead of repeats from another zone.
-      if (unseenFresh.length < 8 && strictlyScoped.length > 0) {
+      if (unseenFresh.length < 24 && strictlyScoped.length > 0) {
         try {
           const backfillSeed = generateOrganicFeedSeed(
             `${effectiveZone.id}:backfill`,
@@ -3338,6 +3356,17 @@ export default function App() {
           backfillParams.set('page', '1');
           backfillParams.set('seed', String(backfillSeed));
           backfillParams.set('refresh', '1');
+          backfillParams.set('fresh', '1');
+          const mergedExclude = buildExcludeIdsParam(
+            [
+              new Set(unseenFresh.map((x) => x.id)),
+              tabSeenSet,
+              tracker.recentRefreshSeenIds,
+              tracker.recentGlobalSeenIds,
+            ],
+            MAX_TAB_SEEN_IDS,
+          );
+          if (mergedExclude) backfillParams.set('exclude', mergedExclude);
           backfillParams.delete('continuation');
           const backfillRes = await fetchApiWithEdgeFallback(`/api/yt?${backfillParams.toString()}`, {
             signal: controller.signal,
@@ -3459,7 +3488,7 @@ export default function App() {
       );
       tracker.recentZoneSeenIds.set(
         effectiveZone.id,
-        touchRollingSeenSet(targetZoneHistory, committedIds, 180, 130),
+        touchRollingSeenSet(targetZoneHistory, committedIds, MAX_TAB_SEEN_IDS, MAX_TAB_SEEN_IDS),
       );
       saveSessionSeenFeedIds(tracker.recentGlobalSeenIds);
       saveSessionZoneSeenHistory(tracker.recentZoneSeenIds);

@@ -5830,6 +5830,18 @@ async function handler(req, res) {
       blockFake,
     };
     const currentYear = new Date().getFullYear();
+    const isFreshRequest = Boolean(
+      isRefresh ||
+        parseBoolParam(req.query?.fresh || reqUrl.searchParams.get('fresh')),
+    );
+    const effectiveContinuation =
+      continuation ||
+      String(req.query?.cursor || reqUrl.searchParams.get('cursor') || '').trim();
+    const excludeRaw = String(req.query?.exclude || reqUrl.searchParams.get('exclude') || '').trim();
+    const excludeSet = parseExcludeVideoIdSet(excludeRaw);
+    const feedCacheControl = isFreshRequest || excludeSet.size > 0
+      ? 'no-store'
+      : 'public, s-maxage=90, stale-while-revalidate=300';
 
     const FRESH_QUERY_MODIFIERS = [
       '',
@@ -6007,16 +6019,25 @@ async function handler(req, res) {
           ),
           { verifiedOnly, countryFilter },
         );
-        if (mixedScroll.length) {
-          return sendJson(res, 200, {
-            ok: true,
-            items: mixedScroll,
-            continuation: pageA.continuation || pageB.continuation || '',
-            page: pageNum,
-            hasMore: pageNum < 40,
-            source: 'youtube_dynamic_home',
-            feedSeed: effectiveSeed,
-          });
+        const cleanScroll = filterFeedItemsWithExclude(mixedScroll, excludeSet, {
+          enforceGenuineShorts: true,
+        });
+        if (cleanScroll.length) {
+          return sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              items: cleanScroll,
+              continuation: pageA.continuation || pageB.continuation || '',
+              page: pageNum,
+              hasMore: pageNum < 40,
+              source: 'youtube_dynamic_home',
+              feedSeed: effectiveSeed,
+              fresh: isFreshRequest,
+            },
+            feedCacheControl,
+          );
         }
       }
 
@@ -6066,16 +6087,72 @@ async function handler(req, res) {
         { verifiedOnly, countryFilter },
       );
 
-      if (mixedDirectFeed.length) {
-        return sendJson(res, 200, {
-          ok: true,
-          items: mixedDirectFeed,
-          continuation: liveBrowse.continuation || bucketA.continuation || bucketB.continuation || '',
-          page: pageNum,
-          hasMore: true,
-          source: 'youtube_dynamic_home',
-          feedSeed: effectiveSeed,
-        });
+      let finalDirectFeed = filterFeedItemsWithExclude(mixedDirectFeed, excludeSet, {
+        enforceGenuineShorts: true,
+      });
+      const unseenRegularCount = finalDirectFeed.filter((it) => !it?.isShort).length;
+      const unseenShortsCount = finalDirectFeed.filter((it) => Boolean(it?.isShort)).length;
+      if (unseenRegularCount < 20 || unseenShortsCount < 8) {
+        const nextIdxA = (effectiveSeed * 5 + 13) % poolLen;
+        const nextIdxB = (effectiveSeed * 11 + 17) % poolLen;
+        const nextShortsIdx = (shortsIdx + 1) % shortsQueries.length;
+        const [fbA, fbB, fbShorts] = await Promise.allSettled([
+          runScopedApiSearchPage(
+            applyRotatedQueryModifier(discoveryPool[nextIdxA], Math.floor(effectiveSeed / poolLen) + 2),
+            pickRotatedSort('latest', effectiveSeed + 3),
+            safetyFlags,
+            '',
+            pageNum + 1,
+            gl,
+            hl,
+          ),
+          runScopedApiSearchPage(
+            applyRotatedQueryModifier(discoveryPool[nextIdxB], Math.floor(effectiveSeed / poolLen) + 3),
+            pickRotatedSort('fresh_week', effectiveSeed + 4),
+            safetyFlags,
+            '',
+            pageNum + 2,
+            gl,
+            hl,
+          ),
+          unseenShortsCount < 8
+            ? runScopedApiSearchPage(shortsQueries[nextShortsIdx], 'fresh_week', safetyFlags, '', 0, gl, hl)
+            : Promise.resolve({ items: [] }),
+        ]);
+        const extraReg = [
+          ...(fbA.status === 'fulfilled' ? fbA.value.items : []),
+          ...(fbB.status === 'fulfilled' ? fbB.value.items : []),
+        ];
+        const extraShorts = fbShorts.status === 'fulfilled'
+          ? normalizeShortsBucketApi(fbShorts.value.items, 12)
+          : [];
+        const extraMerged = rankAndFilterByAuthenticity(
+          interleaveMultiYouTubePools([extraReg], extraShorts, effectiveSeed + 97),
+          { verifiedOnly, countryFilter },
+        );
+        finalDirectFeed = filterFeedItemsWithExclude(
+          [...finalDirectFeed, ...extraMerged],
+          excludeSet,
+          { enforceGenuineShorts: true },
+        );
+      }
+
+      if (finalDirectFeed.length) {
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            items: finalDirectFeed,
+            continuation: liveBrowse.continuation || bucketA.continuation || bucketB.continuation || '',
+            page: pageNum,
+            hasMore: true,
+            source: 'youtube_dynamic_home',
+            feedSeed: effectiveSeed,
+            fresh: isFreshRequest,
+          },
+          feedCacheControl,
+        );
       }
 
       // Source 2: Optional YouTube Data API v3 mostPopular
@@ -9000,3 +9077,52 @@ module.exports.resolveAllowedCorsOrigin = resolveAllowedCorsOrigin;
 module.exports.stripDangerousObjectKeys = stripDangerousObjectKeys;
 module.exports.isSpamOrGibberishTitle = isSpamOrGibberishTitle;
 module.exports.assertResourceOwnership = assertResourceOwnership;
+
+function parseExcludeVideoIdSet(raw) {
+  const set = new Set();
+  const str = String(raw || '').trim();
+  if (!str) return set;
+  const parts = str.split(',');
+  for (let i = 0; i < parts.length && set.size < 160; i += 1) {
+    const id = parts[i].trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      set.add(id);
+    }
+  }
+  return set;
+}
+
+function isGenuineShortApiItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  const durText = String(item.durationText || '').trim().toUpperCase();
+  if (durText === 'LIVE' || durText === 'UPCOMING' || durText === 'PREMIERE') return false;
+  if (/\b(live\s*stream|24\/7\s*live|full\s*movie|full\s*natok)\b/i.test(String(item.title || ''))) {
+    return false;
+  }
+  const sec = Number(item.durationSec || 0);
+  if (sec > 60) return false;
+  return Boolean(item.isShort) || durText === 'SHORTS' || (sec > 0 && sec <= 60);
+}
+
+function filterFeedItemsWithExclude(items, excludeSet, options = {}) {
+  const seen = new Set();
+  const out = [];
+  const list = Array.isArray(items) ? items : [];
+  for (const item of list) {
+    const id = String(item?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    if (excludeSet && excludeSet.has(id)) continue;
+    if (isSpamOrGibberishTitle(item?.title)) continue;
+    seen.add(id);
+    if (options.enforceGenuineShorts && item.isShort && !isGenuineShortApiItem(item)) {
+      out.push({ ...item, isShort: false });
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+module.exports.parseExcludeVideoIdSet = parseExcludeVideoIdSet;
+module.exports.isGenuineShortApiItem = isGenuineShortApiItem;
+module.exports.filterFeedItemsWithExclude = filterFeedItemsWithExclude;
