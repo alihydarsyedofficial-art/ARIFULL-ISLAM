@@ -34,9 +34,6 @@ service cloud.firestore {
     }
 
     // Strict single-owner Master Admin authorization enforced 100% server-side.
-    // Client binaries (APK/Web/EXE) carry NO hardcoded admin email. Access requires:
-    //   1. Verified Firebase Auth email matching the server-only owner rule OR a console-managed /appAdmins/{uid} record (active == true).
-    //   2. Once /appController/config pins adminUid, the caller's Firebase UID must match exactly.
     function isServerApprovedAdminIdentity() {
       return hasVerifiedEmail() && (
         request.auth.token.email.lower() == 'alihydarsyedofficial@gmail.com' ||
@@ -70,6 +67,7 @@ service cloud.firestore {
     function hasNoPrivilegeEscalationFields(data) {
       return !('role' in data) &&
              !('isAdmin' in data) &&
+             !('permissions' in data) &&
              !('banStatus' in data) &&
              !('tier' in data);
     }
@@ -423,6 +421,25 @@ service cloud.firestore {
                                   incoming().ownerId == existing().ownerId);
         allow delete: if isOwner(userId) && isValidId(itemId);
       }
+
+      match /userSettings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(settingId) &&
+                                 hasNoPrivilegeEscalationFields(incoming()) &&
+                                 incoming().keys().hasAll(['ownerId', 'updatedAt']) &&
+                                 incoming().keys().hasOnly([
+                                   'ownerId', 'themeId', 'language', 'defaultMode',
+                                   'blockFakeVideos', 'blockTrailers', 'blockRoasting',
+                                   'blockExplainClickbait', 'safe18Plus', 'updatedAt'
+                                 ]) &&
+                                 incoming().ownerId is string && incoming().ownerId == userId &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                                 (!exists(/databases/$(database)/documents/users/$(userId)/userSettings/$(settingId)) ||
+                                  incoming().ownerId == existing().ownerId);
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
     }
 
     match /appController/{configId} {
@@ -437,20 +454,20 @@ service cloud.firestore {
                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict', 'updatedAt'
                        ]) &&
-                        incoming().keys().hasOnly([
-                          'adminUid', 'adminEmail', 'allowedAdminEmails',
-                          'logoChangeLocked',
-                          'activeLogoId', 'welcomeMessage', 'promoTeamName',
-                          'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
-                          'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
-                          'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
-                          'customAnnouncementBody', 'customAnnouncementUrl',
-                          'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
-                          'accentColorHex', 'defaultPlaybackMode',
-                          'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
-                        ]) &&
-                        isValidAppControllerConfig(incoming()) &&
-                        incoming().updatedAt == request.time;
+                       incoming().keys().hasOnly([
+                         'adminUid', 'adminEmail', 'allowedAdminEmails',
+                         'logoChangeLocked',
+                         'activeLogoId', 'welcomeMessage', 'promoTeamName',
+                         'maintenanceMode', 'maintenanceMessage', 'antiTamperStrict',
+                         'appDisplayName', 'showWelcomeBanner', 'apkDownloadUrl', 'exeDownloadUrl',
+                         'latestVersionLabel', 'showCustomAnnouncement', 'customAnnouncementTitle',
+                         'customAnnouncementBody', 'customAnnouncementUrl',
+                         'customLogoUrl', 'customLogoDataUrl', 'cloudflareWorkerUrl', 'cloudflareEnabled', 'cloudflareBackupWorkerUrls',
+                         'accentColorHex', 'defaultPlaybackMode',
+                         'defaultZoneId', 'minSupportedVersion', 'customAiTrainingNotes', 'dailyAiChatLimit', 'supportEmail', 'supportWhatsapp', 'supportPhone', 'features', 'platformControls', 'updatedAt'
+                       ]) &&
+                       isValidAppControllerConfig(incoming()) &&
+                       incoming().updatedAt == request.time;
       allow update: if isMasterAdmin() &&
                        configId == 'config' &&
                        (incoming().adminUid == existing().adminUid || incoming().adminUid == request.auth.uid) &&
@@ -758,7 +775,7 @@ service cloud.firestore {
                     isValidId(reportId) &&
                     (
                       isMasterAdmin() ||
-                      (reportId.size() == 12 + request.auth.uid.size() && reportId[12:] == request.auth.uid) ||
+                      (reportId.size() == 12 + request.auth.uid.size() && reportId[12:reportId.size()] == request.auth.uid) ||
                       (resource != null && existing().reporterUid == request.auth.uid)
                     );
       allow list: if isSignedIn() && (isMasterAdmin() || existing().reporterUid == request.auth.uid);
@@ -948,12 +965,13 @@ service cloud.firestore {
                        isValidUserFeedback(incoming());
       allow update: if isMasterAdmin() &&
                        isValidId(feedbackId) &&
+                       (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId) &&
                        incoming().deviceId == existing().deviceId &&
                        incoming().deviceHash == existing().deviceHash &&
                        incoming().message == existing().message &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().keys().hasOnly([
-                         'deviceId', 'deviceHash', 'nickname', 'message',
+                         'ownerId', 'deviceId', 'deviceHash', 'nickname', 'message',
                          'platform', 'appVersion', 'status', 'adminReply', 'createdAt', 'repliedAt'
                        ]) &&
                        isValidUserFeedback(incoming());
