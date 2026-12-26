@@ -1007,7 +1007,7 @@ class ExampleRobolectricTest {
             isRefresh = true
         )
         assertTrue("Initial launch seed must be positive for dynamic YouTube home feed", s1.refreshSeed > 0)
-        assertEquals(s1.refreshSeed + 1, s2.refreshSeed)
+        assertTrue("Refresh must generate a new positive seed", s2.refreshSeed > 0 && s2.refreshSeed != s1.refreshSeed)
         assertFalse(tracker.isSessionActive(lease2.sessionId))
 
         // Stale lease2 commit MUST be rejected so it never corrupts session s2

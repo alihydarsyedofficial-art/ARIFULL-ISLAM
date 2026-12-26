@@ -246,7 +246,9 @@ internal class FeedPaginationTracker {
         activeSessionId = id
         val effectiveRefreshSeed = when {
             isRefresh -> {
-                refreshSeed = (((System.currentTimeMillis() xor refreshSeed.toLong()) and 0x7FFFFFFFL) % 999983L).toInt() + 1
+                val prevSeed = refreshSeed
+                val nextSeed = (((System.currentTimeMillis() xor prevSeed.toLong()) and 0x7FFFFFFFL) % 999983L).toInt() + 1
+                refreshSeed = if (nextSeed == prevSeed) (prevSeed % 999983) + 1 else nextSeed
                 refreshSeed
             }
             isTrending || isZoneBrowse -> {
