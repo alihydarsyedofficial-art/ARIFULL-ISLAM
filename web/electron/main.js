@@ -539,6 +539,26 @@ function createWindow(apiPort) {
     }
   });
 
+  try {
+    const ses = mainWindow.webContents.session;
+    ses.webRequest.onHeadersReceived(
+      { urls: [`http://127.0.0.1:${apiPort}/*`, `http://localhost:${apiPort}/*`] },
+      (details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'X-Content-Type-Options': ['nosniff'],
+            'Referrer-Policy': ['strict-origin-when-cross-origin'],
+            'X-Frame-Options': ['DENY'],
+            'Permissions-Policy': ['camera=(), microphone=(), geolocation=()'],
+          },
+        });
+      },
+    );
+  } catch {
+    // ignore if webRequest unavailable in constrained environment
+  }
+
   const devUrl = process.env.ELECTRON_DEV_URL;
   if (devUrl && /^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(devUrl)) {
     mainWindow.loadURL(devUrl);

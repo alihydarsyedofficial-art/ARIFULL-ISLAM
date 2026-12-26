@@ -13,6 +13,7 @@ export type AiProvider = 'GEMINI' | 'CLAUDE' | 'OPENAI' | 'CUSTOM';
 export type AppLanguage = 'en' | 'bn' | 'hi' | 'ur';
 export type CountryFilter = 'ALL' | 'BD' | 'IN';
 export type DubVoiceGender = 'auto' | 'male' | 'female';
+export type VideoQualityMode = 'AUTO_SMART' | 'P1080' | 'P720' | 'P480' | 'P360';
 
 export interface SponsorSegment {
   startSec: number;
@@ -296,6 +297,13 @@ export interface SafetySettings {
   autoQueue: boolean;
   faceBlurMode: FaceBlurMode;
   blockShorts: boolean;
+  blockFakeVideos?: boolean;
+  blockTrailers?: boolean;
+  blockRoasting?: boolean;
+  blockExplainClickbait?: boolean;
+  videoQualityMode?: VideoQualityMode;
+  autoRecoverResolution?: boolean;
+  isResolutionLocked?: boolean;
   bilingualCaptions: boolean;
   priorityChannels: string[];
   lockedCategoryId: string;

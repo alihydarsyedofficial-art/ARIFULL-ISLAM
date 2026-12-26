@@ -121,6 +121,7 @@ import com.example.model.DurationFilter
 import com.example.model.EqPreset
 import com.example.model.MediaItem
 import com.example.model.SafetySettings
+import com.example.util.ShieldFilterStats
 import com.example.model.SearchSortOption
 import com.example.model.ThemeMode
 import com.example.model.ThermalGuardSnapshot
@@ -178,6 +179,7 @@ fun SlideDrawerContent(
     activeLicenseCode: String = "",
     activeLicenseExpiresAtMs: Long = 0L,
     onLogoutLicense: (() -> Unit)? = null,
+    shieldBlockedStats: ShieldFilterStats = ShieldFilterStats(),
     feedToolsSlot: (@Composable () -> Unit)? = null,
     batch5Slot: (@Composable () -> Unit)? = null
 ) {
@@ -426,6 +428,7 @@ fun SlideDrawerContent(
                             onResetFilters = onResetFilters,
                             onUpdateSafety = onUpdateSafety,
                             onPinSubmit = onPinSubmit,
+                            shieldBlockedStats = shieldBlockedStats,
                             feedToolsSlot = feedToolsSlot
                         )
 
@@ -1209,6 +1212,7 @@ private fun SafetyControlsDrawerTab(
     onResetFilters: () -> Unit,
     onUpdateSafety: ((SafetySettings) -> SafetySettings) -> Unit,
     onPinSubmit: (String) -> String?,
+    shieldBlockedStats: ShieldFilterStats = ShieldFilterStats(),
     feedToolsSlot: (@Composable () -> Unit)? = null
 ) {
     var pinInput by remember { mutableStateOf("") }
@@ -1295,6 +1299,62 @@ private fun SafetyControlsDrawerTab(
             }
             SafetySwitchRow("Shorts Blocker (Hide <60s)", safety.blockShorts, true) { checked ->
                 onUpdateSafety { it.copy(blockShorts = checked) }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        ControlPanelSectionCard(
+            title = "TRICK A4IF Content Shield",
+            icon = Icons.Filled.Shield,
+            trailing = {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.testTag("shield_blocked_count_badge")
+                ) {
+                    Text(
+                        text = "${shieldBlockedStats.totalBlocked} Blocked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        ) {
+            SafetySwitchRow(
+                label = "ফেক ও ডামি ভিডিও ব্লক",
+                checked = safety.blockFakeVideos,
+                enabled = true,
+                subtitle = "Block fake thumbnails & bogus short full movies",
+                switchTestTag = "drawer_block_fake_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(blockFakeVideos = checked) }
+            }
+            SafetySwitchRow(
+                label = "ট্রেলার ও টিজার অফ",
+                checked = safety.blockTrailers,
+                enabled = true,
+                subtitle = "Hide trailers, teasers, promos & first looks",
+                switchTestTag = "drawer_block_trailers_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(blockTrailers = checked) }
+            }
+            SafetySwitchRow(
+                label = "রোস্টিং ভিডিও ব্লক",
+                checked = safety.blockRoasting,
+                enabled = true,
+                subtitle = "Hide roasting, diss & troll videos",
+                switchTestTag = "drawer_block_roasting_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(blockRoasting = checked) }
+            }
+            SafetySwitchRow(
+                label = "AI এক্সপ্লেইন ও ভংচং ব্লক",
+                checked = safety.blockExplainClickbait,
+                enabled = true,
+                subtitle = "Feed check + play-time AI scan for recap/clickbait",
+                switchTestTag = "drawer_block_explain_switch"
+            ) { checked ->
+                onUpdateSafety { it.copy(blockExplainClickbait = checked) }
             }
         }
     }

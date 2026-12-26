@@ -98,6 +98,7 @@ interface SlideDrawerProps {
   onExtendSleepTimer?: (extraMinutes?: number) => void;
   activeLicenseCode?: string;
   activeLicenseExpiresAtMs?: number;
+  shieldBlockedCount?: number;
   onLogoutLicense?: () => void;
   batch5Slot?: React.ReactNode;
 }
@@ -134,6 +135,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
   onExtendSleepTimer,
   activeLicenseCode = '',
   activeLicenseExpiresAtMs = 0,
+  shieldBlockedCount = 0,
   onLogoutLicense,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('ZONES');
@@ -638,6 +640,42 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
                 label={t(language, 'blockShorts')}
                 checked={safety.blockShorts}
                 onChange={(checked) => onUpdateSafety((s) => ({ ...s, blockShorts: checked }))}
+              />
+            </section>
+
+            <section className="control-panel-section-card" data-testid="content-shield-section">
+              <div className="control-panel-section-header">
+                <div className="control-panel-section-title">
+                  <Shield size={15} style={{ color: 'var(--primary)' }} />
+                  <span>{t(language, 'contentShieldTitle')}</span>
+                </div>
+                <span className="card-meta" data-testid="shield-blocked-count-badge">
+                  {shieldBlockedCount || 0} {t(language, 'shieldBlockedCount')}
+                </span>
+              </div>
+              <ToggleSwitch
+                label={t(language, 'blockFakeVideos')}
+                description="Block fake thumbnails & bogus short full movies"
+                checked={safety.blockFakeVideos !== false}
+                onChange={(checked) => onUpdateSafety((s) => ({ ...s, blockFakeVideos: checked }))}
+              />
+              <ToggleSwitch
+                label={t(language, 'blockTrailers')}
+                description="Hide trailers, teasers, promos & first looks"
+                checked={safety.blockTrailers !== false}
+                onChange={(checked) => onUpdateSafety((s) => ({ ...s, blockTrailers: checked }))}
+              />
+              <ToggleSwitch
+                label={t(language, 'blockRoasting')}
+                description="Hide roasting, diss & troll videos"
+                checked={Boolean(safety.blockRoasting)}
+                onChange={(checked) => onUpdateSafety((s) => ({ ...s, blockRoasting: checked }))}
+              />
+              <ToggleSwitch
+                label={t(language, 'blockExplainClickbait')}
+                description="Feed check + play-time AI scan for recap/clickbait"
+                checked={Boolean(safety.blockExplainClickbait)}
+                onChange={(checked) => onUpdateSafety((s) => ({ ...s, blockExplainClickbait: checked }))}
               />
             </section>
 

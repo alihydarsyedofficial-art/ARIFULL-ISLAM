@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -21,6 +22,7 @@ import com.example.data.SettingsDataStore
 import com.example.data.UserAiMemoryProfile
 import com.example.data.UserAiMemoryStore
 import com.example.data.WatchHistoryEntity
+import com.example.firebase.ContentShieldAiService
 import com.example.firebase.GeminiAiService
 import com.example.data.AiIntent
 import com.example.model.AiChatMessage
@@ -49,7 +51,11 @@ import com.example.model.SafetySettings
 import com.example.model.SearchSortOption
 import com.example.model.SponsorSegment
 import com.example.model.ThermalGuardSnapshot
+import com.example.model.VideoQualityMode
 import com.example.model.VideoSummaryState
+import com.example.util.ContentShieldFilter
+import com.example.util.ShieldBlockCategory
+import com.example.util.ShieldFilterStats
 import com.example.service.BackgroundAudioController
 import com.example.service.BackgroundAudioEvent
 import com.example.util.AiAttachmentType
@@ -622,6 +628,13 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private var summaryJob: Job? = null
     private var movieVerifyJob: Job? = null
     private var batchVerifyJob: Job? = null
+    private val contentShieldAi = ContentShieldAiService(application)
+    private val _shieldBlockedStats = MutableStateFlow(ShieldFilterStats())
+    val shieldBlockedStats: StateFlow<ShieldFilterStats> = _shieldBlockedStats.asStateFlow()
+    private val _activeShieldBlock = MutableStateFlow<Pair<ShieldBlockCategory, String>?>(null)
+    val activeShieldBlock: StateFlow<Pair<ShieldBlockCategory, String>?> = _activeShieldBlock.asStateFlow()
+    private val shieldAllowedOnceIds = mutableSetOf<String>()
+    private var shieldAiJob: Job? = null
     private var sponsorJob: Job? = null
     private var updateJob: Job? = null
     private var periodicUpdateJob: Job? = null
@@ -2921,6 +2934,90 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         updateSafety { it.copy(blockShorts = next) }
     }
 
+    fun toggleBlockFakeVideos() {
+        val next = !safetySettings.value.blockFakeVideos
+        updateSafety { it.copy(blockFakeVideos = next) }
+    }
+
+    fun toggleBlockTrailers() {
+        val next = !safetySettings.value.blockTrailers
+        updateSafety { it.copy(blockTrailers = next) }
+    }
+
+    fun toggleBlockRoasting() {
+        val next = !safetySettings.value.blockRoasting
+        updateSafety { it.copy(blockRoasting = next) }
+    }
+
+    fun toggleBlockExplainClickbait() {
+        val next = !safetySettings.value.blockExplainClickbait
+        updateSafety { it.copy(blockExplainClickbait = next) }
+    }
+
+    fun updateVideoQuality(mode: VideoQualityMode, autoRecover: Boolean, locked: Boolean) {
+        updateSafety {
+            it.copy(
+                videoQualityMode = mode,
+                autoRecoverResolution = autoRecover,
+                isResolutionLocked = locked
+            )
+        }
+    }
+
+    fun allowCurrentShieldBlockedOnce() {
+        val curId = _uiState.value.currentMedia?.id
+        if (!curId.isNullOrBlank()) {
+            shieldAllowedOnceIds.add(curId)
+        }
+        _activeShieldBlock.value = null
+    }
+
+    fun clearShieldBlockForNextVideo() {
+        shieldAiJob?.cancel()
+        _activeShieldBlock.value = null
+    }
+
+    fun runPlaytimeShieldAiScan(item: MediaItem, liveFrame: Bitmap? = null) {
+        val safety = safetySettings.value
+        if (item.id.isBlank() || item.id in shieldAllowedOnceIds) {
+            if (liveFrame != null && !liveFrame.isRecycled) liveFrame.recycle()
+            return
+        }
+        if (!safety.blockExplainClickbait && !safety.blockFakeVideos) {
+            if (liveFrame != null && !liveFrame.isRecycled) liveFrame.recycle()
+            return
+        }
+        shieldAiJob?.cancel()
+        shieldAiJob = viewModelScope.launch {
+            try {
+                val earlyCaption = _uiState.value.autoDubState.cues
+                    .take(6)
+                    .joinToString(" ") { cue -> cue.originalText.ifBlank { cue.dubbedText } }
+                    .take(500)
+                val frames = if (liveFrame != null && !liveFrame.isRecycled) listOf(liveFrame) else emptyList()
+                val verdict = contentShieldAi.analyzePlayback(
+                    item = item,
+                    earlyCaptionSnippet = earlyCaption,
+                    liveFrames = frames
+                ) ?: return@launch
+                if (_uiState.value.currentMedia?.id != item.id || item.id in shieldAllowedOnceIds) return@launch
+                val shouldBlock = verdict.shouldBlock && when (verdict.category) {
+                    ShieldBlockCategory.FAKE_THUMBNAIL -> safety.blockFakeVideos
+                    ShieldBlockCategory.TRAILER -> safety.blockTrailers
+                    ShieldBlockCategory.ROAST -> safety.blockRoasting
+                    ShieldBlockCategory.EXPLAIN_RECAP, ShieldBlockCategory.CLICKBAIT_HOOK ->
+                        safety.blockExplainClickbait || (safety.blockFakeVideos && verdict.confidence >= 0.90f)
+                    ShieldBlockCategory.SAFE -> false
+                }
+                if (shouldBlock) {
+                    _activeShieldBlock.value = verdict.category to verdict.reasonBn.ifBlank { verdict.category.labelBn }
+                }
+            } finally {
+                if (liveFrame != null && !liveFrame.isRecycled) liveFrame.recycle()
+            }
+        }
+    }
+
     fun togglePriorityChannel(channelName: String) {
         val clean = channelName.trim()
         if (clean.isEmpty()) return
@@ -5196,10 +5293,22 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             baseList
         }
 
+        // Apply TRICK A4IF Content Shield (Fake/Dummy, Trailers, Roasting, Explain/Clickbait)
+        val shieldFilteredResult = ContentShieldFilter.filterItems(
+            items = shortsFiltered,
+            safety = safety,
+            activeZoneId = state.activeZoneId,
+            verdictLookup = { id -> contentShieldAi.getCachedVerdict(id) }
+        )
+        if (_shieldBlockedStats.value != shieldFilteredResult.stats) {
+            _shieldBlockedStats.value = shieldFilteredResult.stats
+        }
+        val shieldFiltered = shieldFilteredResult.allowed
+
         // Apply Duration Filter (<5m, 5-20m, >20m)
         val durationFiltered = when (state.durationFilter) {
-            DurationFilter.ALL -> shortsFiltered
-            DurationFilter.SHORT -> shortsFiltered.filter { item ->
+            DurationFilter.ALL -> shieldFiltered
+            DurationFilter.SHORT -> shieldFiltered.filter { item ->
                 val sec = effectiveDurationSec(item)
                 sec in 1L..299L
             }

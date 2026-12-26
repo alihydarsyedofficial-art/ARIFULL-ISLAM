@@ -1219,6 +1219,13 @@ export const DEFAULT_SAFETY: SafetySettings = {
   autoQueue: true,
   faceBlurMode: 'OFF',
   blockShorts: false,
+  blockFakeVideos: true,
+  blockTrailers: true,
+  blockRoasting: false,
+  blockExplainClickbait: false,
+  videoQualityMode: 'AUTO_SMART',
+  autoRecoverResolution: true,
+  isResolutionLocked: false,
   bilingualCaptions: true,
   priorityChannels: [],
   lockedCategoryId: '',
@@ -1267,12 +1274,28 @@ export function loadSafetySettings(): SafetySettings {
       Number.isFinite(rawDubSpeed) && rawDubSpeed >= 0.5 && rawDubSpeed <= 2
         ? Math.round(rawDubSpeed * 20) / 20
         : 1;
+    const rawQuality = String(parsed.videoQualityMode || 'AUTO_SMART').toUpperCase();
+    const videoQualityMode: SafetySettings['videoQualityMode'] =
+      rawQuality === 'P1080' ||
+      rawQuality === 'P720' ||
+      rawQuality === 'P480' ||
+      rawQuality === 'P360' ||
+      rawQuality === 'AUTO_SMART'
+        ? rawQuality
+        : 'AUTO_SMART';
     return {
       ...DEFAULT_SAFETY,
       ...parsed,
       faceBlurMode: migratedBlur,
       lockedCategoryId: migratedLocked,
       verifiedOnly: Boolean(parsed.verifiedOnly),
+      blockFakeVideos: parsed.blockFakeVideos !== false,
+      blockTrailers: parsed.blockTrailers !== false,
+      blockRoasting: Boolean(parsed.blockRoasting),
+      blockExplainClickbait: Boolean(parsed.blockExplainClickbait),
+      videoQualityMode,
+      autoRecoverResolution: parsed.autoRecoverResolution !== false,
+      isResolutionLocked: Boolean(parsed.isResolutionLocked),
       countryFilter,
       dubVoiceGender,
       dubVoiceSpeed,

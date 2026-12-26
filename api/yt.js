@@ -860,12 +860,15 @@ async function fetchVersionManifest() {
 }
 
 function isPrivateOrBlockedHost(hostname) {
-  const h = (hostname || '').toLowerCase().trim();
-  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.startsWith('[')) return true;
-  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h))
+  const h = (hostname || '').toLowerCase().trim().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1') return true;
+  if (h.includes(':') && (h.startsWith('::ffff:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:'))) {
     return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  }
+  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^(0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+    return true;
+  }
   return false;
 }
 
@@ -3707,6 +3710,11 @@ async function handleTranslate(body) {
 function sendJson(res, status, data, cacheControl = 'no-store') {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Cache-Control', cacheControl);
   if (cacheControl && cacheControl !== 'no-store' && !cacheControl.includes('private')) {
     res.setHeader('CDN-Cache-Control', cacheControl);
@@ -3715,12 +3723,25 @@ function sendJson(res, status, data, cacheControl = 'no-store') {
   res.end(JSON.stringify(data));
 }
 
+function stripDangerousObjectKeys(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 200).map((item) => stripDangerousObjectKeys(item, depth + 1));
+  }
+  const clean = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    clean[k] = stripDangerousObjectKeys(v, depth + 1);
+  }
+  return clean;
+}
+
 async function readRequestBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body;
+  if (req.body && typeof req.body === 'object') return stripDangerousObjectKeys(req.body);
   if (typeof req.body === 'string') {
     if (req.body.length > 131072) return {};
     try {
-      return JSON.parse(req.body);
+      return stripDangerousObjectKeys(JSON.parse(req.body));
     } catch {
       return {};
     }
@@ -3735,7 +3756,7 @@ async function readRequestBody(req) {
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
+    return stripDangerousObjectKeys(JSON.parse(raw));
   } catch {
     return {};
   }
@@ -4054,9 +4075,25 @@ function validateApiQuerySafety(rawQuery, { isIslamic, isKidsSafe, safe18Plus = 
   return { allowed: true };
 }
 
+const API_SHIELD_TRAILER_RE =
+  /\b(official\s*trailer|final\s*trailer|movie\s*trailer|trailer|official\s*teaser|teaser|concept\s*trailer|fan\s*made\s*trailer|promo|sneak\s*peek|first\s*look|glimpse|theatrical\s*trailer|motion\s*poster)\b|ট্রেলার|টিজার|প্রোমো|ফার্স্ট\s*লুক|অফিশিয়াল\s*ট্রেলার|ট্রেইলার|ट्रेलर|टीज़र|टीजर|प्रोमो|फ़र्स्ट\s*लुक|ٹریلر|ٹیزر/i;
+const API_SHIELD_ROAST_RE =
+  /\b(roast|roasting|roasted|savage\s*roast|roast\s*video|roaster|diss\s*track|troll\s*video|cringe\s*roast|funny\s*roast|comedy\s*roast)\b|রোস্ট|রোস্টিং|রোস্ট\s*ভিডিও|রোস্টার|ট্রল\s*ভিডিও|रोस्ट|रोस्टिंग|रोस्टर|روسٹ|روسٹنگ/i;
+const API_SHIELD_FAKE_RE =
+  /\b(fake\s*full\s*movie|fan\s*made\s*full\s*movie|concept\s*movie|dummy\s*video|prank\s*movie|scam\s*movie|wrong\s*movie|edited\s*thumbnail|ai\s*generated\s*movie|new\s*release\s*full\s*movie\s*leak)\b|ফেক\s*মুভি|ভুয়া\s*মুভি|ভুয়া\s*ভিডিও|ডামি\s*ভিডিও|নকল\s*মুভি|फेक\s*मूवी|नकली\s*फिल्म|डमी\s*वीडियो/i;
+
 function filterApiItemsBySafetyFlags(
   items,
-  { isIslamic, isKidsSafe, safe18Plus = true, zoneId = 'explore', topicLock = '' },
+  {
+    isIslamic,
+    isKidsSafe,
+    safe18Plus = true,
+    zoneId = 'explore',
+    topicLock = '',
+    blockTrailers = false,
+    blockRoasting = false,
+    blockFake = false,
+  },
 ) {
   if (!Array.isArray(items) || !items.length) return [];
   const normalizedZone = normalizeZoneId(zoneId);
@@ -4070,17 +4107,39 @@ function filterApiItemsBySafetyFlags(
     .split(/[\s,]+/)
     .filter((t) => t.length >= 2);
 
-  if (!enforceIslamic && !enforceKids && !safe18Plus && !zoneRule && !lockTokens.length) {
+  if (
+    !enforceIslamic &&
+    !enforceKids &&
+    !safe18Plus &&
+    !zoneRule &&
+    !lockTokens.length &&
+    !blockTrailers &&
+    !blockRoasting &&
+    !blockFake
+  ) {
     return items;
   }
 
   return items.filter((item) => {
-    const haystack = `${String(item?.title || '')} ${String(item?.channel || '')}`
+    const rawHaystack = `${String(item?.title || '')} ${String(item?.channel || '')}`;
+    const haystack = rawHaystack
       .normalize('NFC')
       .toLowerCase();
     if (!haystack.trim()) return false;
 
     if (safe18Plus && API_18_PLUS_BLOCKLIST.some((t) => apiContainsTerm(haystack, t))) {
+      return false;
+    }
+
+    if (blockFake && (item?.possibleFakeMismatch || API_SHIELD_FAKE_RE.test(rawHaystack))) {
+      return false;
+    }
+
+    if (blockTrailers && normalizedZone !== 'trailers' && API_SHIELD_TRAILER_RE.test(rawHaystack)) {
+      return false;
+    }
+
+    if (blockRoasting && API_SHIELD_ROAST_RE.test(rawHaystack)) {
       return false;
     }
 
@@ -5637,6 +5696,9 @@ async function handler(req, res) {
               ? 'ALL'
               : 'BD';
     const verifiedOnly = parseBoolParam(req.query?.verifiedOnly || reqUrl.searchParams.get('verifiedOnly'));
+    const blockTrailers = parseBoolParam(req.query?.blockTrailers || reqUrl.searchParams.get('blockTrailers'));
+    const blockRoasting = parseBoolParam(req.query?.blockRoasting || reqUrl.searchParams.get('blockRoasting'));
+    const blockFake = parseBoolParam(req.query?.blockFake || reqUrl.searchParams.get('blockFake'));
     const hlRaw = String(req.query?.hl || reqUrl.searchParams.get('hl') || 'en').trim().toLowerCase().slice(0, 2);
     const hl = ['en', 'bn', 'hi', 'ur'].includes(hlRaw) ? hlRaw : 'en';
     const gl =
@@ -5647,7 +5709,18 @@ async function handler(req, res) {
           : requestedGl && requestedGl !== 'US'
             ? requestedGl
             : 'BD';
-    const safetyFlags = { isIslamic, isKidsSafe, safe18Plus, zoneId, topicLock, verifiedOnly, countryFilter };
+    const safetyFlags = {
+      isIslamic,
+      isKidsSafe,
+      safe18Plus,
+      zoneId,
+      topicLock,
+      verifiedOnly,
+      countryFilter,
+      blockTrailers,
+      blockRoasting,
+      blockFake,
+    };
     const currentYear = new Date().getFullYear();
 
     const FRESH_QUERY_MODIFIERS = [

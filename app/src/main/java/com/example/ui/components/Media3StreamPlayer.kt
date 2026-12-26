@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.view.TextureView
 import android.view.View
@@ -80,6 +81,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.MediaItem
+import com.example.model.VideoQualityMode
 import com.example.util.Batch1AspectMode
 import com.example.util.Batch1PlayerStore
 import com.example.util.StereoBalanceMonoAudioProcessor
@@ -414,6 +416,13 @@ fun Media3StreamPlayer(
     blurWomenEnabled: Boolean = false,
     blurMenEnabled: Boolean = false,
     faceScanIntervalMs: Long = 220L,
+    videoQualityMode: VideoQualityMode = VideoQualityMode.AUTO_SMART,
+    autoRecoverResolution: Boolean = true,
+    isResolutionLocked: Boolean = false,
+    forcePausedByShield: Boolean = false,
+    onActiveVideoHeightChanged: (Int) -> Unit = {},
+    onQualityUpgraded: (String) -> Unit = {},
+    onCaptureAiFrame: ((Bitmap) -> Unit)? = null,
     onFaceScanResult: (FaceScanResult) -> Unit = {},
     onSurfaceHostViewChanged: (View?) -> Unit = {},
     onTimeUpdate: (Int) -> Unit = {},
@@ -430,6 +439,9 @@ fun Media3StreamPlayer(
     val latestOnPlayStateChanged by rememberUpdatedState(onPlayStateChanged)
     val latestOnPreparedChanged by rememberUpdatedState(onPreparedChanged)
     val latestOnVideoSizeChanged by rememberUpdatedState(onVideoSizeChanged)
+    val latestOnActiveVideoHeightChanged by rememberUpdatedState(onActiveVideoHeightChanged)
+    val latestOnQualityUpgraded by rememberUpdatedState(onQualityUpgraded)
+    val latestOnCaptureAiFrame by rememberUpdatedState(onCaptureAiFrame)
     val latestOnFaceScanResult by rememberUpdatedState(onFaceScanResult)
     val latestOnSurfaceHostViewChanged by rememberUpdatedState(onSurfaceHostViewChanged)
     val latestOnEnded by rememberUpdatedState(onEnded)
@@ -473,7 +485,7 @@ fun Media3StreamPlayer(
         resolveAdaptiveNetworkProfile(context)
     }
 
-    val exoPlayer = remember(context, media.id, activeStreamUrl, adaptiveAudioUrl) {
+    val playerBundle = remember(context, media.id, activeStreamUrl, adaptiveAudioUrl) {
         val net = networkProfile
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
             .setInitialBitrateEstimate(net.initialBitrateBps)
@@ -598,10 +610,13 @@ fun Media3StreamPlayer(
         if (initialSeek > 1_500L) {
             player.seekTo(initialSeek)
         }
-        player.playWhenReady = true
+        player.playWhenReady = !forcePausedByShield
         player.prepare()
-        player
+        Triple(player, trackSelector, bandwidthMeter)
     }
+    val exoPlayer = playerBundle.first
+    val activeTrackSelector = playerBundle.second
+    val activeBandwidthMeter = playerBundle.third
 
     LaunchedEffect(exoPlayer, playbackSpeed, pitchLockEnabled) {
         val spd = playbackSpeed.coerceIn(0.25f, 3.0f)
@@ -752,8 +767,111 @@ fun Media3StreamPlayer(
         if (externalPlayPauseToggleTick <= 0L) return@LaunchedEffect
         if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
             exoPlayer.pause()
-        } else {
+        } else if (!forcePausedByShield) {
             exoPlayer.play()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, forcePausedByShield, volumeFraction) {
+        if (forcePausedByShield) {
+            exoPlayer.volume = 0f
+            exoPlayer.pause()
+        } else {
+            exoPlayer.volume = volumeFraction.coerceIn(0f, 1f)
+        }
+    }
+
+    // Smart Resolution Picker & 8s Auto-Upgrade Recovery Loop
+    LaunchedEffect(
+        exoPlayer,
+        activeTrackSelector,
+        activeBandwidthMeter,
+        videoQualityMode,
+        autoRecoverResolution,
+        isResolutionLocked,
+        isPrepared
+    ) {
+        val maxH = when (videoQualityMode) {
+            VideoQualityMode.AUTO_SMART -> 1080
+            else -> videoQualityMode.maxHeightPx
+        }
+        val maxW = when (maxH) {
+            1080 -> 1920
+            720 -> 1280
+            480 -> 854
+            else -> 640
+        }
+        val minH = if (isResolutionLocked && videoQualityMode != VideoQualityMode.AUTO_SMART) {
+            (maxH * 0.85f).toInt()
+        } else {
+            0
+        }
+        val minW = if (minH > 0) (maxW * 0.85f).toInt() else 0
+
+        runCatching {
+            activeTrackSelector.setParameters(
+                activeTrackSelector.buildUponParameters()
+                    .setMaxVideoSize(maxW, maxH)
+                    .setMinVideoSize(minW, minH)
+                    .setForceHighestSupportedBitrate(isResolutionLocked && videoQualityMode == VideoQualityMode.P1080)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowVideoNonSeamlessAdaptiveness(true)
+            )
+        }
+
+        if (videoQualityMode != VideoQualityMode.AUTO_SMART || !autoRecoverResolution || isResolutionLocked) {
+            return@LaunchedEffect
+        }
+
+        var lastUpgradeNoticeTier = 0
+        while (true) {
+            delay(8_000L)
+            if (!isPrepared || !exoPlayer.isPlaying) continue
+            val bitrateBps = activeBandwidthMeter.bitrateEstimate
+            val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+            val currentH = videoHeightPx
+            if (bitrateBps >= 3_800_000L && bufferedMs >= 6_000L && currentH in 1 until 900) {
+                runCatching {
+                    activeTrackSelector.setParameters(
+                        activeTrackSelector.buildUponParameters()
+                            .setMaxVideoSize(1920, 1080)
+                            .setMinVideoSize(0, 0)
+                            .setForceHighestSupportedBitrate(true)
+                    )
+                }
+                if (lastUpgradeNoticeTier < 1080) {
+                    lastUpgradeNoticeTier = 1080
+                    latestOnQualityUpgraded("Upgraded to 1080p")
+                }
+            } else if (bitrateBps >= 1_800_000L && bufferedMs >= 5_000L && currentH in 1 until 600) {
+                runCatching {
+                    activeTrackSelector.setParameters(
+                        activeTrackSelector.buildUponParameters()
+                            .setMaxVideoSize(1280, 720)
+                            .setMinVideoSize(0, 0)
+                            .setForceHighestSupportedBitrate(false)
+                    )
+                }
+                if (lastUpgradeNoticeTier < 720) {
+                    lastUpgradeNoticeTier = 720
+                    latestOnQualityUpgraded("Upgraded to 720p")
+                }
+            }
+        }
+    }
+
+    // One-shot live frame capture (~3.5s after playback starts) for Layer-2 AI Content Shield
+    LaunchedEffect(media.id, streamUrl, isPrepared) {
+        val callback = latestOnCaptureAiFrame ?: return@LaunchedEffect
+        if (!isPrepared || forcePausedByShield) return@LaunchedEffect
+        delay(3_500L)
+        val tv = textureViewRef ?: return@LaunchedEffect
+        if (!tv.isAvailable || tv.width <= 32 || tv.height <= 32) return@LaunchedEffect
+        val targetW = 360.coerceAtMost(tv.width)
+        val targetH = ((tv.height.toFloat() / tv.width.coerceAtLeast(1)) * targetW).toInt().coerceIn(120, 360)
+        val captured = runCatching { tv.getBitmap(targetW, targetH) }.getOrNull()
+        if (captured != null) {
+            callback(captured)
         }
     }
 
@@ -834,6 +952,7 @@ fun Media3StreamPlayer(
                     videoWidthPx = videoSize.width
                     videoHeightPx = videoSize.height
                     latestOnVideoSizeChanged(videoSize.width, videoSize.height)
+                    latestOnActiveVideoHeightChanged(videoSize.height)
                 }
             }
 

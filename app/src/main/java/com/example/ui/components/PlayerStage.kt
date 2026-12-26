@@ -223,7 +223,9 @@ import com.example.model.PlaybackMode
 import com.example.model.SafetySettings
 import com.example.model.SponsorSegment
 import com.example.model.ThermalGuardSnapshot
+import com.example.model.VideoQualityMode
 import com.example.model.VideoSummaryState
+import com.example.util.ShieldBlockCategory
 import com.example.service.AudioStreamPreloader
 import com.example.service.BackgroundAudioController
 import com.example.service.PrebufferedHttpMediaDataSource
@@ -392,6 +394,10 @@ fun PlayerStage(
     onPlayQueuedItem: (MediaItem) -> Unit = {},
     onRemoveQueuedItem: (Int) -> Unit = {},
     onClearQueue: () -> Unit = {},
+    onUpdateVideoQuality: (VideoQualityMode, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    shieldBlockReason: Pair<ShieldBlockCategory, String>? = null,
+    onCaptureShieldFrame: ((MediaItem, android.graphics.Bitmap?) -> Unit)? = null,
+    onShieldAllowOnce: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -459,7 +465,22 @@ fun PlayerStage(
     var showAbLoopOverlay by remember { mutableStateOf(false) }
     var showSleepTimerOverlay by remember { mutableStateOf(false) }
     var showDubbingPanel by remember { mutableStateOf(false) }
+    var showQualitySheet by remember { mutableStateOf(false) }
+    var activeVideoHeightPx by remember(currentMedia.id) { mutableIntStateOf(0) }
+    var qualityUpgradeToast by remember(currentMedia.id) { mutableStateOf<String?>(null) }
     val playerScope = rememberCoroutineScope()
+    LaunchedEffect(qualityUpgradeToast) {
+        if (!qualityUpgradeToast.isNullOrBlank()) {
+            delay(3_200L)
+            qualityUpgradeToast = null
+        }
+    }
+    LaunchedEffect(currentMedia.id, currentMedia.source, safety.blockExplainClickbait, safety.blockFakeVideos) {
+        if (currentMedia.source == MediaSource.YOUTUBE && (safety.blockExplainClickbait || safety.blockFakeVideos) && shieldBlockReason == null) {
+            delay(4_000L)
+            onCaptureShieldFrame?.invoke(currentMedia, null)
+        }
+    }
     var showMoreOptionsMenu by remember(currentMedia.id) { mutableStateOf(false) }
     var showDownloadFormatDialog by remember(currentMedia.id) { mutableStateOf(false) }
     var showPinLockDialog by remember { mutableStateOf(false) }
@@ -1506,6 +1527,13 @@ fun PlayerStage(
                                     blurWomenEnabled = latestSafetyState.faceBlurMode.isWomenBlurEnabled,
                                     blurMenEnabled = latestSafetyState.faceBlurMode.isMenBlurEnabled,
                                     faceScanIntervalMs = latestThermalGuard.recommendedFaceScanIntervalMs,
+                                    videoQualityMode = latestSafetyState.videoQualityMode,
+                                    autoRecoverResolution = latestSafetyState.autoRecoverResolution,
+                                    isResolutionLocked = latestSafetyState.isResolutionLocked,
+                                    forcePausedByShield = shieldBlockReason != null,
+                                    onActiveVideoHeightChanged = { h -> activeVideoHeightPx = h },
+                                    onQualityUpgraded = { msg -> qualityUpgradeToast = msg },
+                                    onCaptureAiFrame = { bmp -> onCaptureShieldFrame?.invoke(currentMedia, bmp) },
                                     onFaceScanResult = { result -> faceScanResult = result },
                                     onSurfaceHostViewChanged = { view -> activeSurfaceHostView = view },
                                     onTimeUpdate = { sec -> currentPlaybackSec = sec },
@@ -2531,6 +2559,203 @@ fun PlayerStage(
                             }
                     ) {
                         liveMp4MediaSurface(false)
+                    }
+                }
+
+                // Live Smart Quality Badge (top-end) & Upgrade Toast Pill
+                if (playbackMode == PlaybackMode.MP4 && embedError == null && !isMiniPlayer && !isInPipMode) {
+                    val qualityBadgeText = buildString {
+                        if (activeVideoHeightPx > 0) {
+                            append("${activeVideoHeightPx}p")
+                        } else if (safety.videoQualityMode == VideoQualityMode.AUTO_SMART) {
+                            append("Auto")
+                        } else {
+                            append(safety.videoQualityMode.label)
+                        }
+                        append(if (safety.isResolutionLocked) " • Lock" else " • Auto")
+                    }
+                    Surface(
+                        onClick = { showQualitySheet = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("player_quality_badge")
+                            .semantics { contentDescription = "Video quality $qualityBadgeText. Tap to change." }
+                    ) {
+                        Text(
+                            text = qualityBadgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !qualityUpgradeToast.isNullOrBlank(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                            modifier = Modifier.testTag("quality_upgrade_toast")
+                        ) {
+                            Text(
+                                text = qualityUpgradeToast.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Shield Block Overlay (Play-Time AI Explain / Clickbait / Fake)
+                if (shieldBlockReason != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.94f))
+                            .clickable(enabled = true) {}
+                            .testTag("shield_block_overlay")
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "TRICK A4IF Smart Shield",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = shieldBlockReason.first.labelBn,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = shieldBlockReason.second,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                                textAlign = TextAlign.Center
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = { onNext() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("shield_skip_next_btn")
+                                        .semantics { contentDescription = "পরবর্তী আসল ভিডিও চালান" }
+                                ) {
+                                    Text("পরবর্তী আসল ভিডিও চালান", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onShieldAllowOnce() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("shield_allow_once_btn")
+                                        .semantics { contentDescription = "শুধু এইবার দেখুন" }
+                                ) {
+                                    Text("শুধু এইবার দেখুন", color = Color.White, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showQualitySheet) {
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    ModalBottomSheet(
+                        onDismissRequest = { showQualitySheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Video Quality & Auto Recovery",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VideoQualityMode.values().forEach { mode ->
+                                    val selected = safety.videoQualityMode == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onUpdateVideoQuality(
+                                                mode,
+                                                safety.autoRecoverResolution,
+                                                if (mode == VideoQualityMode.AUTO_SMART) false else safety.isResolutionLocked
+                                            )
+                                        },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("quality_option_${mode.name}")
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto Recover Quality", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("নেট ঠিক হলে অটোমেটিক HD-তে আপগ্রেড হবে", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = safety.autoRecoverResolution,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateVideoQuality(safety.videoQualityMode, enabled, safety.isResolutionLocked)
+                                    },
+                                    modifier = Modifier.testTag("quality_auto_recover_switch")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Lock Resolution", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("সিলেক্ট করা রেজোলিউশন ডাউন হতে দেবে না", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = safety.isResolutionLocked,
+                                    onCheckedChange = { locked ->
+                                        onUpdateVideoQuality(safety.videoQualityMode, safety.autoRecoverResolution, locked)
+                                    },
+                                    modifier = Modifier.testTag("quality_lock_switch")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
                 }
 

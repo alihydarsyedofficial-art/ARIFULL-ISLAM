@@ -371,6 +371,10 @@ import {
   validateSafetySearchQuery,
 } from './utils/zones';
 import {
+  filterItemsWithContentShield,
+  type ShieldBlockCategory,
+} from './utils/contentShield';
+import {
   analyzeVideoCommentsSentiment,
   getChannelTrustReputation,
   loadAllCachedMovieVerifications,
@@ -1818,6 +1822,11 @@ export default function App() {
   );
   const [customTopicLock, setCustomTopicLock] = useState<string>(() => loadTopicLock());
   const [safety, setSafety] = useState<SafetySettings>(() => loadSafetySettings());
+  const [shieldBlockReason, setShieldBlockReason] = useState<{
+    category: ShieldBlockCategory;
+    reasonBn: string;
+  } | null>(null);
+  const shieldAllowedOnceIdsRef = useRef<Set<string>>(new Set());
   const [language, setLanguage] = useState<AppLanguage>(() => loadAppLanguage());
   const [playlists, setPlaylists] = useState<PlaylistModel[]>(() => loadPlaylists());
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
@@ -3214,6 +3223,9 @@ export default function App() {
       params.set('gl', effectiveGl);
       params.set('hl', language);
       params.set('verifiedOnly', effectiveSafety.verifiedOnly ? '1' : '0');
+      params.set('blockFake', effectiveSafety.blockFakeVideos !== false ? '1' : '0');
+      params.set('blockTrailers', effectiveSafety.blockTrailers !== false ? '1' : '0');
+      params.set('blockRoasting', effectiveSafety.blockRoasting ? '1' : '0');
       params.set('strictCategory', 'true');
       params.set('page', '0');
       params.set('seed', String(organicSeed));
@@ -4096,6 +4108,9 @@ export default function App() {
         gl: effectiveGl,
         hl: language,
         verifiedOnly: safety.verifiedOnly ? '1' : '0',
+        blockFake: safety.blockFakeVideos !== false ? '1' : '0',
+        blockTrailers: safety.blockTrailers !== false ? '1' : '0',
+        blockRoasting: safety.blockRoasting ? '1' : '0',
         strictCategory: 'true',
       });
       if (trimmedTopicLock) {
@@ -4386,7 +4401,14 @@ export default function App() {
           })
         : opFiltered;
 
-    const byDuration = withoutShorts.filter((it) => {
+    const shieldRes = filterItemsWithContentShield(
+      withoutShorts,
+      effectiveFeedSafety,
+      effectiveFeedZoneId,
+    );
+    const byShield = shieldRes.allowed;
+
+    const byDuration = byShield.filter((it) => {
       if (durationFilter === 'ALL') return true;
       if (durationFilter === 'SHORT') return it.durationSec > 0 && it.durationSec < 300;
       if (durationFilter === 'MEDIUM') return it.durationSec >= 300 && it.durationSec <= 1200;
@@ -4445,6 +4467,7 @@ export default function App() {
       unknownTimestampCount: dateRes.unknownTimestampCount,
       bdCount: mixed.bdCount,
       inCount: mixed.inCount,
+      shieldBlockedCount: shieldRes.stats.totalBlocked,
       topicTags: extractTopicTags(deduped.items, 10),
     };
   }, [
@@ -4475,6 +4498,7 @@ export default function App() {
   const batch8UnknownTsCount = filteredFeedResult.unknownTimestampCount;
   const batch8BdCount = filteredFeedResult.bdCount;
   const batch8InCount = filteredFeedResult.inCount;
+  const shieldBlockedCount = filteredFeedResult.shieldBlockedCount;
   const batch8TopicTags = filteredFeedResult.topicTags;
 
   const batch3SeriesGroups = useMemo(
@@ -9266,9 +9290,16 @@ export default function App() {
                 {adminConfig.customAnnouncementUrl && (
                   <button
                     className="mini-btn play"
-                    onClick={() =>
-                      window.open(adminConfig.customAnnouncementUrl, '_blank', 'noopener,noreferrer')
-                    }
+                    onClick={() => {
+                      try {
+                        const parsed = new URL(adminConfig.customAnnouncementUrl);
+                        if (parsed.protocol === 'https:') {
+                          window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+                        }
+                      } catch {
+                        // ignore invalid announcement URL
+                      }
+                    }}
                   >
                     <ExternalLink size={12} /> Open
                   </button>
@@ -9373,8 +9404,31 @@ export default function App() {
                   // ignore
                 }
               }}
-              onPrevious={handlePreviousBg}
-              onNext={handleNext}
+              onPrevious={() => {
+                setShieldBlockReason(null);
+                handlePreviousBg();
+              }}
+              onNext={() => {
+                setShieldBlockReason(null);
+                handleNext();
+              }}
+              onUpdateVideoQuality={(mode, autoRecover, locked) =>
+                handleUpdateSafety((s) => ({
+                  ...s,
+                  videoQualityMode: mode,
+                  autoRecoverResolution: autoRecover,
+                  isResolutionLocked: locked,
+                }))
+              }
+              shieldBlockReason={shieldBlockReason}
+              onShieldVerdictBlocked={(category, reasonBn) => {
+                if (currentMedia?.id && shieldAllowedOnceIdsRef.current.has(currentMedia.id)) return;
+                setShieldBlockReason({ category, reasonBn });
+              }}
+              onShieldAllowOnce={() => {
+                if (currentMedia?.id) shieldAllowedOnceIdsRef.current.add(currentMedia.id);
+                setShieldBlockReason(null);
+              }}
               onVideoEnded={handleVideoEnded}
               onRetryDirectStream={handleRetryDirectStream}
               onDownload={handleDownload}
@@ -10707,6 +10761,7 @@ export default function App() {
         }}
         onClose={() => setDrawerOpen(false)}
         activeLicenseCode={activeLicenseCode}
+        shieldBlockedCount={shieldBlockedCount}
         activeLicenseExpiresAtMs={
           activationState.status === 'allowed' ? activationState.expiresAtMs : 0
         }

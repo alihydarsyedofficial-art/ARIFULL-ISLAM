@@ -23,6 +23,7 @@ import com.example.model.EqPreset
 import com.example.model.FaceBlurMode
 import com.example.model.SafetySettings
 import com.example.model.ThemeMode
+import com.example.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.WeakHashMap
@@ -69,6 +70,13 @@ class SettingsDataStore(context: Context) {
         val AUTO_QUEUE = booleanPreferencesKey("auto_queue")
         val FACE_BLUR_MODE = stringPreferencesKey("face_blur_mode")
         val BLOCK_SHORTS = booleanPreferencesKey("block_shorts")
+        val BLOCK_FAKE_VIDEOS = booleanPreferencesKey("block_fake_videos")
+        val BLOCK_TRAILERS = booleanPreferencesKey("block_trailers")
+        val BLOCK_ROASTING = booleanPreferencesKey("block_roasting")
+        val BLOCK_EXPLAIN_CLICKBAIT = booleanPreferencesKey("block_explain_clickbait")
+        val VIDEO_QUALITY_MODE = stringPreferencesKey("video_quality_mode")
+        val AUTO_RECOVER_RESOLUTION = booleanPreferencesKey("auto_recover_resolution")
+        val IS_RESOLUTION_LOCKED = booleanPreferencesKey("is_resolution_locked")
         val BILINGUAL_CAPTIONS = booleanPreferencesKey("bilingual_captions")
         val PRIORITY_CHANNELS = stringSetPreferencesKey("priority_channels")
         val LOCKED_CATEGORY_ID = stringPreferencesKey("locked_category_id")
@@ -130,6 +138,15 @@ class SettingsDataStore(context: Context) {
                 }
             } ?: FaceBlurMode.OFF,
             blockShorts = prefs[Keys.BLOCK_SHORTS] ?: false,
+            blockFakeVideos = prefs[Keys.BLOCK_FAKE_VIDEOS] ?: true,
+            blockTrailers = prefs[Keys.BLOCK_TRAILERS] ?: true,
+            blockRoasting = prefs[Keys.BLOCK_ROASTING] ?: false,
+            blockExplainClickbait = prefs[Keys.BLOCK_EXPLAIN_CLICKBAIT] ?: false,
+            videoQualityMode = prefs[Keys.VIDEO_QUALITY_MODE]?.let {
+                runCatching { VideoQualityMode.valueOf(it) }.getOrNull()
+            } ?: VideoQualityMode.AUTO_SMART,
+            autoRecoverResolution = prefs[Keys.AUTO_RECOVER_RESOLUTION] ?: true,
+            isResolutionLocked = prefs[Keys.IS_RESOLUTION_LOCKED] ?: false,
             bilingualCaptions = prefs[Keys.BILINGUAL_CAPTIONS] ?: true,
             priorityChannels = prefs[Keys.PRIORITY_CHANNELS] ?: emptySet(),
             lockedCategoryId = prefs[Keys.LOCKED_CATEGORY_ID] ?: "",
@@ -211,6 +228,13 @@ class SettingsDataStore(context: Context) {
             prefs[Keys.AUTO_QUEUE] = settings.autoQueue
             prefs[Keys.FACE_BLUR_MODE] = settings.faceBlurMode.name
             prefs[Keys.BLOCK_SHORTS] = settings.blockShorts
+            prefs[Keys.BLOCK_FAKE_VIDEOS] = settings.blockFakeVideos
+            prefs[Keys.BLOCK_TRAILERS] = settings.blockTrailers
+            prefs[Keys.BLOCK_ROASTING] = settings.blockRoasting
+            prefs[Keys.BLOCK_EXPLAIN_CLICKBAIT] = settings.blockExplainClickbait
+            prefs[Keys.VIDEO_QUALITY_MODE] = settings.videoQualityMode.name
+            prefs[Keys.AUTO_RECOVER_RESOLUTION] = settings.autoRecoverResolution
+            prefs[Keys.IS_RESOLUTION_LOCKED] = settings.isResolutionLocked
             prefs[Keys.BILINGUAL_CAPTIONS] = settings.bilingualCaptions
             prefs[Keys.PRIORITY_CHANNELS] = settings.priorityChannels
             prefs[Keys.LOCKED_CATEGORY_ID] = settings.lockedCategoryId

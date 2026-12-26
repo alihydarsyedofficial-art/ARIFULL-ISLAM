@@ -143,6 +143,9 @@ function corsHeaders(extra = {}, allowedOrigin = '') {
   const base = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'DENY',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Range, Accept, Authorization, X-Device-Id, X-App-Platform',
     'Access-Control-Expose-Headers':

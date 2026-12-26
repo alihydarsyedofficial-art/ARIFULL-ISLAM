@@ -3342,3 +3342,89 @@ test('Advanced Features suite wired across Android APK, Web, Backend, Cloudflare
   assert.ok(media3Src.includes('Equalizer(0, exoPlayer.audioSessionId)'));
 });
 
+test('Content Shield (Fake/Trailers/Roasting/AI Explain) and Smart Resolution auto-upgrade recovery stay in parity across Android, Web/EXE, and API', async () => {
+  const {
+    evaluateShieldItem,
+    filterItemsWithContentShield,
+    isTrailerText,
+    isRoastText,
+    isExplainText,
+    isFakeDummyText,
+  } = await import('../src/utils/contentShield.ts');
+
+  assert.equal(isTrailerText('Pushpa 2 Official Trailer'), true);
+  assert.equal(isTrailerText('নতুন মুভি ট্রেলার ২০২৫'), true);
+  assert.equal(isRoastText('Cringe TikTok Roasting Video'), true);
+  assert.equal(isExplainText('Movie Explained in Bangla'), true);
+  assert.equal(isExplainText('মুভি এক্সপ্লেইন ভংচং'), true);
+  assert.equal(isFakeDummyText('Fake Full Movie 2025'), true);
+
+  const defaultSafety = {
+    blockFakeVideos: true,
+    blockTrailers: true,
+    blockRoasting: false,
+    blockExplainClickbait: false,
+  };
+  const items = [
+    { id: 'real1', title: 'Official Full Natok 2025', channel: 'Chorki Official', durationSec: 2400, isVerifiedChannel: true },
+    { id: 'fake1', title: 'New Release Full Movie 2025', channel: 'Random Clip', durationSec: 300, isVerifiedChannel: false },
+    { id: 'tr1', title: 'Big Movie Official Teaser', channel: 'Studio', durationSec: 120, isVerifiedChannel: true },
+    { id: 'ro1', title: 'Savage Roast Video', channel: 'RoasterX', durationSec: 600, isVerifiedChannel: false },
+    { id: 'ex1', title: 'Ending Explained in Bangla', channel: 'RecapHub', durationSec: 700, isVerifiedChannel: false },
+  ];
+
+  const defaultRes = filterItemsWithContentShield(items, defaultSafety, 'explore');
+  assert.equal(defaultRes.stats.fakeBlocked, 1);
+  assert.equal(defaultRes.stats.trailerBlocked, 1);
+  assert.equal(defaultRes.stats.roastBlocked, 0);
+  assert.equal(defaultRes.stats.explainBlocked, 0);
+  assert.ok(defaultRes.allowed.some((it) => it.id === 'real1'));
+
+  const strictRes = filterItemsWithContentShield(
+    items,
+    { ...defaultSafety, blockRoasting: true, blockExplainClickbait: true },
+    'explore',
+  );
+  assert.equal(strictRes.stats.totalBlocked, 4);
+  assert.equal(strictRes.allowed.length, 1);
+  assert.equal(strictRes.allowed[0].id, 'real1');
+  assert.equal(evaluateShieldItem(items[2], defaultSafety, null, 'trailers'), 'SAFE');
+
+  const androidShield = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'util', 'ContentShieldFilter.kt'),
+    'utf8',
+  );
+  const androidShieldAi = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'firebase', 'ContentShieldAiService.kt'),
+    'utf8',
+  );
+  const androidMedia3 = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'Media3StreamPlayer.kt'),
+    'utf8',
+  );
+  const androidStage = fs.readFileSync(
+    path.join(repoRoot, 'app', 'src', 'main', 'java', 'com', 'example', 'ui', 'components', 'PlayerStage.kt'),
+    'utf8',
+  );
+  const webPlayerHost = fs.readFileSync(
+    path.join(repoRoot, 'web', 'src', 'components', 'PlayerHost.tsx'),
+    'utf8',
+  );
+  const apiJs = fs.readFileSync(path.join(repoRoot, 'api', 'yt.js'), 'utf8');
+
+  assert.ok(androidShield.includes('object ContentShieldFilter'));
+  assert.ok(androidShieldAi.includes('gemini-4-hydrogen'));
+  assert.ok(androidShieldAi.includes('gemini-3.5-flash-lite'));
+  assert.ok(androidMedia3.includes('VideoQualityMode.AUTO_SMART'));
+  assert.ok(androidMedia3.includes('Upgraded to 1080p'));
+  assert.ok(androidStage.includes('shield_block_overlay'));
+  assert.ok(androidStage.includes('player_quality_badge'));
+  assert.ok(webPlayerHost.includes('shield-block-overlay'));
+  assert.ok(webPlayerHost.includes('player-quality-badge'));
+  assert.ok(webPlayerHost.includes('Upgraded to 1080p'));
+  assert.ok(apiJs.includes('blockTrailers'));
+  assert.ok(apiJs.includes('blockRoasting'));
+  assert.ok(apiJs.includes('blockFake'));
+});
+
+

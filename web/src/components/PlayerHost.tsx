@@ -42,8 +42,17 @@ import {
   type PlaybackMode,
   type SafetySettings,
   type SponsorSegment,
+  type VideoQualityMode,
   type VideoSummaryResult,
 } from '../types';
+import {
+  shieldCategoryLabelBn,
+  type ShieldBlockCategory,
+} from '../utils/contentShield';
+import {
+  analyzeVideoWithShieldAi,
+  captureVideoFrameBase64,
+} from '../utils/contentShieldAi';
 import { MovieVerifyCommentsPanel } from './MovieVerifyCommentsPanel';
 import { buildSafeShareUrl } from '../utils/advancedPlayerFeatures';
 import type { AdminFeatureFlags } from '../utils/firebaseAdmin';
@@ -204,6 +213,10 @@ interface PlayerHostProps {
   onShuffleLikedMix?: (tracks: MediaItem[]) => void;
   batch7PrefsOverride?: Batch7AudioPrefs;
   onBatch7PrefsChanged?: (next: Batch7AudioPrefs) => void;
+  onUpdateVideoQuality?: (mode: VideoQualityMode, autoRecover: boolean, locked: boolean) => void;
+  shieldBlockReason?: { category: ShieldBlockCategory; reasonBn: string } | null;
+  onShieldVerdictBlocked?: (category: ShieldBlockCategory, reasonBn: string) => void;
+  onShieldAllowOnce?: () => void;
 }
 
 type YtInstance = {
@@ -313,11 +326,19 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
   onShuffleLikedMix,
   batch7PrefsOverride,
   onBatch7PrefsChanged,
+  onUpdateVideoQuality,
+  shieldBlockReason = null,
+  onShieldVerdictBlocked,
+  onShieldAllowOnce,
 }) => {
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YtInstance | null>(null);
   const htmlMediaRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const shieldScannedIdRef = useRef<string>('');
+  const [activeVideoHeight, setActiveVideoHeight] = useState<number>(0);
+  const [showQualityPicker, setShowQualityPicker] = useState<boolean>(false);
   const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const faceTrackerRef = useRef<FaceBlurTracker | null>(null);
   const autoBlurDirectIdsRef = useRef<Set<string>>(new Set());
@@ -1015,6 +1036,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           fragLoadingTimeOut: netProfile.fragLoadingTimeOut,
           startLevel: netProfile.startLevel,
         });
+        hlsRef.current = hlsInstance;
         hlsInstance.loadSource(directSrc);
         hlsInstance.attachMedia(el);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -1024,6 +1046,12 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           hlsFrameFallbackTimer = window.setTimeout(() => {
             setIsVideoReady(true);
           }, 1800);
+        });
+        hlsInstance.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
+          const lvl = hlsInstance?.levels?.[data?.level];
+          if (lvl && lvl.height > 0) {
+            setActiveVideoHeight(lvl.height);
+          }
         });
         hlsInstance.on(Hls.Events.ERROR, (_ev, data) => {
           if (!data?.fatal) return;
@@ -1039,6 +1067,7 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
           }
           hlsInstance?.destroy();
           hlsInstance = null;
+          hlsRef.current = null;
           advanceOrRefresh('HLS stream failed or expired — tap Retry Stream for fresh candidates.');
         });
       } else {
@@ -1067,9 +1096,173 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
       if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
+        hlsRef.current = null;
       }
     };
   }, [isYouTube, isMp3Mode, directSrc, media.id, directCandidateIdx, directCandidates.length]);
+
+  // Smart Resolution Picker & 8s HLS Auto-Upgrade Recovery Loop
+  useEffect(() => {
+    const mode: VideoQualityMode = safety.videoQualityMode || 'AUTO_SMART';
+    const autoRecover = safety.autoRecoverResolution !== false;
+    const locked = Boolean(safety.isResolutionLocked);
+    const maxH = mode === 'P1080' ? 1080 : mode === 'P720' ? 720 : mode === 'P480' ? 480 : mode === 'P360' ? 360 : 1080;
+
+    const yt = ytPlayerRef.current;
+    if (yt && typeof yt.setPlaybackQuality === 'function') {
+      const ytQ = mode === 'P1080' ? 'hd1080' : mode === 'P720' ? 'hd720' : mode === 'P480' ? 'large' : mode === 'P360' ? 'medium' : 'auto';
+      try {
+        yt.setPlaybackQuality(ytQ);
+        if (locked && mode !== 'AUTO_SMART' && typeof yt.setPlaybackQualityRange === 'function') {
+          yt.setPlaybackQualityRange(ytQ, ytQ);
+        }
+      } catch {
+        // ignore iframe quality hint errors
+      }
+    }
+
+    const applyHlsLevel = () => {
+      const hls = hlsRef.current;
+      if (!hls || !Array.isArray(hls.levels) || hls.levels.length === 0) return;
+      if (mode === 'AUTO_SMART') {
+        hls.autoLevelCapping = -1;
+        hls.currentLevel = -1;
+      } else {
+        const idx = hls.levels.reduce((best, lvl, i) => {
+          if (lvl.height <= maxH && lvl.height > (hls.levels[best]?.height || 0)) return i;
+          return best;
+        }, 0);
+        if (locked) {
+          hls.currentLevel = idx;
+          hls.autoLevelCapping = idx;
+        } else {
+          hls.autoLevelCapping = idx;
+          hls.currentLevel = -1;
+        }
+      }
+    };
+    applyHlsLevel();
+
+    if (mode !== 'AUTO_SMART' || !autoRecover || locked || isMp3Mode) return;
+    let lastNoticeTier = 0;
+    const timer = window.setInterval(() => {
+      const hls = hlsRef.current;
+      const el = htmlMediaRef.current;
+      if (!hls || !el || el.paused || !Array.isArray(hls.levels) || hls.levels.length === 0) return;
+      const estBps = Number((hls as unknown as { bandwidthEstimate?: number }).bandwidthEstimate || 0);
+      const bufferedAhead = (() => {
+        try {
+          for (let i = 0; i < el.buffered.length; i += 1) {
+            if (el.buffered.start(i) <= el.currentTime && el.currentTime <= el.buffered.end(i)) {
+              return el.buffered.end(i) - el.currentTime;
+            }
+          }
+        } catch {
+          return 0;
+        }
+        return 0;
+      })();
+      if (estBps >= 3_800_000 && bufferedAhead >= 6 && activeVideoHeight > 0 && activeVideoHeight < 900) {
+        const idx1080 = hls.levels.findIndex((l) => l.height >= 1000);
+        if (idx1080 >= 0) {
+          hls.nextLevel = idx1080;
+          if (lastNoticeTier < 1080) {
+            lastNoticeTier = 1080;
+            setHudToast('Upgraded to 1080p');
+          }
+        }
+      } else if (estBps >= 1_800_000 && bufferedAhead >= 5 && activeVideoHeight > 0 && activeVideoHeight < 600) {
+        const idx720 = hls.levels.findIndex((l) => l.height >= 700 && l.height < 1000);
+        if (idx720 >= 0) {
+          hls.nextLevel = idx720;
+          if (lastNoticeTier < 720) {
+            lastNoticeTier = 720;
+            setHudToast('Upgraded to 720p');
+          }
+        }
+      }
+    }, 8_000);
+    return () => window.clearInterval(timer);
+  }, [
+    safety.videoQualityMode,
+    safety.autoRecoverResolution,
+    safety.isResolutionLocked,
+    activeVideoHeight,
+    isMp3Mode,
+    media.id,
+  ]);
+
+  // Pause & mute immediately when Content Shield blocks active video
+  useEffect(() => {
+    if (!shieldBlockReason) return;
+    try {
+      htmlMediaRef.current?.pause();
+      if (htmlMediaRef.current) htmlMediaRef.current.muted = true;
+    } catch {
+      // ignore
+    }
+    try {
+      ytPlayerRef.current?.pauseVideo?.();
+      ytPlayerRef.current?.mute?.();
+    } catch {
+      // ignore
+    }
+  }, [shieldBlockReason]);
+
+  // Layer-2 play-time AI Content Shield scan (~3.5s after playback starts)
+  useEffect(() => {
+    if (isMp3Mode || shieldBlockReason) return;
+    const explainOn = Boolean(safety.blockExplainClickbait);
+    const fakeOn = safety.blockFakeVideos !== false;
+    if (!explainOn && !fakeOn) return;
+    if (shieldScannedIdRef.current === media.id) return;
+
+    const ac = new AbortController();
+    const timer = window.setTimeout(async () => {
+      shieldScannedIdRef.current = media.id;
+      const frame = captureVideoFrameBase64(htmlMediaRef.current);
+      const earlyCaption = (autoDub.cues || [])
+        .slice(0, 6)
+        .map((c) => c.originalText || c.dubbedText)
+        .join(' ')
+        .slice(0, 500);
+      const verdict = await analyzeVideoWithShieldAi({
+        item: media,
+        earlyCaptionSnippet: earlyCaption,
+        frames: frame ? [frame] : undefined,
+        signal: ac.signal,
+      });
+      if (!verdict || ac.signal.aborted) return;
+      const highConf = verdict.confidence >= 0.72;
+      const shouldBlock =
+        highConf &&
+        ((verdict.category === 'FAKE_THUMBNAIL' && fakeOn) ||
+          ((verdict.category === 'EXPLAIN_RECAP' || verdict.category === 'CLICKBAIT_HOOK') &&
+            (explainOn || (fakeOn && verdict.confidence >= 0.9))) ||
+          (verdict.category === 'TRAILER' && safety.blockTrailers !== false) ||
+          (verdict.category === 'ROAST' && Boolean(safety.blockRoasting)));
+      if (shouldBlock && onShieldVerdictBlocked) {
+        onShieldVerdictBlocked(
+          verdict.category,
+          verdict.reasonBn || shieldCategoryLabelBn(verdict.category),
+        );
+      }
+    }, 3_500);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [
+    media.id,
+    isMp3Mode,
+    safety.blockExplainClickbait,
+    safety.blockFakeVideos,
+    safety.blockTrailers,
+    safety.blockRoasting,
+    shieldBlockReason,
+    onShieldVerdictBlocked,
+    autoDub.cues,
+  ]);
 
   useEffect(() => {
     if (!features.faceBlur || isMp3Mode || safety.faceBlurMode === 'OFF') {
@@ -3264,6 +3457,232 @@ export const PlayerHost: React.FC<PlayerHostProps> = ({
                   : `Sleep ${fmtTime(sleepTimerRemainingSec || 0)}`}
               </span>
             </button>
+          )}
+
+          {!isMp3Mode && !isMinimized && !embedError && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 10,
+                right: 10,
+                zIndex: 28,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-end',
+                gap: 6,
+              }}
+            >
+              <button
+                type="button"
+                data-testid="player-quality-badge"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowQualityPicker((v) => !v);
+                }}
+                style={{
+                  minHeight: 32,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(255,255,255,0.24)',
+                  background: 'rgba(11,15,24,0.82)',
+                  color: '#f8fafc',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  backdropFilter: 'blur(8px)',
+                }}
+              >
+                {activeVideoHeight > 0
+                  ? `${activeVideoHeight}p`
+                  : (safety.videoQualityMode || 'AUTO_SMART') === 'AUTO_SMART'
+                    ? 'Auto'
+                    : (safety.videoQualityMode || 'AUTO_SMART').replace('P', '') + 'p'}{' '}
+                • {safety.isResolutionLocked ? 'Lock' : 'Auto'}
+              </button>
+              {showQualityPicker && (
+                <div
+                  data-testid="player-quality-picker"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    width: 220,
+                    padding: 10,
+                    borderRadius: 12,
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    background: 'rgba(15,23,42,0.96)',
+                    color: '#f8fafc',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.85 }}>
+                    Video Quality
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {(['AUTO_SMART', 'P1080', 'P720', 'P480', 'P360'] as VideoQualityMode[]).map((mode) => {
+                      const active = (safety.videoQualityMode || 'AUTO_SMART') === mode;
+                      const label = mode === 'AUTO_SMART' ? 'Auto Smart' : `${mode.replace('P', '')}p`;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          data-testid={`quality-option-${mode}`}
+                          onClick={() => {
+                            onUpdateVideoQuality?.(
+                              mode,
+                              safety.autoRecoverResolution !== false,
+                              mode === 'AUTO_SMART' ? false : Boolean(safety.isResolutionLocked),
+                            );
+                          }}
+                          style={{
+                            padding: '5px 9px',
+                            borderRadius: 8,
+                            border: active ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.14)',
+                            background: active ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.06)',
+                            color: '#f8fafc',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="quality-toggle-auto-recover"
+                    onClick={() =>
+                      onUpdateVideoQuality?.(
+                        safety.videoQualityMode || 'AUTO_SMART',
+                        safety.autoRecoverResolution === false,
+                        Boolean(safety.isResolutionLocked),
+                      )
+                    }
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 8px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(255,255,255,0.05)',
+                      color: '#f8fafc',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>{t(language, 'autoRecoverQuality')}</span>
+                    <strong>{safety.autoRecoverResolution !== false ? 'ON' : 'OFF'}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="quality-toggle-lock"
+                    onClick={() =>
+                      onUpdateVideoQuality?.(
+                        safety.videoQualityMode || 'AUTO_SMART',
+                        safety.autoRecoverResolution !== false,
+                        !safety.isResolutionLocked,
+                      )
+                    }
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 8px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(255,255,255,0.05)',
+                      color: '#f8fafc',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>{t(language, 'lockResolution')}</span>
+                    <strong>{safety.isResolutionLocked ? 'ON' : 'OFF'}</strong>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {shieldBlockReason && (
+            <div
+              data-testid="shield-block-overlay"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 55,
+                background: 'rgba(8, 11, 20, 0.94)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 12,
+                padding: 20,
+                textAlign: 'center',
+                color: '#f8fafc',
+              }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 800, color: '#fb7185' }}>
+                TRICK A4IF Smart Shield
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700 }}>
+                {shieldCategoryLabelBn(shieldBlockReason.category)}
+              </div>
+              <div style={{ fontSize: 12, opacity: 0.85, maxWidth: 340 }}>
+                {shieldBlockReason.reasonBn}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  data-testid="shield-skip-next-btn"
+                  onClick={() => onNext()}
+                  style={{
+                    minHeight: 44,
+                    padding: '8px 16px',
+                    borderRadius: 10,
+                    border: 'none',
+                    background: '#0ea5e9',
+                    color: '#fff',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  পরবর্তী আসল ভিডিও চালান
+                </button>
+                <button
+                  type="button"
+                  data-testid="shield-allow-once-btn"
+                  onClick={() => {
+                    try {
+                      if (htmlMediaRef.current) htmlMediaRef.current.muted = false;
+                      ytPlayerRef.current?.unMute?.();
+                    } catch {
+                      // ignore
+                    }
+                    onShieldAllowOnce?.();
+                  }}
+                  style={{
+                    minHeight: 44,
+                    padding: '8px 14px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(255,255,255,0.28)',
+                    background: 'transparent',
+                    color: '#f8fafc',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  শুধু এইবার দেখুন
+                </button>
+              </div>
+            </div>
           )}
 
           {hudToast && !embedError && (

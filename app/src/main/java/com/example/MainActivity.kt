@@ -508,6 +508,8 @@ private fun TrickA4ifTubeApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val safety by viewModel.safetySettings.collectAsStateWithLifecycle()
+    val shieldBlockedStats by viewModel.shieldBlockedStats.collectAsStateWithLifecycle()
+    val activeShieldBlock by viewModel.activeShieldBlock.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val customTopicLock by viewModel.customTopicLock.collectAsStateWithLifecycle()
     val offlineMedia by viewModel.offlineMedia.collectAsStateWithLifecycle()
@@ -1899,8 +1901,24 @@ private fun TrickA4ifTubeApp(
                                     availableDownloadStreams = remember(activeMedia.id, uiState.prebufferedVideoIds, uiState.isDirectStreamLoading) {
                                         viewModel.getCachedDownloadFormats(activeMedia.id)
                                     },
-                                    onPrevious = { viewModel.playPrevious() },
-                                    onNext = { viewModel.playNext() },
+                                    onPrevious = {
+                                        viewModel.clearShieldBlockForNextVideo()
+                                        viewModel.playPrevious()
+                                    },
+                                    onNext = {
+                                        viewModel.clearShieldBlockForNextVideo()
+                                        viewModel.playNext()
+                                    },
+                                    onUpdateVideoQuality = { mode, autoRecover, locked ->
+                                        viewModel.updateVideoQuality(mode, autoRecover, locked)
+                                    },
+                                    shieldBlockReason = activeShieldBlock,
+                                    onCaptureShieldFrame = { item, bmp ->
+                                        viewModel.runPlaytimeShieldAiScan(item, bmp)
+                                    },
+                                    onShieldAllowOnce = {
+                                        viewModel.allowCurrentShieldBlockedOnce()
+                                    },
                                     upNextQueue = uiState.upNextQueue,
                                     onPlayQueuedItem = { queued -> viewModel.playMedia(queued) },
                                     onRemoveQueuedItem = { idx -> viewModel.removeFromQueue(idx) },
@@ -2020,6 +2038,7 @@ private fun TrickA4ifTubeApp(
                     viewModel.openFullScreenAi()
                 },
                 activeLicenseCode = activeLicenseCode,
+                shieldBlockedStats = shieldBlockedStats,
                 activeLicenseExpiresAtMs = (activationState as? ActivationAccessState.Allowed)?.expiresAtMs ?: 0L,
                 onLogoutLicense = {
                     showControlPanel = false

@@ -56,6 +56,14 @@ export interface UiStrings {
   kidsZone: string;
   islamicMode: string;
   blockShorts: string;
+  contentShieldTitle: string;
+  blockFakeVideos: string;
+  blockTrailers: string;
+  blockRoasting: string;
+  blockExplainClickbait: string;
+  autoRecoverQuality: string;
+  lockResolution: string;
+  shieldBlockedCount: string;
   autoQueue: string;
   bilingualCaptions: string;
   sleepGuard: string;
@@ -123,6 +131,14 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'Kids Safe Zone',
     islamicMode: 'Islamic Mode',
     blockShorts: 'Block Shorts',
+    contentShieldTitle: 'TRICK A4IF Content Shield',
+    blockFakeVideos: 'Block Fake & Dummy Videos',
+    blockTrailers: 'Block Trailers & Teasers',
+    blockRoasting: 'Block Roasting Videos',
+    blockExplainClickbait: 'AI Explain / Clickbait Block',
+    autoRecoverQuality: 'Auto Recover Quality',
+    lockResolution: 'Lock Resolution',
+    shieldBlockedCount: 'Blocked',
     autoQueue: 'Auto-Play Next',
     bilingualCaptions: 'Bilingual Captions',
     sleepGuard: 'Sleep Guard',
@@ -191,6 +207,14 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'কিডস সেফ জোন',
     islamicMode: 'ইসলামিক মোড',
     blockShorts: 'শর্টস ব্লক',
+    contentShieldTitle: 'TRICK A4IF কন্টেন্ট শিল্ড',
+    blockFakeVideos: 'ফেক ও ডামি ভিডিও ব্লক',
+    blockTrailers: 'ট্রেলার ও টিজার অফ',
+    blockRoasting: 'রোস্টিং ভিডিও ব্লক',
+    blockExplainClickbait: 'AI এক্সপ্লেইন ও ভংচং ব্লক',
+    autoRecoverQuality: 'অটো রেজোলিউশন আপগ্রেড',
+    lockResolution: 'রেজোলিউশন লক',
+    shieldBlockedCount: 'ব্লক হয়েছে',
     autoQueue: 'অটো নেক্সট',
     bilingualCaptions: 'দ্বিভাষিক সাবটাইটেল',
     sleepGuard: 'স্লিপ গার্ড',
@@ -259,6 +283,14 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'किड्स सेफ ज़ोन',
     islamicMode: 'इस्लामिक मोड',
     blockShorts: 'शॉर्ट्स ब्लॉक',
+    contentShieldTitle: 'TRICK A4IF कंटेंट शील्ड',
+    blockFakeVideos: 'फेक और डमी वीडियो ब्लॉक',
+    blockTrailers: 'ट्रेलर और टीज़र ऑफ',
+    blockRoasting: 'रोस्टिंग वीडियो ब्लॉक',
+    blockExplainClickbait: 'AI एक्सप्लेन / क्लिकबेट ब्लॉक',
+    autoRecoverQuality: 'ऑटो क्वालिटी अपग्रेड',
+    lockResolution: 'रेज़ोल्यूशन लॉक',
+    shieldBlockedCount: 'ब्लॉक हुए',
     autoQueue: 'ऑटो-प्ले नेक्स्ट',
     bilingualCaptions: 'द्विभाषी कैप्शन',
     sleepGuard: 'स्लीप गार्ड',
@@ -327,6 +359,14 @@ const TRANSLATIONS: Record<AppLanguage, UiStrings> = {
     kidsZone: 'کڈز سیف زون',
     islamicMode: 'اسلامک موڈ',
     blockShorts: 'شارٹس بلاک',
+    contentShieldTitle: 'TRICK A4IF کنٹینٹ شیلڈ',
+    blockFakeVideos: 'جعلی اور ڈمی ویڈیوز بلاک',
+    blockTrailers: 'ٹریلر اور ٹیزر آف',
+    blockRoasting: 'روسٹنگ ویڈیوز بلاک',
+    blockExplainClickbait: 'AI ایکسپلین / کلک بیٹ بلاک',
+    autoRecoverQuality: 'آٹو کوالٹی اپ گریڈ',
+    lockResolution: 'ریزولوشن لاک',
+    shieldBlockedCount: 'بلاک ہوئے',
     autoQueue: 'آٹو نیکسٹ',
     bilingualCaptions: 'دو لسانی کیپشنز',
     sleepGuard: 'سلیپ گارڈ',

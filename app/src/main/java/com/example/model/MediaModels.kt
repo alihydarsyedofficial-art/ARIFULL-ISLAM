@@ -225,6 +225,14 @@ data class ThermalGuardSnapshot(
     val statusLabel: String = "1080p Smooth"
 )
 
+enum class VideoQualityMode(val label: String, val maxHeightPx: Int) {
+    AUTO_SMART("Auto Smart", 1080),
+    P1080("1080p", 1080),
+    P720("720p", 720),
+    P480("480p", 480),
+    P360("360p", 360)
+}
+
 data class SafetySettings(
     val safe18Plus: Boolean = true,
     val kidsZone: Boolean = false,
@@ -250,6 +258,13 @@ data class SafetySettings(
     val autoQueue: Boolean = true,
     val faceBlurMode: FaceBlurMode = FaceBlurMode.OFF,
     val blockShorts: Boolean = false,
+    val blockFakeVideos: Boolean = true,
+    val blockTrailers: Boolean = true,
+    val blockRoasting: Boolean = false,
+    val blockExplainClickbait: Boolean = false,
+    val videoQualityMode: VideoQualityMode = VideoQualityMode.AUTO_SMART,
+    val autoRecoverResolution: Boolean = true,
+    val isResolutionLocked: Boolean = false,
     val bilingualCaptions: Boolean = true,
     val priorityChannels: Set<String> = emptySet(),
     val lockedCategoryId: String = "",
